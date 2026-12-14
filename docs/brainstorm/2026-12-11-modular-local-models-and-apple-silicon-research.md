@@ -42,25 +42,29 @@ This load-and-release lifecycle keeps steady-state memory usage inside the 2 to 
 
 ### Example `.env` Configuration Schema
 
-Users can select a preset profile or override individual slots in `.env`:
+This proposed schema uses the `AI_MEMORY_` prefix of the existing settings.
+The implemented reranker settings are `AI_MEMORY_RERANKER`, `AI_MEMORY_RERANKER_MODEL`, and `AI_MEMORY_RERANK_DEPTH`.
+The other names in this example are proposals.
 
 ```dotenv
 # Preset profile: zero | cpu | apple-mlx | cloud
-MEMORY_MODEL_PROFILE=apple-mlx
+AI_MEMORY_MODEL_PROFILE=apple-mlx
 
 # Optional per-slot overrides (provider:model_id)
-MEMORY_SLICE_EMBEDDER=mlx:Qwen/Qwen3-Embedding-4B-4bit
-MEMORY_BURST_EMBEDDER=model2vec:minishlab/potion-retrieval-32M
-MEMORY_RERANKER=mlx:jinaai/jina-reranker-v3.5-mlx-4bit
-MEMORY_DREAM_LLM=mlx:mlx-community/Qwen3-4B-Instruct-4bit
+AI_MEMORY_SLICE_EMBEDDER=mlx:Qwen/Qwen3-Embedding-0.6B
+AI_MEMORY_BURST_EMBEDDER=model2vec:minishlab/potion-retrieval-32M
+AI_MEMORY_RERANKER=qwen
+AI_MEMORY_DREAM_LLM=mlx:mlx-community/Qwen3-4B-Instruct-4bit
 
 # Memory guardrails
-MEMORY_SLICE_EMBED_DIM=512
-MEMORY_RERANK_TOP_K=25
-MEMORY_DREAM_UNLOAD_AFTER_RUN=true
+AI_MEMORY_SLICE_EMBED_DIM=512
+AI_MEMORY_RERANK_DEPTH=20
+AI_MEMORY_DREAM_UNLOAD_AFTER_RUN=true
 ```
 
-Each slot records its model identifier and vector dimension in index metadata.
+Each slot records a fingerprint in index metadata.
+The fingerprint contains the model identifier, the model revision, the output dimension, and the query and document prompt prefixes.
+A change to the MRL output dimension or to a prompt prefix therefore also forces a rebuild.
 When a user changes an embedder slot, the indexer detects the mismatch and triggers a targeted rebuild of that derived index only.
 Markdown files and the raw artifact SQLite database remain untouched.
 
@@ -164,7 +168,7 @@ Therefore, Slot 4 should stay optional and support both local on-demand MLX batc
 
 - Slot 1: `Qwen3-Embedding-4B` (4-bit MLX, ~2.4 GB)
 - Slot 2: `potion-retrieval-32M` (~0.13 GB) or `Qwen3-Embedding-0.6B` (~0.5 GB)
-- Slot 3: `jina-reranker-v3.5` (4-bit MLX, ~0.6 GB) for top BEIR under 3.5 GB.
+- Slot 3: `Qwen3-Reranker-0.6B` (8-bit MLX, ~0.6 GB). The `jina-reranker-v3.5` model has a higher BEIR score, but its license prohibits commercial use without a separate agreement.
 - Slot 3 Apache 2.0 option: `mxbai-rerank-large-v2` (~1.1 GB) or `Qwen3-Reranker-4B` (~2.4 GB) for top code search.
 - Slot 4: `Qwen3-4B-Instruct-4bit` or `Qwen3-8B-Instruct-4bit` loaded on demand during idle windows
 
@@ -250,7 +254,7 @@ Published benchmarks reveal a sharp quality knee between 0.5 GB and 5.5 GB of RA
 | :--- | :--- | :--- | :--- |
 | Under 50 MB | BM25 FTS5 only | Baseline | Zero-install fallback |
 | ~0.8 to 1.0 GB | CPU ONNX (`nomic-v1.5-Q` + `potion-32M` + `gte-modernbert`) | +12 to +14 BEIR points | Default for non-GPU laptops |
-| ~3.2 to 5.2 GB | Apple Silicon MLX (`Qwen3-Embed-4B` + `potion-32M` + `jina-v3.5` or `mxbai-v2`) | +5 to +10 BEIR and CoIR points | **Primary sweet spot for Apple Silicon** |
+| ~3.2 to 5.2 GB | Apple Silicon MLX (`Qwen3-Embed-4B` + `potion-32M` + `Qwen3-Reranker-0.6B` or `mxbai-v2`) | +5 to +10 BEIR and CoIR points | **Primary sweet spot for Apple Silicon** |
 | 10 to 64 GB | 8B+ embedders, 8B+ rerankers, 32B+ local LLMs | Under +1 retrieval point | Avoid; delegate rare deep synthesis to cloud |
 
 ---
@@ -260,6 +264,23 @@ Published benchmarks reveal a sharp quality knee between 0.5 GB and 5.5 GB of RA
 1. Define four abstract provider protocols in Python: `SliceEmbedder`, `BurstEmbedder`, `Reranker`, and `DreamLLM`.
 2. Ship Profile 0 (SQLite FTS5) with zero extra dependencies as the always-available base.
 3. Add optional extras groups in `pyproject.toml`: `[cpu]` (`onnxruntime`, `fastembed`, `model2vec`) and `[mlx]` (`mlx-embeddings`, `mlx-lm`).
-4. Add `MEMORY_MODEL_PROFILE` resolution with per-slot `.env` overrides and automatic index metadata validation.
-5. Enforce `MEMORY_DREAM_UNLOAD_AFTER_RUN=true` by default so Slot 4 releases unified memory immediately after offline maintenance.
+4. Add `AI_MEMORY_MODEL_PROFILE` resolution with per-slot `.env` overrides and automatic index metadata validation.
+5. Enforce `AI_MEMORY_DREAM_UNLOAD_AFTER_RUN=true` by default so Slot 4 releases unified memory immediately after offline maintenance.
 6. Benchmark Profile 0, Profile 1, and Profile 2 on the synthetic retrieval suite before changing any default profile.
+
+## 6. Measured Results on the Synthetic Retrieval Suite
+
+The retrieval suite has 140 synthetic cases with a dev split and a holdout split.
+The team tuned changes on the dev split only and ran each final candidate on the holdout split once.
+
+| System | Dev MRR@10 | Holdout MRR@10 |
+| :--- | :--- | :--- |
+| BM25 baseline | 0.767 | 0.788 |
+| Hybrid search before Phase 2 | 0.796 | 0.786 |
+| Hybrid search with multi-hop link expansion (default) | 0.843 | 0.807 |
+| Default plus `gte-reranker-modernbert-base` (`AI_MEMORY_RERANKER=gte`) | 0.916 | 0.908 |
+
+The reranker reorders the top 20 Markdown and raw chat results on one scale.
+Exact identifier and exact phrase matches keep the first positions.
+A learned ranking model overfit the 75 dev cases, so the project does not use one.
+

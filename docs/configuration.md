@@ -71,7 +71,7 @@ Set a positive integer when you override this limit.
 The system retains the active derived generation and one verified previous generation.
 An active recall lease can temporarily retain an additional generation.
 Generation retention never removes canonical artifacts or required attachment objects.
-Sync moves superseded derived files to the `retired-generations` folder and never deletes a file.
+Sync moves superseded derived files to the `retired-generations` directory and never deletes a file.
 The [prune procedure](operations.md#reclaim-disk-space-from-retired-generations) reclaims the disk space of retired files.
 
 ## Retrieval evaluation
@@ -141,9 +141,13 @@ Only the independent Graphify Codebase skill uses this runtime.
 | `AI_MEMORY_INDEX_LOCK_TIMEOUT_SECONDS` | `300` | Sets the index publisher lock timeout. |
 | `AI_MEMORY_FEEDBACK_RANKING_ENABLED` | `false` | Lets recorded feedback change ranking and redirect superseded notes. |
 | `AI_MEMORY_SELF_ECHO_AUTHORS` | `ai-memory,ai-memory-bot` | Sets the comma-separated author names that recall treats as server echoes. |
-| `AI_MEMORY_RERANKER` | `none` | Selects the second-stage reranker: `none` or `gte`. |
-| `AI_MEMORY_RERANKER_MODEL` | `Alibaba-NLP/gte-reranker-modernbert-base` | Sets the cross-encoder model for the `gte` reranker. |
+| `AI_MEMORY_RERANKER` | `none` | Selects the second-stage reranker: `none`, `gte`, or `qwen`. |
+| `AI_MEMORY_RERANKER_MODEL` | Empty | Sets a different model identifier or local model path for the selected reranker. |
+| `AI_MEMORY_MLX_MEMORY_LIMIT_MB` | `4096` | Sets the MLX memory limit in MB for the `qwen` reranker. The range is 512 through 65536. |
 | `AI_MEMORY_RERANK_DEPTH` | `20` | Sets the number of first-stage results that the reranker reorders. The range is 2 through 25. |
+| `AI_MEMORY_MODEL_HOST` | `auto` | Selects where the reranker model runs: `auto` or `off`. |
+| `AI_MEMORY_MODEL_HOST_IDLE_SECONDS` | `900` | Sets the idle time before the model host stops. The range is 10 through 86400. |
+| `AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS` | `20` | Sets the time limit of one model host request, including the host start. The range is 1 through 300. |
 
 The server accepts only a loopback host.
 The HTTP transport does not provide authentication.
@@ -156,21 +160,7 @@ Recall drops raw artifacts from the authors in `AI_MEMORY_SELF_ECHO_AUTHORS`.
 Recall keeps other bot and automation accounts.
 An exact identifier query or an exact quoted phrase keeps a matching artifact.
 
-The default reranker value `none` keeps the first-stage order.
-The `gte` reranker scores notes and raw messages together with a local cross-encoder model.
-The reranker only changes the order of results.
-It does not change `answer_status` or the relevance gates.
-Results with an exact identifier or an exact phrase match stay at the top.
-Superseded-note redirects and multi-hop bridge results keep their first-stage positions.
-
-To use the `gte` reranker, install the optional extra:
-
-```bash
-python -m pip install -e '.[rerank]'
-```
-
-The first recall loads the model.
-The model download requires network access when the model is not in the local cache.
+### Recall deadline and logs
 
 The recall deadline contains failed work.
 It does not define acceptable retrieval performance.
@@ -181,6 +171,151 @@ The optional private query log contains full query arguments and returned values
 Both flags must be `true` for private query logs.
 Keep the log directory outside the repository.
 See [Query Logging](query-logging.md) for setup, record fields, and failure limits.
+
+### Second-stage reranker
+
+The default reranker value `none` keeps the first-stage order.
+The other values score notes and raw messages together with a local model.
+The reranker only changes the order of results.
+It does not change `answer_status` or the relevance gates.
+Results with an exact identifier or an exact phrase match stay at the top.
+Superseded-note redirects and multi-hop bridge results keep their first-stage positions.
+
+| Value | Model | Optional extra | Platform |
+|---|---|---|---|
+| `none` | No model | None | All |
+| `gte` | `Alibaba-NLP/gte-reranker-modernbert-base` | `rerank` | All. PyTorch uses the GPU when one is available, and the CPU otherwise. |
+| `qwen` | `Qwen/Qwen3-Reranker-0.6B` | `rerank-mlx` | Apple Silicon Mac only. MLX runs the model on the Apple GPU. |
+
+The table shows the recommended installations:
+
+| Installation | Extras | `AI_MEMORY_RERANKER` | Use |
+|---|---|---|---|
+| Normal | `semantic,rerank` | `gte` | The recommended installation on all platforms. |
+| Apple Silicon | `semantic,rerank-mlx` | `qwen` | The recommended installation on an Apple Silicon Mac. |
+| Fallback | None | `none` | Offline hosts and continuous integration. Recall loads no model. |
+
+The `semantic` extra adds the `model2vec` embedding provider.
+The fallback installation uses the `hashed` embedding provider and keeps the first-stage order.
+The fallback installation gives lower ranking quality than the normal installation.
+
+On the evaluation fixture, `gte` and `qwen` give approximately the same ranking quality.
+The `qwen` model loads faster than the `gte` model.
+The `qwen` reranker does not need PyTorch.
+The `qwen` reranker keeps approximately 1.1 GB of bf16 model weights in memory.
+Both models use the Apache-2.0 license.
+
+To make the normal installation, install the optional extras:
+
+```bash
+python -m pip install -e '.[semantic,rerank]'
+```
+
+Then set `AI_MEMORY_RERANKER=gte` in `.env`.
+
+To make the Apple Silicon installation, install the optional extras:
+
+```bash
+python -m pip install -e '.[semantic,rerank-mlx]'
+```
+
+Then set `AI_MEMORY_RERANKER=qwen` in `.env`.
+
+The `qwen` reranker loads the published bf16 weights.
+To use less memory, set `AI_MEMORY_RERANKER_MODEL` to the path of an 8-bit MLX conversion.
+An 8-bit conversion keeps approximately 0.6 GB of model weights in memory.
+On the evaluation fixture, the 8-bit conversion gives the same ranking quality as the bf16 weights.
+To make an 8-bit conversion, use this command:
+
+```bash
+python -m mlx_lm convert --hf-path Qwen/Qwen3-Reranker-0.6B --mlx-path ./qwen3-reranker-8bit -q --q-bits 8
+```
+
+`AI_MEMORY_MLX_MEMORY_LIMIT_MB` limits the memory of the `qwen` reranker.
+The default value is 4096 MB.
+The value limits the MLX memory, the MLX buffer cache, and the wired memory.
+The reranker scores in small batches, so that one request stays in the limit.
+Do not increase the value unless a larger model needs more memory.
+A change to the value restarts the model host at the next recall.
+
+A relative path in `AI_MEMORY_RERANKER_MODEL` or `AI_MEMORY_MCP_STATE_DIR` starts from the working directory of the server.
+The server changes a relative path to an absolute path when it starts.
+The model host then uses the same absolute path.
+A reranker model value that is not an existing local path is a model identifier.
+The server does not change a model identifier.
+Use an absolute path when you start the server from different directories.
+
+On a host without a GPU, the `gte` reranker runs on the CPU.
+The CPU is much slower than a GPU.
+On such a host, set `AI_MEMORY_RERANK_DEPTH` to a lower value or use `none`.
+The project does not supply an ONNX runtime path for `gte` at this time.
+
+On a platform that is not Apple Silicon, the `qwen` reranker is not available.
+In this condition, recall keeps the first-stage order and adds a warning to the response.
+The same rule applies when the optional extra for the selected reranker is not installed.
+
+The first recall loads the model.
+The model download requires network access when the model is not in the local cache.
+
+### Model host
+
+With the `auto` value, one model host process loads the reranker model.
+All recall workers of one state directory use this model host.
+A recall worker that the server replaces does not load the model again.
+With the `off` value, each recall worker loads its own copy of the model.
+
+The `auto` value has an effect only when `AI_MEMORY_RERANKER` is not `none`.
+The default installation does not start a model host.
+
+The first recall that needs the model starts the model host.
+The model host stops after the idle time in `AI_MEMORY_MODEL_HOST_IDLE_SECONDS`.
+The next recall starts it again.
+
+When the model host cannot start, does not answer, or stops, recall continues.
+Recall then uses the first-stage order and adds the `reranker_unavailable` reason code.
+After a failed start, recall does not try to start the model host for 30 seconds.
+
+Keep `AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS` less than `AI_MEMORY_MCP_RECALL_TIMEOUT_SECONDS`.
+If the model host time limit is longer, the recall deadline can stop the recall first.
+The time limit includes the model load after a start.
+If the model load takes longer than the time limit, that recall uses the first-stage order.
+The model host continues to load the model for the next recall.
+
+The model host keeps its files in the `model-host` directory of the derived index directory.
+The directory has owner-only permissions on macOS and Linux.
+The model host accepts a connection only when the client proves that it knows a random key.
+The model host writes a new key to an owner-only file at each start.
+The model host log does not contain query text.
+
+Use one reranker configuration for each state directory.
+When the model configuration changes, the next recall stops the old model host and starts a new one.
+
+### Embedding model
+
+The `model2vec` provider accepts other Model2Vec models.
+`AI_MEMORY_MCP_EMBEDDING_MODEL` sets the model name.
+The provider reads the model only from the local Hugging Face cache.
+Before you change the model, put the model in the cache:
+
+```bash
+python -c "from huggingface_hub import snapshot_download; snapshot_download('minishlab/potion-retrieval-32M')"
+```
+
+The index records the provider, the model name, and the vector dimensions.
+A change to one of these values causes a full index rebuild at the next sync.
+
+The table shows the fixture evaluation on the dev split, with 75 answerable cases.
+The last column uses `AI_MEMORY_RERANKER=gte`.
+Top-20 recall is the part of the expected answers in the 20 results that the reranker reads.
+
+| Model | Size on disk | Top-20 recall | MRR@10 | MRR@10 with `gte` |
+|---|---|---|---|---|
+| `minishlab/potion-base-8M` (default) | 30 MB | 0.987 | 0.846 | 0.908 |
+| `minishlab/potion-retrieval-32M` | 130 MB | 0.973 | 0.846 | 0.919 |
+
+The differences between the two models are not significant.
+The paired bootstrap 95% intervals include zero for each metric.
+Therefore, the default model stays `minishlab/potion-base-8M`.
 
 ## Repository privacy
 

@@ -344,6 +344,56 @@ Use the HTTP transport when a local client needs an endpoint:
 The default HTTP endpoint is `http://127.0.0.1:4334/mcp`.
 The server rejects non-loopback hosts because this transport has no authentication.
 
+## Manage the model host
+
+The model host is a background process that loads the reranker model one time.
+All recall workers of one state directory use it.
+See [Model host](configuration.md#model-host) for the settings.
+
+The first recall that needs the reranker starts the model host.
+You do not start it manually.
+
+To show the state of the model host, run this command:
+
+```bash
+./.venv/bin/ai-memory-model-host status
+```
+
+```powershell
+.\.venv\Scripts\ai-memory-model-host.exe status
+```
+
+The command writes JSON.
+The `running` field shows whether a model host runs.
+The `fingerprint_matches` field shows whether the model host uses the current model configuration.
+The `host` field shows the process ID, request count, model load time, and peak memory.
+
+To stop the model host, run this command:
+
+```bash
+./.venv/bin/ai-memory-model-host stop
+```
+
+```powershell
+.\.venv\Scripts\ai-memory-model-host.exe stop
+```
+
+Stop the model host after you change the reranker package or the model files.
+The next recall starts a new model host.
+
+The model host writes start and stop events to `host.log` in its directory.
+The log does not contain query text.
+When the log becomes larger than 1 MB, the next start moves it to `host.previous.log`.
+
+If recall reports `reranker_unavailable`, do these steps:
+
+1. Run the `status` command.
+2. Read `host.log` in the `model-host` directory of the derived index directory.
+3. Run the `stop` command.
+4. Run a recall again.
+
+To load the model in each recall worker, set `AI_MEMORY_MODEL_HOST=off`.
+
 ## Interpret recall results
 
 Use response version 2 for new clients.
@@ -386,8 +436,8 @@ An active recall lease prevents the move of its pinned generation.
 Retention never removes raw artifacts, revisions, tombstones, or required attachment objects.
 
 Sync never deletes a file.
-Sync moves superseded derived snapshots to the `retired-generations` folder in the index directory.
-The `retirement-ledger.jsonl` file in that folder records the time of each move.
+Sync moves superseded derived snapshots to the `retired-generations` directory in the index directory.
+The `retirement-ledger.jsonl` file in that directory records the time of each move.
 
 A read error can occur when sync checks a previous generation.
 In that condition, sync moves no file and tries again at the next publication.
@@ -398,11 +448,11 @@ The `retention` record in `generation-health.json` then contains `deferred` with
 The `ai-memory-prune-generations` command finds two types of candidates:
 
 - Items in `retired-generations` that are older than the retention age.
-- A legacy `.ai-memory/indexes` folder in the vault when the index directory is at a different location.
+- A legacy `.ai-memory/indexes` directory in the vault when the index directory is at a different location.
 
 The command never selects the active generation or the last good generation.
 The command also never selects a generation that an active recall lease pins.
-The command does not select a legacy folder that has a change in the retention age.
+The command does not select a legacy directory that has a change in the retention age.
 
 `AI_MEMORY_GENERATION_RETENTION_DAYS` sets the retention age.
 The default retention age is seven days.
