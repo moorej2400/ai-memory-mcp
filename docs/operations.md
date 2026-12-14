@@ -382,9 +382,74 @@ Restart each configured client after the command finishes.
 Use `memory_sync` after canonical Markdown or artifact data changes.
 The tool publishes one generation for Markdown, artifact vectors, and the note graph.
 The system keeps the active generation and one verified previous generation.
-An active recall lease prevents removal of its pinned generation.
-Retention removes only old derived snapshots after pointer and integrity checks.
+An active recall lease prevents the move of its pinned generation.
 Retention never removes raw artifacts, revisions, tombstones, or required attachment objects.
+
+Sync never deletes a file.
+Sync moves superseded derived snapshots to the `retired-generations` folder in the index directory.
+The `retirement-ledger.jsonl` file in that folder records the time of each move.
+
+A read error can occur when sync checks a previous generation.
+In that condition, sync moves no file and tries again at the next publication.
+The `retention` record in `generation-health.json` then contains `deferred` with the value `true`.
+
+### Reclaim disk space from retired generations
+
+The `ai-memory-prune-generations` command finds two types of candidates:
+
+- Items in `retired-generations` that are older than the retention age.
+- A legacy `.ai-memory/indexes` folder in the vault when the index directory is at a different location.
+
+The command never selects the active generation or the last good generation.
+The command also never selects a generation that an active recall lease pins.
+The command does not select a legacy folder that has a change in the retention age.
+
+`AI_MEMORY_GENERATION_RETENTION_DAYS` sets the retention age.
+The default retention age is seven days.
+
+The command makes no change by default.
+The command shows each candidate with its size and age, and the total size.
+
+To reclaim disk space, do these steps:
+
+1. Show the candidates:
+
+   ```bash
+   ai-memory-prune-generations
+   ```
+
+2. Examine the list of candidates.
+3. Move the candidates to the Trash:
+
+   ```bash
+   ai-memory-prune-generations --apply
+   ```
+
+4. Empty the Trash when you do not need the files.
+
+With `--apply`, the command waits for a sync that runs.
+Sync cannot move files while the command works.
+
+On macOS, the command moves each candidate to `~/.Trash`.
+On Linux, the command uses the XDG Trash and writes a `.trashinfo` record for each candidate.
+A file manager can then restore the candidate to its initial location.
+
+On Windows, the command has no supported Trash location.
+On Windows, `--apply` stops with an error unless you also add `--permanent`.
+
+The `--permanent` flag deletes each candidate.
+You cannot recover a candidate after a permanent deletion.
+
+```bash
+ai-memory-prune-generations --apply --permanent
+```
+
+Use `--min-age-days` to set a different retention age for one run.
+Use `--json` to show the result as JSON.
+
+The command stops before it changes a file when a generation check fails.
+The command then exits with status 2.
+Run the command again after the cause of the error is gone.
 
 ## Recover from a damaged graph
 

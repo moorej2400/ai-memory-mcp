@@ -23,6 +23,7 @@ Copy `.env.example` when you create the configuration manually.
 | `AI_MEMORY_ARTIFACT_BATCH_MAX_BYTES` | Sets the maximum uncompressed intake batch size. |
 | `AI_MEMORY_GENERATION_RETENTION_COUNT` | Sets the minimum derived generation count. The effective minimum is two. |
 | `AI_MEMORY_GENERATION_LEASE_TTL_SECONDS` | Sets the stale recall lease limit. The default is 86400 seconds. |
+| `AI_MEMORY_GENERATION_RETENTION_DAYS` | Sets the minimum age of a retired generation before the prune command selects it. The default is 7 days. |
 
 `AI_MEMORY_WORK_DIR` also sets the default internal data root.
 The default internal data root is `AI_MEMORY_WORK_DIR/.ai-memory/`.
@@ -70,6 +71,8 @@ Set a positive integer when you override this limit.
 The system retains the active derived generation and one verified previous generation.
 An active recall lease can temporarily retain an additional generation.
 Generation retention never removes canonical artifacts or required attachment objects.
+Sync moves superseded derived files to the `retired-generations` folder and never deletes a file.
+The [prune procedure](operations.md#reclaim-disk-space-from-retired-generations) reclaims the disk space of retired files.
 
 ## Retrieval evaluation
 
@@ -136,9 +139,38 @@ Only the independent Graphify Codebase skill uses this runtime.
 | `AI_MEMORY_AUDIT_LOG_MAX_BYTES` | `25000000` | Sets the active JSONL log size limit. |
 | `AI_MEMORY_AUDIT_LOCK_TIMEOUT_SECONDS` | `10` | Sets the audit log lock timeout. |
 | `AI_MEMORY_INDEX_LOCK_TIMEOUT_SECONDS` | `300` | Sets the index publisher lock timeout. |
+| `AI_MEMORY_FEEDBACK_RANKING_ENABLED` | `false` | Lets recorded feedback change ranking and redirect superseded notes. |
+| `AI_MEMORY_SELF_ECHO_AUTHORS` | `ai-memory,ai-memory-bot` | Sets the comma-separated author names that recall treats as server echoes. |
+| `AI_MEMORY_RERANKER` | `none` | Selects the second-stage reranker: `none` or `gte`. |
+| `AI_MEMORY_RERANKER_MODEL` | `Alibaba-NLP/gte-reranker-modernbert-base` | Sets the cross-encoder model for the `gte` reranker. |
+| `AI_MEMORY_RERANK_DEPTH` | `20` | Sets the number of first-stage results that the reranker reorders. The range is 2 through 25. |
 
 The server accepts only a loopback host.
 The HTTP transport does not provide authentication.
+
+The server always records `memory_feedback` events.
+Recorded feedback has no effect on ranking while `AI_MEMORY_FEEDBACK_RANKING_ENABLED` is `false`.
+After the feedback benchmark gate passes, set the value to `true`.
+
+Recall drops raw artifacts from the authors in `AI_MEMORY_SELF_ECHO_AUTHORS`.
+Recall keeps other bot and automation accounts.
+An exact identifier query or an exact quoted phrase keeps a matching artifact.
+
+The default reranker value `none` keeps the first-stage order.
+The `gte` reranker scores notes and raw messages together with a local cross-encoder model.
+The reranker only changes the order of results.
+It does not change `answer_status` or the relevance gates.
+Results with an exact identifier or an exact phrase match stay at the top.
+Superseded-note redirects and multi-hop bridge results keep their first-stage positions.
+
+To use the `gte` reranker, install the optional extra:
+
+```bash
+python -m pip install -e '.[rerank]'
+```
+
+The first recall loads the model.
+The model download requires network access when the model is not in the local cache.
 
 The recall deadline contains failed work.
 It does not define acceptable retrieval performance.

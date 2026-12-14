@@ -57,7 +57,7 @@ flowchart LR
 The first four methods search your notes.
 The fifth method searches the raw conversations and meetings.
 
-### How results are ranked
+### Result ranking
 
 Reciprocal rank fusion (RRF) merges the ranked list from each method.
 Small, bounded adjustments then set the final order.
@@ -79,7 +79,7 @@ flowchart LR
     Vault["Markdown vault<br/>distilled notes"] -->|build| Index
     Raw["Artifact database<br/>raw chats and meetings"] -->|build| Index
     Index[("Search indexes<br/>derived and rebuildable")] --> Engine["Retrieval engine"]
-    Engine --> Tools["5 MCP tools"]
+    Engine --> Tools["10 MCP tools"]
     Tools --> Agents["AI agents"]
 ```
 
@@ -239,10 +239,15 @@ For more detail, read the [installation guide](docs/installation.md) and the [AI
 
 | Tool | Function |
 |---|---|
-| `memory_recall` | Returns cited Markdown and artifact evidence. |
+| `memory_recall` | Returns cited Markdown and artifact evidence with default secret masking. |
+| `memory_read` | Reads one full canonical note or one slice by identifier or path. |
+| `memory_remember` | Saves one concise durable claim to canonical Markdown and queues a sync. |
+| `memory_feedback` | Records validation, correction, contradiction, or superseded feedback. Users pin with `ai-memory-pin`. |
+| `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
 | `memory_artifact_read` | Returns ordered raw context for one `artifact://` citation. |
-| `memory_upsert` | Creates or updates one validated canonical record. |
+| `memory_upsert` | Creates or updates one validated canonical Markdown record or slice. |
 | `memory_sync` | Publishes one coordinated generation after a canonical change. |
+| `memory_sync_status` | Reads the state of one sync job by its identifier. |
 | `memory_status` | Reports strict health for every required layer. |
 
 ### Command-line tools
@@ -250,12 +255,19 @@ For more detail, read the [installation guide](docs/installation.md) and the [AI
 | Command | Function |
 |---|---|
 | `ai-memory-mcp` | Runs the MCP server. |
+| `ai-memory-index` | Builds the Markdown search index from configured vaults. |
 | `ai-memory-sync` | Publishes one generation: Markdown index, artifact index, and note graph. |
 | `ai-memory-artifact` | Manages the canonical artifact database. It supplies `ingest`, `search`, `read`, `pending`, `backup`, `check`, and `restore`. |
 | `ai-memory-vault` | Creates the starter vault layout. |
 | `ai-memory-collection` | Creates a typed collection with an Obsidian Base. |
 | `ai-memory-migrate` | Moves a legacy vault to the current layout with snapshots and rollback. |
+| `ai-memory-dream` | Runs offline maintenance, briefing refresh, and rollback. |
+| `ai-memory-pin` | Pins or unpins a memory as the user. The `--unpin` option removes a pin. |
+| `ai-memory-eval` | Runs the retrieval and lifecycle evaluation suite. |
+| `ai-memory-retrieval-eval` | Runs the graded retrieval evaluation and its regression gate. |
+| `ai-memory-prune-generations` | Lists retired index generations. The `--apply` option moves them to the Trash. |
 | `ai-memory-benchmark` | Runs the frozen retrieval benchmark. |
+| `ai-memory-real-world-benchmark` | Runs the synthetic large-corpus retrieval benchmark. |
 
 ### Quality gates
 
@@ -265,6 +277,8 @@ The frozen benchmark contract requires these results:
 - A no-answer accuracy of `1.0`.
 - No scope leakage and no citation failures.
 - An approximate-search candidate recall at 10 of at least `0.95`.
+
+The `ai-memory-eval` suite validates realistic retrieval, secret masking, feedback gating, briefing bounds, dream rollback, and FTS integrity against synthetic fixtures.
 
 The benchmarks use synthetic data only.
 Read the [retrieval reliability validation](docs/retrieval-reliability-validation.md) for the measured results and the capacity evidence.

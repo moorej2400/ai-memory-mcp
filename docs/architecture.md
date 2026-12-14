@@ -31,6 +31,23 @@ Distilled Markdown never makes the artifact database authoritative for an agent 
 
 A failed refresh does not change either authority.
 
+## Four-layer memory model
+
+AI Memory organizes durable context across four layers.
+Each layer serves a distinct retrieval and maintenance role.
+
+| Layer | Name | Storage | Purpose |
+|---|---|---|---|
+| Layer 1 | Raw artifacts | `.ai-memory/raw/artifacts.sqlite3` | Stores immutable chats, meetings, transcripts, and attachments with `artifact://` citations. |
+| Layer 2 | Vertical slices | Sections inside canonical Markdown notes | Stores atomic facts, procedures, preferences, decisions, and state updates. |
+| Layer 3 | Entity and concept notes | Primary and retrieval-only Markdown vaults | Connects durable topic pages through frontmatter scopes, `related` entries, and wikilinks. |
+| Layer 4 | Bounded briefings | `MEMORY.md` and `Briefings/<scope>.md` | Provides compact startup context without context rot. |
+
+Layer 4 enforces strict size limits during generation.
+The global `MEMORY.md` index stays at or below 200 lines and 20 KB.
+Each scoped `Briefings/<scope>.md` file stays at or below 120 lines and 12 KB.
+Agents read these briefings through `memory_briefing`.
+
 ## Internal data layout
 
 `AI_MEMORY_WORK_DIR` is the single configured root for Markdown and internal data.
@@ -74,6 +91,10 @@ flowchart TB
 
 Each signal group supplies its own ranked view.
 Fusion combines those views, and no group receives a rank penalty from list order.
+Mixed-source fusion compares producer ranks, not embedding score magnitudes.
+A bounded bonus preserves an answer-checked leading note.
+Sender names remain available during ranking and in source citations.
+Explicit sender and conversation filters apply before candidate limits.
 
 ## Components
 
@@ -104,6 +125,8 @@ The index includes scope fields and source identities for segment visibility che
 The next successful synchronization rebuilds incompatible derived vector indexes.
 Canonical Markdown and artifact records do not change.
 
+The [historical message retrieval guide](historical-message-retrieval.md) explains sender filters and local model setup.
+
 ### Exact and lexical retrieval
 
 SQLite FTS5 supplies exact and lexical results.
@@ -115,11 +138,14 @@ Narrow scopes can combine independently corroborated evidence from multiple note
 
 A local embedding provider supplies paraphrase results.
 The default provider is Model2Vec with the `minishlab/potion-base-8M` model.
-Provision the model in the local Hugging Face cache before use.
+Setup caches the model in the local Hugging Face cache before normal use.
 Normal indexing and recall load the cached model without network access.
 If the model is not in the cache, the provider reports an error without a download.
-The hashed feature provider is the automatic fallback.
-The semantic index stays local and does not need an external API.
+
+The hashed feature provider acts as the automatic fallback.
+Recall reports this limited word and character similarity in its warnings.
+Recall does not describe hashed features as equivalent to language embeddings.
+The semantic index stays local and needs no external API.
 
 The index records the embedding provider that built it.
 A query always uses the recorded provider.
@@ -211,28 +237,135 @@ The MCP tools do not expose the graph snapshot format.
 
 ### MCP facade
 
-The MCP facade gives agents five public tools.
+The MCP facade gives agents ten public tools.
 The facade applies scope rules before retrieval.
 The facade returns source paths and retrieval evidence.
 The facade runs recall in a bounded pool of supervised worker processes.
 Each worker keeps immutable generation data and local models warm.
 Queue time is part of the recall deadline.
+
 The facade rejects work when the bounded queue is full.
 The facade stops and reaps the worker when the recall deadline expires.
 The facade also stops the assigned worker after client cancellation.
 Process termination closes the worker generation lease and SQLite snapshot.
 
+The worker request specifies an internal response schema version.
+An unversioned request receives version 1 without the new sender and parent-conversation fields.
+This compatibility lets an existing MCP parent replace an old worker without a connection restart.
+New parents request version 2 and receive these fields.
+An existing parent needs a restart before it can expose new tool arguments.
+
 | Tool | Function |
 |---|---|
-| `memory_recall` | Returns cited Markdown and artifact evidence. |
+| `memory_recall` | Returns cited Markdown and artifact evidence with default secret masking. |
+| `memory_read` | Reads one full canonical note or one slice by identifier or path. |
+| `memory_remember` | Saves one concise durable claim to canonical Markdown and queues a sync. |
+| `memory_feedback` | Records use, validation, contradiction, or supersession feedback for a memory. It cannot pin a memory. |
+| `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
 | `memory_artifact_read` | Returns ordered raw context for one artifact reference. |
-| `memory_upsert` | Creates or updates one validated schema-version-2 record. |
+| `memory_upsert` | Creates or updates one validated schema-version-2 record or slice. |
 | `memory_sync` | Publishes one coordinated derived generation. |
+| `memory_sync_status` | Reads the state of one sync job by its identifier. |
 | `memory_status` | Reports strict health for each required layer. |
 
 `memory_status` marks the index as stale when canonical Markdown differs from the published snapshot.
 `memory_status` reports the note graph in the `graph` field.
 The graph is stale when it does not match the published generation or the current Markdown index snapshot.
+
+### Slices and `memory_remember` write modes
+
+Each H2 or H3 section of a note is one slice.
+A later H1 section after the first H2 or H3 section is also one slice.
+H4, H5, and H6 headings stay inside their parent slice.
+A note without H2 or H3 headings has one preface slice with the anchor `#_overview`.
+The parser gives each slice a unique identifier, for example `#notes`, `#notes-2`, and `#notes-3`.
+The `line_start` and `line_end` values are 1-based line numbers of the Markdown file.
+
+`memory_remember` accepts the `mode` argument with one of these values:
+
+| Mode | Result |
+|---|---|
+| `append` | Adds the claim as a new section. The server keeps all existing text. |
+| `replace` | Rewrites one existing section. The call requires the current `slice_sha256` in `expected_sha256`. |
+| `supersede` | Adds the claim as a new section and marks the old section `superseded`. The server keeps the old text. |
+
+When the call has no `mode`, the server selects the mode in this sequence:
+
+1. A `supersedes_slice_id` value selects `supersede`.
+2. A `slice_id` value selects `replace`.
+3. The kinds `state`, `preference`, and `procedure` select `replace`.
+4. All other kinds, and a call without a kind, select `append`.
+
+A replace with a missing or stale digest writes nothing.
+The result then has `applied: false`, `current_slice_content`, and `current_slice_sha256`.
+The agent reads the current text and calls again with that digest.
+A replace never rewrites a heading-less note or its preface.
+When no section matches, the server appends a new section and reports `mode: append`.
+Before a replace, the server appends the old section text to `.history/<memory_id>.md` in the vault.
+The indexer skips directories that start with a dot, so recall never returns this history.
+A supersede writes the `%% slice: ... status=superseded superseded_by=... %%` comment under the old heading.
+
+`memory_read` finds a note by `memory_id` before the next sync.
+The server first checks the recent capture record.
+Then it scans the vault with the same folder rules as the indexer, up to a fixed file limit.
+
+### Secret masking and bounded reinforcement
+
+`memory_recall` masks secret-like values in returned snippets by default.
+Callers set `include_secrets=True` only when they explicitly request unmasked values.
+The server never copies raw local coding transcripts into `artifacts.sqlite3`.
+
+`memory_feedback` records outcome signals in derived feedback rollups.
+Supported signals are `used`, `validated`, `confirmed`, `helpful`, `contradicted`, and `superseded`.
+The `superseded` signal requires a `superseded_by` value that names an existing memory ID or note path.
+The `validated`, `contradicted`, and `superseded` signals require an external `evidence_uri`.
+The `superseded_by` value is not evidence.
+The MCP tool records each event with the `agent` actor.
+The MCP tool cannot pin or unpin a memory.
+To pin or unpin a memory, the user runs the `ai-memory-pin` command.
+Rollups deduplicate repeated positive signals within one session episode.
+When `AI_MEMORY_FEEDBACK_RANKING_ENABLED` is `true`, ranking applies bounded bonuses and penalties.
+Validated items get bonuses, and contradicted or superseded items get penalties.
+A note edit clears a contradiction only when the note body text changes.
+Pinned entries promote into the bounded `MEMORY.md` briefing.
+An entry that is not pinned promotes only after validation in two distinct episodes.
+The feedback rollups and the `MEMORY.md` promotion use the same episode rule.
+A signal starts a new episode only when its session id is new.
+The signal must also be at least 24 hours after the last counted episode.
+Generated briefings never include a note that has a path segment named `Restricted` in any letter case.
+
+### Offline maintenance and evaluation
+
+The `ai-memory-dream` command runs deterministic offline maintenance.
+It scans vault notes for placeholder candidates and checks audit exposure counts.
+It reads local coding transcript directories in place with watermarks and never copies them into SQLite.
+It marks empty pending chat and meeting artifacts as `no-durable-memory` in SQLite without creating empty Markdown files.
+
+It refreshes `MEMORY.md` and scoped briefings.
+Optional placeholder demotion moves verified placeholder notes to `Archive/Demoted/` instead of deleting them.
+The command does not call a paid model, so it has no spend budget option.
+
+Without `--apply`, the command writes only to its run directory below `<state>/dream-runs/<run_id>/`.
+With `--apply`, the command uses this sequence:
+
+1. It writes each output to the `staging/` directory of the run.
+2. It writes `diff.patch`, which compares the staged files with the vault.
+3. It parses and inspects each staged file. A staged error stops the run before any vault write.
+4. It compares the sha256 of each target with the value from the first read. A changed target stops the run before any vault write.
+5. It writes each file through a temporary file and `os.replace()`. A failure undoes the completed writes.
+6. It marks empty pending artifacts as `no-durable-memory` in SQLite only after the vault writes succeed.
+7. It runs one coordinated sync.
+
+The `rollback` subcommand undoes the vault writes and the SQLite marks of one run.
+It restores a file only if the file still has the sha256 that the dream run wrote.
+It reports a file that changed after the run as a conflict and does not change that file.
+It moves a created file to `Archive/RolledBack/<run_id>/` and does not delete it.
+The `rollback` subcommand returns a nonzero exit code when it reports a conflict.
+
+The `ai-memory-eval` command runs the offline retrieval and lifecycle evaluation suite.
+The `ai-memory-retrieval-eval` command runs the graded retrieval evaluation and its regression gate.
+The `ai-memory-prune-generations` command lists retired index generations. With `--apply`, it moves them to the Trash.
+It validates recall precision, scope isolation, secret masking, feedback reinforcement, and briefing bounds against synthetic fixtures.
 
 ## Query procedure
 
@@ -332,9 +465,15 @@ Only the independent Graphify Codebase skill uses that runtime.
 
 | Tool | Function |
 |---|---|
-| `memory_recall` | Returns cited evidence and applicable relationships. |
+| `memory_recall` | Returns cited evidence, applicable relationships, and default secret masking. |
+| `memory_read` | Reads one canonical note or slice by identifier or path. |
+| `memory_remember` | Saves one durable claim to canonical Markdown and queues a sync. |
+| `memory_feedback` | Records bounded validation, correction, contradiction, or superseded feedback. |
+| `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
 | `memory_artifact_read` | Returns ordered raw context for one artifact reference. |
+| `memory_upsert` | Creates or updates one validated canonical Markdown record or slice. |
 | `memory_sync` | Publishes one coordinated generation after canonical data changes. |
+| `memory_sync_status` | Reads the state of one sync job by its identifier. |
 | `memory_status` | Reports strict health for each required layer and generation. |
 
 `memory_recall` selects retrieval providers from the query and explicit scope arguments.
@@ -356,7 +495,7 @@ The MCP does not expose provider diagnostics in normal recall results.
 Each `memory_sync` rebuilds the complete note graph.
 The note graph does not need a separate maintenance rebuild.
 
-Each recall result contains `status`, `intent`, `evidence`, `citations`, `relationships`, and `warnings`.
+Each response version 2 recall result contains `execution`, `result_kind`, `intent`, `query`, `evidence`, `citations`, `relationships`, `reason_codes`, `coverage`, and `warnings`.
 
 ## Research sources
 
