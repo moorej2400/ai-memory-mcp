@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import create_model
 
 import ai_memory_mcp.artifacts.schema as schema_module
 from ai_memory_mcp.ann import available as ann_available
@@ -137,6 +138,34 @@ def test_vector_index_publishes_revisioned_snapshot(
     repeated = build_artifact_vector_index(artifact_settings)
     assert repeated.snapshot == first.snapshot
     assert repeated.unchanged is True
+
+
+def test_vector_search_accepts_scope_from_before_sender_filter(artifact_settings):
+    _populate(artifact_settings)
+    build_artifact_vector_index(artifact_settings)
+    legacy_model = create_model(
+        "LegacyArtifactScope",
+        **{
+            name: (field.annotation, field)
+            for name, field in ArtifactScope.model_fields.items()
+            if name != "author_name"
+        },
+    )
+    result = search_artifact_vectors(
+        artifact_settings, "deployment credential rotation", legacy_model(), 5
+    )
+    assert result.hits
+
+
+@pytest.mark.parametrize("author_name, expected", [("Actor A", True), ("Actor B", False)])
+def test_vector_search_preserves_sender_filter(artifact_settings, author_name, expected):
+    _populate(artifact_settings)
+    build_artifact_vector_index(artifact_settings)
+    result = search_artifact_vectors(
+        artifact_settings, "deployment credential rotation",
+        ArtifactScope(author_name=author_name), 5,
+    )
+    assert bool(result.hits) is expected
 
 
 def test_vector_candidate_scans_use_compact_index_for_each_scope(artifact_settings):
@@ -335,6 +364,29 @@ def test_incremental_record_load_stays_below_sqlite_bind_limit(
             ],
         )
     )
+    store.apply_batch(
+        _batch(
+            "bind-limit-meeting-initial",
+            [
+                _event(
+                    "meeting",
+                    "bind-limit-meeting",
+                    "Initial meeting title.",
+                    "2026-01-02T10:00:00Z",
+                ),
+                *[
+                    _event(
+                        "transcript",
+                        f"trn-initial-{index}",
+                        f"Initial transcript record {index} contains useful detail.",
+                        f"2026-01-02T10:00:{index:02d}Z",
+                        parent=("meeting", "bind-limit-meeting"),
+                    )
+                    for index in range(12)
+                ],
+            ],
+        )
+    )
     published = build_artifact_vector_index(artifact_settings)
     store.apply_batch(
         _batch(
@@ -345,7 +397,13 @@ def test_incremental_record_load_stays_below_sqlite_bind_limit(
                     "bind-limit-parent",
                     "Updated conversation context.",
                     "2026-01-02T11:00:00Z",
-                )
+                ),
+                _event(
+                    "meeting",
+                    "bind-limit-meeting",
+                    "Updated meeting title.",
+                    "2026-01-02T11:30:00Z",
+                ),
             ],
         )
     )
@@ -364,6 +422,7 @@ def test_incremental_record_load_stays_below_sqlite_bind_limit(
         return connection
 
     # A small limit reproduces container fan-out without a large fixture.
+    # Active conversation updates do not fan out, while meeting updates fan out to all 12 transcripts.
     monkeypatch.setattr(vector_index_module, "connect_artifact_db", limited_canonical)
     monkeypatch.setattr(vector_index_module, "_connect", limited_index)
     previous = Path(published.snapshot)
@@ -1107,3 +1166,12 @@ def test_sync_does_not_publish_a_partial_generation(
     assert result.artifact_index is None
     assert result.errors
     assert not settings.generation_pointer_path.exists()
+
+
+def test_query_uses_recorded_provider_after_configuration_change(artifact_settings):
+    _populate(artifact_settings)
+    build_artifact_vector_index(artifact_settings)
+    changed = replace(artifact_settings, embedding_provider="model2vec", embedding_model="not-a-cached-model")
+    result = search_artifact_vectors(changed, "deployment credential rotation", ArtifactScope(), 8)
+    assert result.hits
+    assert not result.stale

@@ -16,6 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.3,<9", "psutil>=7,<8"]
 semantic = ["model2vec>=0.3,<1"]
+rerank = ["sentence-transformers>=5,<7"]
 
 [project.urls]
 Documentation = "docs/architecture.md"
@@ -24,12 +25,16 @@ Documentation = "docs/architecture.md"
 ai-memory-mcp = "ai_memory_mcp.server:main"
 ai-memory-index = "ai_memory_mcp.cli:index_main"
 ai-memory-sync = "ai_memory_mcp.cli:sync_main"
+ai-memory-pin = "ai_memory_mcp.cli:pin_main"
+ai-memory-prune-generations = "ai_memory_mcp.cli:prune_generations_main"
 ai-memory-benchmark = "ai_memory_mcp.benchmark:main"
 ai-memory-real-world-benchmark = "ai_memory_mcp.real_world_benchmark:main"
 ai-memory-artifact = "ai_memory_mcp.artifacts.cli:main"
 ai-memory-collection = "ai_memory_mcp.collections:main"
 ai-memory-migrate = "ai_memory_mcp.migration:main"
 ai-memory-vault = "ai_memory_mcp.vault:main"
+ai-memory-dream = "ai_memory_mcp.dream:main"
+ai-memory-eval = "ai_memory_mcp.eval_framework:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ai_memory_mcp"]

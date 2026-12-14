@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import json
 import sqlite3
 import time
@@ -16,6 +17,7 @@ from ai_memory_mcp.index import build_index, current_index_path
 from ai_memory_mcp.models import ScopeFilter
 from ai_memory_mcp.retrieval import RetrievalEngine
 from ai_memory_mcp.service import MemoryService
+from ai_memory_mcp.retrieval import MAX_SLICES_PER_DOC
 
 
 def test_frozen_contract_is_unchanged(project_root: Path) -> None:
@@ -34,6 +36,9 @@ def test_frozen_benchmark_uses_isolated_artifact_paths(tmp_path: Path) -> None:
     assert settings.artifact_backup_dir == state_dir / "artifact-backups"
 
 
+MIN_DISTINCT_DOCS_AT_5 = 4
+
+
 def test_frozen_benchmark_exercises_the_recall_pipeline(
     tmp_path: Path,
 ) -> None:
@@ -46,7 +51,13 @@ def test_frozen_benchmark_exercises_the_recall_pipeline(
     assert metrics["no_answer_accuracy"] == 1.0
     assert metrics["scope_leakage_rate"] == 0.0
     assert metrics["citation_failure_rate"] == 0.0
-    assert metrics["document_diversity_at_5"] == 1.0
+    # Multi-slice recall may return several slices of one note, but never more
+    # than MAX_SLICES_PER_DOC, and a full top 5 must still span several notes.
+    for case in report["cases"]:
+        counts = Counter(case["returned"][:5])
+        assert max(counts.values(), default=0) <= MAX_SLICES_PER_DOC, case["id"]
+        if len(case["returned"]) >= 5:
+            assert len(counts) >= MIN_DISTINCT_DOCS_AT_5, case["id"]
     assert metrics["stale_layer_behavior"] is True
     assert "rerank" in metrics["per_layer_latency_ms"]
     assert metrics["generation_id"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import json
 import os
 import sqlite3
 import subprocess
@@ -10,24 +11,74 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
+from pydantic import BaseModel, ConfigDict, Field
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from ai_memory_mcp.config import Settings
+from ai_memory_mcp.models import RecallCitation, RecallEvidence
 from ai_memory_mcp.recall_worker import (
     WorkerDeadlineExceeded,
     WorkerCancelled,
     WorkerQueueFull,
+    RecallWorkerEnvelope,
     _WarmWorker,
     _archive_worker_generation_leases,
     _close_pools,
     _pool_for,
+    _serialize_settings,
     recall_in_worker,
 )
 from ai_memory_mcp.server import create_server
 from ai_memory_mcp.service import MemoryService
+
+
+class _LegacyStrictOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# Frozen copies of the version 1 nested recall models. They model an MCP
+# parent process that still runs the release before the response version 2
+# contract. Do not derive them from the current models.
+class LegacyRecallEvidence(_LegacyStrictOutput):
+    memory_id: str
+    source_id: str
+    heading: str
+    text: str
+    score: float = Field(ge=0.0)
+    reasons: list[str] = Field(default_factory=list)
+    evidence_class: Literal["distilled", "raw", "burst"] = "distilled"
+    artifact_uri: str | None = None
+    source_label: str | None = None
+    source_instance: str | None = None
+    occurred_at: str | None = None
+    segment_id: str | None = None
+    segment_start: int | None = Field(default=None, ge=0)
+    segment_end: int | None = Field(default=None, ge=0)
+    meeting_artifact_uri: str | None = None
+    continuation: bool = False
+    supporting_artifact_uris: list[str] = Field(default_factory=list)
+
+
+class LegacyRecallCitation(_LegacyStrictOutput):
+    memory_id: str
+    source_id: str
+    path: str
+    title: str
+    evidence_class: Literal["distilled", "raw", "burst"] = "distilled"
+    artifact_uri: str | None = None
+    source_label: str | None = None
+    source_instance: str | None = None
+    occurred_at: str | None = None
+    segment_id: str | None = None
+    segment_start: int | None = Field(default=None, ge=0)
+    segment_end: int | None = Field(default=None, ge=0)
+    meeting_artifact_uri: str | None = None
+    continuation: bool = False
+    supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 
 def _process_exists(process_id: int) -> bool:
@@ -55,6 +106,10 @@ def test_public_tool_surface_is_small_and_stable(
     }
     assert set(tools) == {
         "memory_recall",
+        "memory_read",
+        "memory_remember",
+        "memory_feedback",
+        "memory_briefing",
         "memory_artifact_read",
         "memory_upsert",
         "memory_sync",
@@ -62,6 +117,10 @@ def test_public_tool_surface_is_small_and_stable(
         "memory_status",
     }
     assert tools["memory_recall"].annotations.readOnlyHint is True
+    assert tools["memory_read"].annotations.readOnlyHint is True
+    assert tools["memory_briefing"].annotations.readOnlyHint is True
+    assert tools["memory_remember"].annotations.readOnlyHint is False
+    assert tools["memory_feedback"].annotations.readOnlyHint is False
     assert tools["memory_artifact_read"].annotations.readOnlyHint is True
     assert tools["memory_artifact_read"].annotations.idempotentHint is True
     assert tools["memory_upsert"].annotations.readOnlyHint is False
@@ -81,6 +140,8 @@ def test_public_tool_surface_is_small_and_stable(
         "source_label",
         "source_instance",
         "artifact_kind",
+        "author_name",
+        "conversation",
         "date_from",
         "date_to",
     } <= set(tools["memory_recall"].parameters["properties"])
@@ -88,7 +149,9 @@ def test_public_tool_surface_is_small_and_stable(
         tools["memory_artifact_read"].parameters["properties"]["limit"]["maximum"]
         == 200
     )
-    assert tools["memory_sync"].parameters["properties"] == {}
+    assert set(tools["memory_sync"].parameters["properties"]) == {"wait_seconds"}
+    assert "compact" in tools["memory_status"].parameters["properties"]
+    assert "artifact_uri" in tools["memory_artifact_read"].parameters["properties"]
     assert "derived indexes" in tools["memory_sync"].description
     assert "artifact data changes" in tools["memory_sync"].description
     assert "artifact data changes" in server.instructions
@@ -112,6 +175,52 @@ def test_warm_worker_pool_reuses_process(
         assert sum(worker.request_count for worker in after_workers) >= 2
     finally:
         _close_pools()
+
+
+@pytest.mark.parametrize("schema_version", [None, 2])
+@pytest.mark.parametrize("replace_exited_child", [False, True])
+def test_worker_response_matches_parent_schema(
+    benchmark_settings, schema_version, replace_exited_child,
+):
+    request = {
+        "settings": _serialize_settings(benchmark_settings),
+        "arguments": {"query": "ALPHA-142", "limit": 1},
+        "request_id": "schema-compatibility",
+    }
+    if schema_version is not None:
+        request["response_schema_version"] = schema_version
+    # Missing version models a parent that was running before the update.
+    envelope = RecallWorkerEnvelope.model_validate(request)
+    assert envelope.response_schema_version == (schema_version or 1)
+    try:
+        pool = _pool_for(benchmark_settings)
+        if replace_exited_child:
+            for worker in list(pool.available.queue):
+                worker.process.terminate()
+                worker.process.wait(timeout=5)
+        output = pool.request(
+            json.dumps(request).encode(), benchmark_settings.recall_timeout_seconds,
+        )
+    finally:
+        _close_pools()
+    payload = json.loads(output)
+    assert payload["status"] == "ok"
+    assert payload["request_id"] == request["request_id"]
+    for name in ("evidence", "citations"):
+        assert payload["result"][name]
+        for item in payload["result"][name]:
+            assert ("author_name" in item) is (schema_version == 2)
+            assert ("parent_artifact_uri" in item) is (schema_version == 2)
+            if schema_version is None:
+                legacy_model = (
+                    LegacyRecallEvidence
+                    if name == "evidence"
+                    else LegacyRecallCitation
+                )
+                legacy_model.model_validate(item)
+            else:
+                current_model = RecallEvidence if name == "evidence" else RecallCitation
+                current_model.model_validate(item)
 
 
 def test_worker_pool_reports_cold_and_warm_timing(
@@ -376,7 +485,16 @@ def test_sync_updates_only_the_derived_index(
     class Child:
         pid = os.getpid()
 
-    monkeypatch.setattr(sync_worker.subprocess, "Popen", lambda *args, **kwargs: Child())
+    class SyncWorkerSubprocess:
+        # Replace Popen only for the sync launcher. Patching the global
+        # subprocess.Popen also breaks unrelated subprocess.run calls, such as
+        # the mount table probe that memory_status runs when its cache expires.
+        Popen = staticmethod(lambda *args, **kwargs: Child())
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(subprocess, name)
+
+    monkeypatch.setattr(sync_worker, "subprocess", SyncWorkerSubprocess())
     server = create_server(settings)
 
     async def call() -> object:
@@ -386,6 +504,12 @@ def test_sync_updates_only_the_derived_index(
     assert result.state == "queued"
     assert result.result is None
     assert result.pending_refresh is False
+    # Force the mount table probe so the status call always runs a real
+    # subprocess while the sync launcher stays patched.
+    from ai_memory_mcp.artifacts import schema as artifact_schema
+
+    artifact_schema._mounted_filesystems_for_epoch.cache_clear()
+
     async def status_call() -> object:
         return await server._tool_manager.call_tool("memory_status", {})
     status = asyncio.run(status_call())

@@ -25,12 +25,26 @@ from .artifacts.schema import ClosingSQLiteConnection
 from .config import Settings
 from .embedding import fingerprint, resolve_provider
 from .models import MemoryChunk, MemoryDocument, ScopeFilter
-from .text import chunk_document, cosine_sparse, parse_document
+from .slices import parse_markdown_slices
+from .text import (
+    chunk_document,
+    compound_subtokens,
+    cosine_sparse,
+    parse_document,
+    query_identifiers,
+)
 
 # Version 10 adds generic collection and record metadata.
 # Version 11 re-parses every note after the frontmatter and link parser fixes.
+# Version 12 adds supersedes/superseded_by metadata and canonical status normalization.
+# Version 13 adds slice metadata columns to chunks and composite PK (memory_id, slice_id) on slices.
 # Incremental sync reuses unchanged notes, so only a new version rebuilds them.
-SCHEMA_VERSION = 11
+# Version 14 rebuilds slices with unique ids, file line spans, H2/H3 boundaries,
+# and frontmatter identifiers restored to the lexical index.
+# Version 15 broadcasts only declared frontmatter identifiers to every chunk,
+# stores the indexed identifiers of each chunk for the reranker, and indexes
+# the parts of compound tokens such as snake_case keys.
+SCHEMA_VERSION = 16
 _VECTOR_ITEM = struct.Struct("<He")
 _REPOSITORY_SCOPE_KINDS = frozenset({"repo", "repository"})
 
@@ -84,7 +98,9 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             tools_json TEXT NOT NULL,
             content_hash TEXT NOT NULL,
             mtime_ns INTEGER NOT NULL,
-            artifact_references_json TEXT NOT NULL
+            artifact_references_json TEXT NOT NULL,
+            supersedes_json TEXT NOT NULL DEFAULT '[]',
+            superseded_by TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS chunks (
             chunk_id TEXT PRIMARY KEY,
@@ -96,9 +112,31 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             ordinal INTEGER NOT NULL,
             text TEXT NOT NULL,
             vector_blob BLOB NOT NULL,
-            ann_vector BLOB NOT NULL
+            ann_vector BLOB NOT NULL,
+            slice_id TEXT NOT NULL DEFAULT '',
+            slice_kind TEXT NOT NULL DEFAULT 'fact',
+            slice_status TEXT NOT NULL DEFAULT 'active',
+            slice_sha256 TEXT NOT NULL DEFAULT '',
+            line_start INTEGER NOT NULL DEFAULT 0,
+            line_end INTEGER NOT NULL DEFAULT 0,
+            identifiers TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_chunks_memory ON chunks(memory_id, ordinal);
+        CREATE TABLE IF NOT EXISTS slices (
+            slice_id TEXT NOT NULL,
+            memory_id TEXT NOT NULL REFERENCES documents(memory_id) ON DELETE CASCADE,
+            heading TEXT NOT NULL,
+            heading_path TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'fact',
+            status TEXT NOT NULL DEFAULT 'active',
+            line_start INTEGER NOT NULL,
+            line_end INTEGER NOT NULL,
+            slice_sha256 TEXT NOT NULL,
+            identifiers TEXT NOT NULL DEFAULT '',
+            superseded_by TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (memory_id, slice_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_slices_memory ON slices(memory_id, line_start);
         CREATE INDEX IF NOT EXISTS idx_documents_scope
             ON documents(source_id, root_scope, status, scope_kind, scope_id);
         CREATE INDEX IF NOT EXISTS idx_documents_collection
@@ -271,7 +309,8 @@ def _insert_document(
             :schema_version, :record_type, :collection, :scope_kind, :scope_id,
             :updated, :review_after, :related_json, :aliases_json,
             :identifiers_json, :projects_json, :repos_json, :tools_json,
-            :content_hash, :mtime_ns, :artifact_references_json
+            :content_hash, :mtime_ns, :artifact_references_json,
+            :supersedes_json, :superseded_by
         )
         """,
         {
@@ -283,6 +322,8 @@ def _insert_document(
             "repos_json": json.dumps(document.repos),
             "tools_json": json.dumps(document.tools),
             "artifact_references_json": json.dumps(document.artifact_references),
+            "supersedes_json": json.dumps(document.supersedes),
+            "superseded_by": document.superseded_by,
         },
     )
     connection.executemany(
@@ -294,10 +335,73 @@ def _insert_document(
         "INSERT INTO document_scope_aliases VALUES (?, ?, ?)",
         _scope_alias_rows(document),
     )
-    identifiers = " ".join(document.identifiers)
-    for chunk in chunks:
+    for doc_slice in parse_markdown_slices(
+        document.memory_id,
+        document.title,
+        document.body,
+        default_status=document.status,
+        line_offset=document.body_line_offset,
+    ):
         connection.execute(
-            "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO slices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                doc_slice.slice_id,
+                doc_slice.memory_id,
+                doc_slice.heading,
+                doc_slice.heading_path,
+                doc_slice.kind,
+                doc_slice.status,
+                doc_slice.line_start,
+                doc_slice.line_end,
+                doc_slice.slice_sha256,
+                " ".join(sorted(set(doc_slice.identifiers))),
+                doc_slice.superseded_by or "",
+            ),
+        )
+    frontmatter_identifiers = set(
+        query_identifiers(
+            "\n".join(
+                [
+                    document.memory_id,
+                    document.title,
+                    document.path,
+                    *document.aliases,
+                    *document.projects,
+                    *document.repos,
+                    *document.tools,
+                    *document.supersedes,
+                ]
+            )
+        )
+    )
+    # Frontmatter can declare identifiers that the body never repeats, such as
+    # scope_id, primary_scope.id, identifiers, and related. They describe the
+    # whole document, so every chunk keeps them searchable, as in schema v11.
+    # Other frontmatter values name other notes or sources. Only the first
+    # chunk has supersedes, aliases, and repos. Provenance is not indexed.
+    body_identifiers = {
+        identifier.casefold() for identifier in query_identifiers(document.body)
+    }
+    document_identifiers = {
+        identifier
+        for identifier in (
+            *document.declared_identifiers,
+            *query_identifiers(
+                "\n".join([document.scope_id, *document.related])
+            ),
+        )
+        if identifier and identifier.casefold() not in body_identifiers
+    }
+    for chunk in chunks:
+        chunk_identifiers = set(
+            query_identifiers(f"{chunk.heading}\n{chunk.text}")
+        )
+        chunk_identifiers.update(document_identifiers)
+        if chunk.ordinal == 0:
+            chunk_identifiers.update(frontmatter_identifiers)
+        identifiers = " ".join(sorted(chunk_identifiers))
+        connection.execute(
+            "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 chunk.chunk_id,
                 chunk.memory_id,
@@ -309,15 +413,25 @@ def _insert_document(
                 chunk.text,
                 encode_vector(chunk.vector),
                 quantized_vector(chunk.vector, semantic_dimensions),
+                chunk.slice_id,
+                chunk.slice_kind,
+                chunk.slice_status,
+                chunk.slice_sha256,
+                chunk.line_start,
+                chunk.line_end,
+                identifiers,
             ),
         )
+        # The parts of compound tokens follow the text, so "batch size"
+        # finds posting_batch_size. The stored chunk text does not change.
+        subtokens = " ".join(compound_subtokens(f"{chunk.heading}\n{chunk.text}"))
         connection.execute(
             "INSERT INTO chunks_fts VALUES (?, ?, ?, ?, ?)",
             (
                 chunk.chunk_id,
                 chunk.title,
                 chunk.heading,
-                chunk.text,
+                f"{chunk.text}\n{subtokens}" if subtokens else chunk.text,
                 identifiers,
             ),
         )
@@ -367,6 +481,11 @@ def current_index_path(settings: Settings) -> Path | None:
             pass
     snapshots = sorted(settings.state_dir.glob("index-*.sqlite"), reverse=True)
     return next((path for path in snapshots if _schema_matches(path)), None)
+
+
+def index_schema_matches(path: Path) -> bool:
+    """Return whether a Markdown index snapshot uses the current schema."""
+    return _schema_matches(path)
 
 
 def _schema_matches(path: Path) -> bool:
@@ -676,6 +795,7 @@ def _build_index(
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
                 raise RuntimeError(f"SQLite integrity check failed: {integrity}")
+            connection.execute("VACUUM")
         if publish_pointer:
             _publish_index_pointer(settings, snapshot)
     return {
@@ -780,6 +900,11 @@ class MemoryIndex:
             raise FileNotFoundError(
                 "Memory index is not available. Call memory_sync before recall."
             )
+        self._ann_cache_path: Path | None = None
+        self._ann_matrix: object | None = None
+        self._ann_chunk_ids: list[str] = []
+        self._ann_chunk_index: dict[str, int] = {}
+        self._ann_dimensions: int = 0
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -817,8 +942,17 @@ class MemoryIndex:
         self,
         identity: str,
         scope: ScopeFilter | None = None,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
     ) -> dict[str, object] | None:
-        where, parameters = scope_sql(scope or ScopeFilter(status=""))
+        where, parameters = scope_sql(
+            scope or ScopeFilter(status=""),
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
         scope_clause = where.replace("WHERE", "AND", 1) if where else ""
         with self.connection() as connection:
             row = connection.execute(
@@ -840,8 +974,16 @@ class MemoryIndex:
         scope: ScopeFilter,
         *,
         limit: int = 3,
+        excluded_source_ids: tuple[str, ...] = (),
     ) -> list[dict[str, object]]:
-        where, parameters = scope_sql(scope)
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
         scope_clause = where.replace("WHERE", "AND", 1) if where else ""
         with self.connection() as connection:
             rows = connection.execute(
@@ -885,9 +1027,21 @@ class MemoryIndex:
             }
         return [documents[memory_id] for memory_id in memory_ids]
 
-    def scoped_identities(self, scope: ScopeFilter) -> set[str]:
+    def scoped_identities(
+        self,
+        scope: ScopeFilter,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
+    ) -> set[str]:
         """Return normalized document identities that are inside one scope."""
-        where, parameters = scope_sql(scope)
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
         with self.connection() as connection:
             rows = connection.execute(
                 f"SELECT d.* FROM documents d {where}",
@@ -911,21 +1065,165 @@ class MemoryIndex:
             )
         return identities
 
+    def _ensure_ann_cache(self, dimensions: int) -> bool:
+        if (
+            self._ann_cache_path == self.path
+            and self._ann_matrix is not None
+            and self._ann_dimensions == dimensions
+        ):
+            return True
+        from .ann import _numpy
+
+        numpy = _numpy()
+        if numpy is None or dimensions <= 0:
+            return False
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT chunk_id, ann_vector FROM chunks ORDER BY rowid"
+            ).fetchall()
+        chunk_ids: list[str] = []
+        blobs: list[bytes] = []
+        for row in rows:
+            raw = row["ann_vector"]
+            if raw and len(raw) == dimensions:
+                chunk_ids.append(str(row["chunk_id"]))
+                blobs.append(bytes(raw))
+        if not chunk_ids:
+            self._ann_cache_path = self.path
+            self._ann_matrix = numpy.empty((0, dimensions), dtype=numpy.int8)
+            self._ann_chunk_ids = []
+            self._ann_chunk_index = {}
+            self._ann_dimensions = dimensions
+            return True
+        payload = b"".join(blobs)
+        self._ann_matrix = numpy.frombuffer(payload, dtype=numpy.int8).reshape(
+            len(chunk_ids), dimensions
+        )
+        self._ann_chunk_ids = chunk_ids
+        self._ann_chunk_index = {
+            chunk_id: idx for idx, chunk_id in enumerate(chunk_ids)
+        }
+        self._ann_dimensions = dimensions
+        self._ann_cache_path = self.path
+        return True
+
     def vector_candidates(
         self,
         scope: ScopeFilter,
         query_vector: dict[int, float],
         limit: int,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
     ) -> tuple[list[tuple[sqlite3.Row, dict[int, float]]], str]:
         metadata = self.metadata()
         if metadata.get("ann_backend") != ANN_BACKEND:
-            return self._exact_vector_candidates(scope, query_vector, limit)
+            return self._exact_vector_candidates(
+                scope,
+                query_vector,
+                limit,
+                excluded_source_ids=excluded_source_ids,
+            )
         dimensions = int(metadata.get("semantic_dimensions", "0"))
         ann_query = quantized_vector(query_vector, dimensions)
         if not ann_query:
-            return self._exact_vector_candidates(scope, query_vector, limit)
-        where, scope_parameters = scope_sql(scope)
-        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
+            return self._exact_vector_candidates(
+                scope,
+                query_vector,
+                limit,
+                excluded_source_ids=excluded_source_ids,
+            )
+        where, scope_parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+            filter_chunk_status=True,
+        )
+        if self._ensure_ann_cache(dimensions):
+            from .ann import _numpy
+
+            numpy = _numpy()
+            if numpy is not None and self._ann_matrix is not None:
+                matrix = self._ann_matrix
+                if where:
+                    with self.connection() as connection:
+                        scoped_rows = connection.execute(
+                            f"SELECT c.chunk_id FROM chunks c "
+                            f"JOIN documents d USING(memory_id) {where}",
+                            scope_parameters,
+                        ).fetchall()
+                    indices = [
+                        self._ann_chunk_index[cid]
+                        for row in scoped_rows
+                        if (cid := str(row[0])) in self._ann_chunk_index
+                    ]
+                    if not indices:
+                        return [], ANN_BACKEND
+                    idx_array = numpy.asarray(indices, dtype=numpy.intp)
+                    sub_matrix = matrix[idx_array]
+                    candidate_ids = [self._ann_chunk_ids[i] for i in indices]
+                else:
+                    if len(self._ann_chunk_ids) == 0:
+                        return [], ANN_BACKEND
+                    sub_matrix = matrix
+                    candidate_ids = self._ann_chunk_ids
+                total = len(candidate_ids)
+                candidate_limit = min(
+                    total,
+                    max(
+                        limit * 4,
+                        min(
+                            self.settings.ann_candidate_limit,
+                            max(2_000, math.ceil(math.sqrt(total)) * 40),
+                        ),
+                    ),
+                )
+                query_arr = numpy.frombuffer(ann_query, dtype=numpy.int8).astype(
+                    numpy.float32
+                )
+                scores = sub_matrix @ query_arr
+                if candidate_limit < total:
+                    selected = numpy.argpartition(scores, -candidate_limit)[
+                        -candidate_limit:
+                    ]
+                    sel_scores = scores[selected]
+                    sel_ids = [candidate_ids[int(i)] for i in selected]
+                    order = numpy.lexsort((sel_ids, -sel_scores))
+                    shortlist = [
+                        (-float(sel_scores[int(i)]), sel_ids[int(i)])
+                        for i in order
+                    ]
+                else:
+                    order = numpy.lexsort((candidate_ids, -scores))
+                    shortlist = [
+                        (-float(scores[int(i)]), candidate_ids[int(i)])
+                        for i in order
+                    ]
+                with self.connection() as connection:
+                    connection.execute(
+                        "CREATE TEMP TABLE query_ann_candidates("
+                        "chunk_id TEXT PRIMARY KEY, distance REAL NOT NULL) WITHOUT ROWID"
+                    )
+                    connection.executemany(
+                        "INSERT INTO query_ann_candidates VALUES (?, ?)",
+                        ((identity, distance) for distance, identity in shortlist),
+                    )
+                    rows = connection.execute(
+                        """
+                        SELECT c.*, d.status, d.root_scope, d.scope_kind, d.scope_id,
+                               d.projects_json, d.repos_json, d.updated, d.review_after
+                        FROM query_ann_candidates AS candidate
+                        JOIN chunks c ON c.chunk_id = candidate.chunk_id
+                        JOIN documents d ON d.memory_id = c.memory_id
+                        ORDER BY candidate.distance, c.chunk_id
+                        """,
+                    ).fetchall()
+                return (
+                    [(row, decode_vector(row["vector_blob"])) for row in rows],
+                    ANN_BACKEND,
+                )
         with self.connection() as connection:
             total = int(
                 connection.execute(
@@ -936,7 +1234,10 @@ class MemoryIndex:
             )
             if total <= 2_000:
                 candidates, _backend = self._exact_vector_candidates(
-                    scope, query_vector, limit
+                    scope,
+                    query_vector,
+                    limit,
+                    excluded_source_ids=excluded_source_ids,
                 )
                 return candidates, "exact-small-corpus"
             candidate_limit = min(
@@ -965,7 +1266,7 @@ class MemoryIndex:
                 ((identity, distance) for distance, identity in shortlist),
             )
             rows = connection.execute(
-                f"""
+                """
                 SELECT c.*, d.status, d.root_scope, d.scope_kind, d.scope_id,
                        d.projects_json, d.repos_json, d.updated, d.review_after
                 FROM query_ann_candidates AS candidate
@@ -976,7 +1277,12 @@ class MemoryIndex:
             ).fetchall()
         minimum = min(total, 20)
         if len(rows) < minimum:
-            return self._exact_vector_candidates(scope, query_vector, limit)
+            return self._exact_vector_candidates(
+                scope,
+                query_vector,
+                limit,
+                excluded_source_ids=excluded_source_ids,
+            )
         return (
             [(row, decode_vector(row["vector_blob"])) for row in rows],
             ANN_BACKEND,
@@ -987,13 +1293,24 @@ class MemoryIndex:
         scope: ScopeFilter,
         query_vector: dict[int, float],
         limit: int,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
     ) -> tuple[list[tuple[sqlite3.Row, dict[int, float]]], str]:
         """Score compact vector blocks with fixed work and memory bounds."""
-        where, parameters = scope_sql(scope)
-        top: list[tuple[float, str, sqlite3.Row, dict[int, float]]] = []
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+            filter_chunk_status=True,
+        )
+        top_by_memory: dict[str, list[tuple[float, str, sqlite3.Row, dict[int, float]]]] = {}
+        max_per_doc = 16
         scored = 0
         started = time.monotonic()
-        target = max(1, min(limit, 2_000))
+        target_docs = max(1, min(limit, 2_000))
         exhausted = False
         with self.connection() as connection:
             cursor = connection.execute(
@@ -1019,16 +1336,30 @@ class MemoryIndex:
                     vector = decode_vector(row["vector_blob"])
                     score = cosine_sparse(query_vector, vector)
                     scored += 1
+                    memory_id = str(row["memory_id"])
                     item = (score, str(row["chunk_id"]), row, vector)
-                    if len(top) < target:
-                        heapq.heappush(top, item)
-                    elif item[:2] > top[0][:2]:
-                        heapq.heapreplace(top, item)
+                    bucket = top_by_memory.get(memory_id)
+                    if bucket is None:
+                        top_by_memory[memory_id] = [item]
+                    elif len(bucket) < max_per_doc:
+                        heapq.heappush(bucket, item)
+                    elif item[:2] > bucket[0][:2]:
+                        heapq.heapreplace(bucket, item)
                 if exhausted:
                     break
+        ranked_docs = sorted(
+            top_by_memory.values(),
+            key=lambda bucket: max((item[0], item[1]) for item in bucket),
+            reverse=True,
+        )[:target_docs]
+        flattened = sorted(
+            (item for bucket in ranked_docs for item in bucket),
+            key=lambda item: (item[0], item[1]),
+            reverse=True,
+        )
         candidates = [
             (row, vector)
-            for _score, _identity, row, vector in sorted(top, reverse=True)
+            for _score, _identity, row, vector in flattened
         ]
         return candidates, "exact-budget-exhausted" if exhausted else "exact-budgeted"
 
@@ -1066,17 +1397,29 @@ def decode_document(row: sqlite3.Row) -> dict[str, object]:
         "repos_json",
         "tools_json",
         "artifact_references_json",
+        "supersedes_json",
     ):
         result[key.removesuffix("_json")] = json.loads(result.pop(key))
     return result
 
 
-def scope_sql(scope: ScopeFilter) -> tuple[str, list[str]]:
+def scope_sql(
+    scope: ScopeFilter,
+    *,
+    excluded_source_ids: tuple[str, ...] = (),
+    primary_source_id: str = "core",
+    source_ids: tuple[str, ...] = (),
+    filter_chunk_status: bool = False,
+) -> tuple[str, list[str]]:
     clauses: list[str] = []
     parameters: list[str] = []
     if scope.source_id:
         clauses.append("d.source_id = ?")
         parameters.append(scope.source_id)
+    elif excluded_source_ids:
+        placeholders = ", ".join("?" for _ in excluded_source_ids)
+        clauses.append(f"d.source_id NOT IN ({placeholders})")
+        parameters.extend(excluded_source_ids)
     if scope.root_scope:
         clauses.append("d.root_scope = ?")
         parameters.append(scope.root_scope)
@@ -1095,9 +1438,29 @@ def scope_sql(scope: ScopeFilter) -> tuple[str, list[str]]:
     if scope.status:
         clauses.append("d.status = ?")
         parameters.append(scope.status)
+        if filter_chunk_status and scope.status == "active":
+            clauses.append("c.slice_status NOT IN ('superseded', 'archived')")
     if scope.path_prefix:
-        clauses.append("d.path LIKE ? ESCAPE '\\'")
-        parameters.append(f"{_like_literal(scope.path_prefix.rstrip('/'))}%")
+        prefix = scope.path_prefix.replace("\\", "/").strip("/")
+        known_sources = {
+            primary_source_id.casefold(),
+            *(source_id.casefold() for source_id in source_ids),
+        }
+        if scope.source_id:
+            known_sources.add(scope.source_id.casefold())
+        first_segment = prefix.split("/", 1)[0].casefold() if prefix else ""
+        if prefix and first_segment not in known_sources:
+            target_source = scope.source_id or primary_source_id
+            clauses.append(
+                "(d.path LIKE ? ESCAPE '\\' OR d.path LIKE ? ESCAPE '\\')"
+            )
+            parameters.append(f"{_like_literal(prefix)}%")
+            parameters.append(f"{_like_literal(f'{target_source}/{prefix}')}%")
+        else:
+            clauses.append("d.path LIKE ? ESCAPE '\\'")
+            parameters.append(
+                f"{_like_literal(prefix or scope.path_prefix.rstrip('/'))}%"
+            )
     if scope.repository:
         clauses.append(
             """

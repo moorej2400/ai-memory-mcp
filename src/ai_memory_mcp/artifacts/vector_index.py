@@ -8,6 +8,7 @@ import os
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -160,12 +161,16 @@ def _connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         names = [str(row[0]) for row in connection.execute(
             "SELECT path FROM vector_segments ORDER BY ordinal"
         )]
-        for name, byte_count, digest in connection.execute("SELECT path, bytes, sha256 FROM vector_segments"):
-            segment_path = path.parent / str(name)
-            if Path(name).name != name:
+        for binding in _manifest_segment_bindings(connection):
+            if Path(binding.name).name != binding.name:
                 connection.close()
                 raise ValueError("The vector segment path is not valid.")
-            if _segment_binding(segment_path) != (int(byte_count), str(digest)):
+            try:
+                valid = _verify_segment(path.parent / binding.name, binding)
+            except BaseException:
+                connection.close()
+                raise
+            if not valid:
                 connection.close()
                 raise ValueError("The vector segment integrity check failed.")
         if not 1 <= len(names) <= MAX_SEGMENT_FANOUT:
@@ -369,6 +374,76 @@ def _rows_for_ids(
         )
 
 
+def _conversations_with_stale_children(
+    connection: sqlite3.Connection,
+    changed_ids: set[str],
+    current_index: Path | None,
+) -> set[str]:
+    """Return changed active conversations whose child bursts are out of date.
+
+    The previous derived snapshot records the parent title of each burst. A
+    conversation fans out when that title differs from the canonical title,
+    or when the snapshot has no coverage for its active children because an
+    earlier deletion or redaction removed them.
+    """
+    active = {
+        str(row["artifact_id"]): str(row["title"] or "")
+        for row in _rows_for_ids(
+            connection,
+            "SELECT artifact_id, title FROM artifacts WHERE artifact_id IN ({ids}) "
+            "AND entity = 'conversation' AND deleted_at IS NULL AND redacted_at IS NULL",
+            changed_ids,
+        )
+    }
+    if not active or current_index is None or not current_index.is_file():
+        return set()
+    stale: set[str] = set()
+    with _connect(current_index, read_only=True) as derived:
+        for conversation_id, title in active.items():
+            # Use only indexed lookups. A scan of the burst table reads every
+            # vector in a multi-GiB segment.
+            sample_uris = [
+                str(row[0])
+                for direction in ("ASC", "DESC")
+                for row in derived.execute(
+                    "SELECT artifact_uri FROM representation_coverage "
+                    "WHERE parent_artifact_id = ? AND state = 'indexed' "
+                    f"ORDER BY artifact_uri {direction} LIMIT 1",
+                    (conversation_id,),
+                )
+            ]
+            indexed_titles = {
+                str(row[0])
+                for uri in dict.fromkeys(sample_uris)
+                for row in derived.execute(
+                    "SELECT parent_title FROM bursts WHERE anchor_artifact_uri = ? "
+                    "AND parent_artifact_id = ?",
+                    (uri, conversation_id),
+                )
+            }
+            if indexed_titles and indexed_titles != {title}:
+                stale.add(conversation_id)
+                continue
+            covered = derived.execute(
+                "SELECT 1 FROM representation_coverage WHERE parent_artifact_id = ? LIMIT 1",
+                (conversation_id,),
+            ).fetchone()
+            if covered is not None:
+                continue
+            # Restored after deletion or redaction: unchanged children need
+            # their representations again. A new conversation also matches,
+            # and its children are new records in this same change set.
+            has_active_child = connection.execute(
+                "SELECT 1 FROM artifacts WHERE parent_artifact_id = ? "
+                "AND deleted_at IS NULL AND redacted_at IS NULL "
+                "AND entity IN ('message', 'transcript-cue', 'transcript') LIMIT 1",
+                (conversation_id,),
+            ).fetchone()
+            if has_active_child is not None:
+                stale.add(conversation_id)
+    return stale
+
+
 def _load_records(
     settings: Settings,
     previous_counter: int | None = None,
@@ -412,17 +487,29 @@ def _load_records(
                         selected_ids,
                     )
                 }
-                # A changed container can alter titles, dates, or visibility for
-                # all contained passages. Expand only this uncommon container case.
+                # Expand container descendants only when the container was deleted/redacted
+                # or is a meeting (whose title/date propagates to transcript cues).
+                # Active conversation metadata updates do not invalidate unchanged child messages.
                 containers = {
                     str(row["artifact_id"])
                     for row in _rows_for_ids(
                         connection,
                         "SELECT artifact_id FROM artifacts WHERE artifact_id IN ({ids}) "
-                        "AND entity IN ('conversation', 'meeting')",
+                        "AND (entity = 'meeting' OR (entity = 'conversation' "
+                        "AND (deleted_at IS NOT NULL OR redacted_at IS NOT NULL)))",
                         changed_ids,
                     )
                 }
+                # An active conversation also fans out when a rendered field of its
+                # children changed: the title, or a restore after deletion or
+                # redaction. A source_updated_at-only update re-embeds nothing.
+                containers.update(
+                    _conversations_with_stale_children(
+                        connection,
+                        changed_ids,
+                        current_index,
+                    )
+                )
                 for container in containers:
                     searchable.update(
                         str(row[0])
@@ -728,6 +815,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             ON bursts(source, source_instance, entity, started_at, burst_id);
         CREATE INDEX bursts_anchor_idx
             ON bursts(anchor_artifact_uri, representation_kind, segment_start);
+        CREATE INDEX IF NOT EXISTS idx_bursts_author_name
+            ON bursts(author_name COLLATE NOCASE);
         CREATE TABLE representation_dependencies (
             burst_id TEXT NOT NULL REFERENCES bursts(burst_id) ON DELETE CASCADE,
             artifact_uri TEXT NOT NULL,
@@ -809,7 +898,11 @@ def _insert_burst(
     vector_blob: bytes | None,
     vector: dict[int, float] | None,
     semantic_dimensions: int,
+    *,
+    ann_vector: bytes | None = None,
 ) -> None:
+    if ann_vector is None and vector is not None:
+        ann_vector = quantized_vector(vector, semantic_dimensions)
     connection.execute(
         """
         INSERT INTO bursts(
@@ -857,11 +950,7 @@ def _insert_burst(
             content_sha256,
             int(burst.embed),
             vector_blob,
-            (
-                quantized_vector(vector, semantic_dimensions)
-                if vector is not None
-                else None
-            ),
+            ann_vector,
         ),
     )
     connection.executemany(
@@ -907,8 +996,8 @@ def _publish_snapshot_no_overwrite(temporary: Path, snapshot: Path) -> None:
     temporary.unlink()
 
 
-def artifact_segment_paths(snapshot: Path) -> list[Path]:
-    """Read manifest references without scanning vector data."""
+def artifact_segment_names(snapshot: Path) -> list[str]:
+    """Read the segment names of one manifest without any integrity check."""
     with sqlite3.connect(snapshot.as_uri() + "?mode=ro", uri=True,
                          factory=ClosingSQLiteConnection) as connection:
         if not connection.execute(
@@ -918,35 +1007,210 @@ def artifact_segment_paths(snapshot: Path) -> list[Path]:
         names = [str(row[0]) for row in connection.execute(
             "SELECT path FROM vector_segments ORDER BY ordinal"
         )]
-        bindings = list(connection.execute("SELECT path, bytes, sha256 FROM vector_segments"))
     if len(names) > MAX_SEGMENT_FANOUT or any(
         Path(name).name != name or not name.startswith("artifact-segment-")
         for name in names
     ):
         raise ValueError("The vector segment references are not valid.")
-    for name, byte_count, digest in bindings:
-        if _segment_binding(snapshot.parent / name) != (int(byte_count), str(digest)):
+    return names
+
+
+def artifact_segment_paths(snapshot: Path) -> list[Path]:
+    """Read manifest references and check each referenced segment."""
+    with sqlite3.connect(snapshot.as_uri() + "?mode=ro", uri=True,
+                         factory=ClosingSQLiteConnection) as connection:
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'vector_segments'"
+        ).fetchone():
+            return []
+        names = [str(row[0]) for row in connection.execute(
+            "SELECT path FROM vector_segments ORDER BY ordinal"
+        )]
+        bindings = _manifest_segment_bindings(connection)
+    if len(names) > MAX_SEGMENT_FANOUT or any(
+        Path(name).name != name or not name.startswith("artifact-segment-")
+        for name in names
+    ):
+        raise ValueError("The vector segment references are not valid.")
+    for binding in bindings:
+        if not _verify_segment(snapshot.parent / binding.name, binding):
             raise ValueError("The vector segment integrity check failed.")
     return [snapshot.parent / name for name in names]
 
 
-@lru_cache(maxsize=64)
-def _checked_segment_binding(path: Path, size: int, modified_ns: int) -> tuple[int, str]:
-    # Immutable segment hashes are checked once per file identity in each process.
-    # A changed or replaced file invalidates the cache before retention trusts it.
+# Segments up to this size get a complete SHA-256 check on each cold start.
+FAST_SEGMENT_CHECK_BYTES = 32 * 1024 * 1024
+SEGMENT_SAMPLE_BLOCK_BYTES = 64 * 1024
+SEGMENT_SAMPLE_INTERIOR_BLOCKS = 8
+SEGMENT_BINDINGS_FILE = "segment-bindings.json"
+SEGMENT_BINDINGS_SCHEMA = "ai-memory/segment-bindings@1"
+_SEGMENT_BINDINGS_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentBinding:
+    name: str
+    bytes: int
+    sha256: str
+    mtime_ns: int | None = None
+    sample_sha256: str | None = None
+
+
+def _manifest_segment_bindings(connection: sqlite3.Connection) -> list[SegmentBinding]:
+    columns = {
+        str(row[1])
+        for row in connection.execute("PRAGMA table_info(vector_segments)")
+    }
+    # Manifests from earlier releases have no mtime or sample columns.
+    extended = {"mtime_ns", "sample_sha256"} <= columns
+    query = (
+        "SELECT path, bytes, sha256, mtime_ns, sample_sha256 FROM vector_segments"
+        if extended
+        else "SELECT path, bytes, sha256, NULL, NULL FROM vector_segments"
+    )
+    return [
+        SegmentBinding(
+            name=str(row[0]),
+            bytes=int(row[1]),
+            sha256=str(row[2]),
+            mtime_ns=int(row[3]) if row[3] is not None else None,
+            sample_sha256=str(row[4]) if row[4] is not None else None,
+        )
+        for row in connection.execute(query)
+    ]
+
+
+def _segment_full_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         while block := stream.read(1024 * 1024):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def _segment_sample_sha256(path: Path, size: int) -> str:
+    """Hash the head, the tail, and evenly spaced interior blocks of a file."""
+    block = SEGMENT_SAMPLE_BLOCK_BYTES
+    offsets = {0, max(0, size - block)}
+    for number in range(1, SEGMENT_SAMPLE_INTERIOR_BLOCKS + 1):
+        offsets.add((size * number) // (SEGMENT_SAMPLE_INTERIOR_BLOCKS + 1))
+    digest = hashlib.sha256(f"{size}:{block}".encode("ascii"))
+    with path.open("rb") as stream:
+        for offset in sorted(offsets):
+            stream.seek(offset)
+            digest.update(offset.to_bytes(8, "big"))
+            digest.update(stream.read(block))
+    return digest.hexdigest()
+
+
+def _read_recorded_bindings(directory: Path) -> dict[str, dict[str, Any]]:
+    try:
+        payload = json.loads((directory / SEGMENT_BINDINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("schema") != SEGMENT_BINDINGS_SCHEMA:
+        return {}
+    segments = payload.get("segments")
+    return segments if isinstance(segments, dict) else {}
+
+
+def _record_segment_binding(path: Path, record: dict[str, Any]) -> None:
+    """Record verified fields for a segment whose manifest cannot hold them.
+
+    Manifests are immutable. This cache lets an old manifest or a restored
+    segment skip a full hash on the next cold start.
+    """
+    directory = path.parent
+    with _SEGMENT_BINDINGS_LOCK:
+        segments = {
+            name: value
+            for name, value in _read_recorded_bindings(directory).items()
+            if (directory / name).is_file()
+        }
+        segments[path.name] = record
+        target = directory / SEGMENT_BINDINGS_FILE
+        temporary = directory / f".{SEGMENT_BINDINGS_FILE}.partial-{os.getpid()}-{time.time_ns()}"
+        try:
+            temporary.write_text(
+                json.dumps({"schema": SEGMENT_BINDINGS_SCHEMA, "segments": segments},
+                           indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, target)
+        except OSError:
+            # The cache is optional. The next cold start hashes the file again.
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@lru_cache(maxsize=64)
+def _checked_segment(
+    path: Path,
+    size: int,
+    modified_ns: int,
+    binding: SegmentBinding,
+) -> bool:
+    # A file identity (path, size, mtime) is checked once in each process.
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, factory=ClosingSQLiteConnection) as connection:
         for table in ("bursts", "representation_dependencies", "representation_coverage", "updated_anchors"):
             connection.execute(f"SELECT * FROM {table} LIMIT 0")
-    return size, digest.hexdigest()
+    if size != binding.bytes:
+        return False
+    if size <= FAST_SEGMENT_CHECK_BYTES:
+        return _segment_full_sha256(path) == binding.sha256
+    trusted: list[tuple[int, str]] = []
+    if binding.mtime_ns is not None and binding.sample_sha256:
+        trusted.append((binding.mtime_ns, binding.sample_sha256))
+    recorded = _read_recorded_bindings(path.parent).get(path.name)
+    if (
+        isinstance(recorded, dict)
+        and recorded.get("sha256") == binding.sha256
+        and recorded.get("bytes") == size
+        and isinstance(recorded.get("mtime_ns"), int)
+        and isinstance(recorded.get("sample_sha256"), str)
+    ):
+        trusted.append((int(recorded["mtime_ns"]), str(recorded["sample_sha256"])))
+    sample = _segment_sample_sha256(path, size)
+    for trusted_mtime, trusted_sample in trusted:
+        if trusted_mtime == modified_ns:
+            # Same size and modification time: the sampled blocks must match.
+            # A difference proves that the content changed.
+            return sample == trusted_sample
+    # No recorded fields, or the file has a new modification time. Only a
+    # complete hash can prove the content.
+    if _segment_full_sha256(path) != binding.sha256:
+        return False
+    _record_segment_binding(path, {
+        "bytes": size,
+        "sha256": binding.sha256,
+        "mtime_ns": modified_ns,
+        "sample_sha256": sample,
+    })
+    return True
 
 
-def _segment_binding(path: Path) -> tuple[int, str]:
+def _verify_segment(path: Path, binding: SegmentBinding) -> bool:
     status = path.stat()
-    return _checked_segment_binding(path.resolve(), status.st_size, status.st_mtime_ns)
+    return _checked_segment(path.resolve(), status.st_size, status.st_mtime_ns, binding)
+
+
+def _segment_record(path: Path, *, expected: SegmentBinding | None = None) -> tuple[int, str, int, str]:
+    """Return (bytes, sha256, mtime_ns, sample_sha256) for a manifest row."""
+    status = path.stat()
+    if expected is not None:
+        if not _verify_segment(path, expected):
+            raise ValueError("The vector segment integrity check failed.")
+        digest = expected.sha256
+    else:
+        digest = _segment_full_sha256(path)
+    return (
+        status.st_size,
+        digest,
+        status.st_mtime_ns,
+        _segment_sample_sha256(path, status.st_size),
+    )
 
 
 def _compacted_prefix(settings: Settings, segments: list[Path]) -> list[Path]:
@@ -976,40 +1240,52 @@ def _compact_segments(settings: Settings, snapshot: Path) -> list[Path]:
         target = settings.state_dir / f"artifact-segment-compact-{time.time_ns()}.sqlite"
         temporary = target.with_name("." + target.name + ".partial")
         rows_copied = 0
-        with _connect(snapshot, read_only=True) as source, _connect(temporary) as dest:
-            _create_schema(dest)
-            source.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
-            dest.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
-            for table in ("bursts", "representation_dependencies", "representation_coverage"):
-                cursor = source.execute(f"SELECT * FROM {table}")
-                while rows := cursor.fetchmany(COMPACTION_BLOCK_ROWS):
-                    if time.monotonic() >= deadline or rows_copied > 20_000_000:
-                        raise RuntimeError("Vector compaction exceeded its resource budget.")
-                    placeholders = ",".join("?" for _ in rows[0])
-                    dest.executemany(f"INSERT INTO {table} VALUES ({placeholders})", rows)
-                    rows_copied += len(rows)
-            dest.execute("INSERT INTO updated_anchors SELECT artifact_uri FROM representation_coverage")
-            _create_ann_scan_index(dest)
-            dest.commit()
-            if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                raise RuntimeError("Vector compaction failed its integrity check.")
-        with file_lock(settings.state_dir / "generation-retention.lock", settings.index_lock_timeout_seconds):
-            _publish_snapshot_no_overwrite(temporary, target)
-            _publish_json(settings.state_dir / "artifact-compaction.json", {
-                "source_segments": [path.name for path in segments],
-                "compacted_segment": target.name,
-                "rows_copied": rows_copied,
-                "block_rows": COMPACTION_BLOCK_ROWS,
-                "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
-            })
+        try:
+            with _connect(snapshot, read_only=True) as source, _connect(temporary) as dest:
+                _create_schema(dest)
+                source.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
+                dest.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
+                for table in ("bursts", "representation_dependencies", "representation_coverage"):
+                    cursor = source.execute(f"SELECT * FROM {table}")
+                    while rows := cursor.fetchmany(COMPACTION_BLOCK_ROWS):
+                        if time.monotonic() >= deadline or rows_copied > 20_000_000:
+                            raise RuntimeError("Vector compaction exceeded its resource budget.")
+                        placeholders = ",".join("?" for _ in rows[0])
+                        dest.executemany(f"INSERT INTO {table} VALUES ({placeholders})", rows)
+                        rows_copied += len(rows)
+                dest.execute("INSERT INTO updated_anchors SELECT artifact_uri FROM representation_coverage")
+                _create_ann_scan_index(dest)
+                dest.commit()
+                if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Vector compaction failed its integrity check.")
+            with file_lock(settings.state_dir / "generation-retention.lock", settings.index_lock_timeout_seconds):
+                _publish_snapshot_no_overwrite(temporary, target)
+                _publish_json(settings.state_dir / "artifact-compaction.json", {
+                    "source_segments": [path.name for path in segments],
+                    "compacted_segment": target.name,
+                    "rows_copied": rows_copied,
+                    "block_rows": COMPACTION_BLOCK_ROWS,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+                })
+        except BaseException:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return [target]
 
 
-def schedule_artifact_compaction(settings: Settings) -> None:
-    """Coalesce background compaction; publication consumes its immutable output."""
+def schedule_artifact_compaction(
+    settings: Settings,
+    *,
+    synchronous: bool = False,
+) -> None:
+    """Coalesce compaction; run synchronously inside short-lived sync workers."""
     from ai_memory_mcp.generation import lease_current_generation, _publish_json
 
     key = str(settings.state_dir.resolve())
+
     def run() -> None:
         try:
             with lease_current_generation(settings) as generation:
@@ -1023,6 +1299,10 @@ def schedule_artifact_compaction(settings: Settings) -> None:
             _publish_json(settings.state_dir / "artifact-compaction-health.json", {
                 "ok": False, "error_type": type(exc).__name__,
             })
+
+    if synchronous:
+        run()
+        return
     with _COMPACTION_LOCK:
         active = _COMPACTION_THREADS.get(key)
         if active is not None and active.is_alive():
@@ -1162,6 +1442,17 @@ def build_artifact_vector_index(
         )
         segment = settings.state_dir / f"artifact-segment-{stamp}-{os.getpid()}.sqlite"
         segments = artifact_segment_paths(current) if reuse_snapshot else []
+        prior_bindings: dict[str, SegmentBinding] = {}
+        if reuse_snapshot:
+            with sqlite3.connect(current.as_uri() + "?mode=ro", uri=True,
+                                 factory=ClosingSQLiteConnection) as manifest_reader:
+                if manifest_reader.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'vector_segments'"
+                ).fetchone():
+                    prior_bindings = {
+                        binding.name: binding
+                        for binding in _manifest_segment_bindings(manifest_reader)
+                    }
         segments = _compacted_prefix(settings, segments)
         if len(segments) >= MAX_SEGMENT_FANOUT:
             segments = _compact_segments(settings, current)
@@ -1208,6 +1499,26 @@ def build_artifact_vector_index(
                         connection.executemany(
                             "INSERT INTO representation_dependencies VALUES (?, ?)",
                             ((burst.burst_id, uri) for uri in burst.dependency_artifact_uris),
+                        )
+                        reused += 1
+                        continue
+                    if (
+                        prior is not None
+                        and prior["text_content"] == burst.text
+                        and bool(prior["embed"]) == burst.embed
+                        and (not burst.embed or prior["vector_blob"] is not None)
+                    ):
+                        # Only row metadata changed, for example the parent title
+                        # after a rename. The embedded text is the same, so keep
+                        # the stored vectors instead of a new embedding call.
+                        _insert_burst(
+                            connection,
+                            burst,
+                            digest,
+                            prior["vector_blob"],
+                            None,
+                            provider.dimensions,
+                            ann_vector=prior["ann_vector"],
                         )
                         reused += 1
                         continue
@@ -1343,11 +1654,15 @@ def build_artifact_vector_index(
                 manifest.executescript(
                     "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
                     "CREATE TABLE vector_segments(ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL, "
-                    "bytes INTEGER NOT NULL, sha256 TEXT NOT NULL);"
+                    "bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, "
+                    "mtime_ns INTEGER, sample_sha256 TEXT);"
                 )
                 manifest.executemany("INSERT INTO metadata VALUES (?, ?)", metadata.items())
-                manifest.executemany("INSERT INTO vector_segments VALUES (?, ?, ?, ?)",
-                                     ((i, path.name, *_segment_binding(path))
+                # A reused segment keeps its verified digest. Only a new or a
+                # compacted segment needs a complete hash here.
+                manifest.executemany("INSERT INTO vector_segments VALUES (?, ?, ?, ?, ?, ?)",
+                                     ((i, path.name, *_segment_record(
+                                         path, expected=prior_bindings.get(path.name)))
                                       for i, path in enumerate([*segments, segment])))
                 manifest.commit()
             _publish_snapshot_no_overwrite(temporary, snapshot)
@@ -1406,12 +1721,13 @@ def search_artifact_vectors(
     current = index_path or current_artifact_index_path(settings)
     if current is None:
         return ArtifactVectorSearchResult()
-    provider = _query_provider(
-        settings.embedding_provider,
-        settings.embedding_model,
-        settings.semantic_dimensions,
-    )
     metadata = _metadata(current)
+    # A newly installed model must not change queries against an older index.
+    provider = _query_provider(
+        metadata.get("embedding_provider", "hashed"),
+        metadata.get("embedding_model", ""),
+        int(metadata.get("embedding_dimensions", settings.semantic_dimensions)),
+    )
     if not settings.artifact_db.is_file():
         return ArtifactVectorSearchResult(available=True, stale=True)
     canonical_counter = (
@@ -1434,6 +1750,11 @@ def search_artifact_vectors(
     if scope.source_instance is not None:
         conditions.append("b.source_instance = ?")
         parameters.append(scope.source_instance)
+    # A worker started before the sender filter can retain the older scope model.
+    author_name = getattr(scope, "author_name", None)
+    if author_name is not None:
+        conditions.append("b.burst_id IN (SELECT burst_id FROM bursts WHERE author_name = ? COLLATE NOCASE)")
+        parameters.append(author_name)
     meeting_scope = scope.entities == ("meeting",)
     if scope.entities:
         if meeting_scope:
@@ -1580,6 +1901,7 @@ def search_artifact_vectors(
     else:
         scored = prescored
     hits: list[ArtifactSearchHit] = []
+    parent_entity_cache: dict[str, str | None] = {}
     with connect_artifact_db(settings.artifact_db, read_only=True) as canonical:
         for score, row in scored:
             if score <= 0 or len(hits) >= max(1, min(limit, 100)):
@@ -1627,6 +1949,24 @@ def search_artifact_vectors(
                 excerpt, segment_start, segment_end = _bounded_search_span(
                     source_text, query
                 )
+            parent_id = str(
+                anchor["parent_artifact_id"] or row["parent_artifact_id"] or ""
+            )
+            parent_uri: str | None = None
+            if parent_id:
+                if parent_id not in parent_entity_cache:
+                    parent_row = canonical.execute(
+                        "SELECT entity FROM artifacts WHERE artifact_id = ?",
+                        (parent_id,),
+                    ).fetchone()
+                    parent_entity_cache[parent_id] = (
+                        str(parent_row["entity"])
+                        if parent_row is not None
+                        else None
+                    )
+                parent_entity = parent_entity_cache[parent_id]
+                if parent_entity:
+                    parent_uri = artifact_uri(parent_entity, parent_id)
             hits.append(
                 ArtifactSearchHit(
                     artifact_id=artifact_id,
@@ -1644,6 +1984,7 @@ def search_artifact_vectors(
                     segment_start=segment_start,
                     segment_end=segment_end,
                     anchor_artifact_uri=anchor_uri,
+                    parent_artifact_uri=parent_uri,
                     meeting_artifact_uri=(
                         str(row["meeting_artifact_uri"])
                         if row["meeting_artifact_uri"] else None

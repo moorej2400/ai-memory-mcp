@@ -19,7 +19,7 @@ from pathlib import Path
 from .audit import file_lock
 from .config import Settings
 from .models import SyncJobResponse, SyncResponse
-from .platform_paths import subprocess_python
+from .platform_paths import pid_is_running, subprocess_python
 from .recall_worker import _deserialize_settings, _serialize_settings
 from .service import MemoryService
 
@@ -63,25 +63,9 @@ def _append(journal: Path, record: dict) -> None:
 
 
 def _alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
-        finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    # The shared probe never sends a signal on Windows, where os.kill stops
+    # the target process.
+    return pid_is_running(pid)
 
 
 def _reconcile(journal: Path, record: dict | None) -> dict | None:
@@ -198,7 +182,11 @@ def _run(envelope: Path, job_id: str) -> None:
     threading.Thread(target=enforce_deadline, daemon=True, name="sync-deadline").start()
     try:
         while True:
-            result = MemoryService(settings).sync()
+            service = MemoryService(settings)
+            try:
+                result = service.sync(synchronous_compaction=True)
+            except TypeError:
+                result = service.sync()
             lock, journal = _paths(settings)
             with file_lock(lock, _LOCK_SECONDS):
                 latest = _read(journal)

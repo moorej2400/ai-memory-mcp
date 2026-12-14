@@ -188,6 +188,9 @@ class ArtifactSearch:
         if selected_scope.source_instance is not None:
             conditions.append("a.source_instance = ?")
             parameters.append(selected_scope.source_instance)
+        if selected_scope.author_name is not None:
+            conditions.append("a.author_name = ? COLLATE NOCASE")
+            parameters.append(selected_scope.author_name)
         if selected_scope.entities:
             if selected_scope.entities == ("meeting",):
                 conditions.append(
@@ -285,6 +288,9 @@ class ArtifactSearch:
         if selected_scope.source_instance is not None:
             conditions.append("a.source_instance = ?")
             parameters.append(selected_scope.source_instance)
+        if selected_scope.author_name is not None:
+            conditions.append("a.author_name = ? COLLATE NOCASE")
+            parameters.append(selected_scope.author_name)
         if selected_scope.entities:
             placeholders = ", ".join("?" for _ in selected_scope.entities)
             conditions.append(f"a.entity IN ({placeholders})")
@@ -301,7 +307,8 @@ class ArtifactSearch:
         parameters.append(limit)
 
         # Provider aliases are normalized outside FTS. Query them before the
-        # hybrid path so a call or drive ID cannot fall through to graph search.
+        # Fast indexed identity lookup first; fall back to suffix scan only on miss.
+        indexed_params = [identity, identity, identity, *parameters[5:]]
         with self._connection() as connection:
             rows = connection.execute(
                 f"""
@@ -313,10 +320,6 @@ class ArtifactSearch:
                     SELECT artifact_id, 1 AS identity_rank
                     FROM artifacts
                     WHERE external_id = ?
-                    UNION ALL
-                    SELECT artifact_id, 2 AS identity_rank
-                    FROM artifacts
-                    WHERE substr(external_id, -(length(?) + 1)) = ':' || ?
                     UNION ALL
                     SELECT artifact_id, 2 AS identity_rank
                     FROM artifact_aliases
@@ -337,8 +340,26 @@ class ArtifactSearch:
                     a.artifact_id
                 LIMIT ?
                 """,
-                parameters,
+                indexed_params,
             ).fetchall()
+            if (
+                not rows
+                and len(identity) >= 3
+                and not any(character.isspace() for character in identity)
+            ):
+                rows = connection.execute(
+                    f"""
+                    SELECT a.*, 2 AS identity_rank
+                    FROM artifacts AS a
+                    WHERE substr(a.external_id, -(length(?) + 1)) = ':' || ?
+                      AND {' AND '.join(conditions)}
+                    ORDER BY
+                        COALESCE(a.occurred_at, '') DESC,
+                        a.artifact_id
+                    LIMIT ?
+                    """,
+                    [identity, identity, *parameters[5:]],
+                ).fetchall()
         return [
             self._search_hit(
                 row,
@@ -372,6 +393,9 @@ class ArtifactSearch:
         if selected_scope.source_instance is not None:
             conditions.append("source_instance = ?")
             parameters.append(selected_scope.source_instance)
+        if selected_scope.author_name is not None:
+            conditions.append("author_name = ? COLLATE NOCASE")
+            parameters.append(selected_scope.author_name)
         if selected_scope.entities:
             placeholders = ", ".join("?" for _ in selected_scope.entities)
             conditions.append(f"entity IN ({placeholders})")

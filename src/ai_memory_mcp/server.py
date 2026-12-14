@@ -5,9 +5,12 @@ import asyncio
 import ipaddress
 import sqlite3
 import threading
+import time
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import datetime
-from typing import Annotated, Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -147,11 +150,14 @@ def create_server(settings: Settings | None = None) -> FastMCP:
     mcp = FastMCP(
         "ai-memory",
         instructions=(
-            "Use memory_recall for all memory retrieval. The server selects exact, "
-            "search, raw-artifact, neighbor, and relationship behavior. Use "
-            "memory_artifact_read for ordered raw context. Use memory_upsert for "
-            "validated canonical Markdown writes. Use memory_sync after canonical "
-            "Markdown or artifact data changes. Use memory_status for diagnostics."
+            "Use memory_briefing for bounded startup context. Use memory_recall "
+            "for memory search across canonical Markdown and raw artifacts. Use "
+            "memory_read to inspect a full note or slice. Use memory_artifact_read "
+            "for ordered raw context. Use memory_remember to save a concise claim "
+            "or memory_upsert for full schema-version-2 Markdown writes. Use "
+            "memory_feedback to validate or correct a memory. Use memory_sync "
+            "after canonical Markdown or artifact data changes. Use memory_status "
+            "for diagnostics."
         ),
         host=settings.host,
         port=settings.port,
@@ -264,6 +270,12 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 description="Optional raw artifact connector instance.",
             ),
         ] = None,
+        author_name: Annotated[
+            str | None, Field(min_length=1, max_length=500, description="Exact sender display name, case-insensitive."),
+        ] = None,
+        conversation: Annotated[
+            str | None, Field(description="Parent conversation artifact URI or artifact ID."),
+        ] = None,
         artifact_kind: Annotated[
             Literal[
                 "conversation",
@@ -293,6 +305,15 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 description="Maximum evidence records.",
             ),
         ] = 8,
+        include_secrets: Annotated[
+            bool,
+            Field(
+                description=(
+                    "When false (default), secret-like values are masked in recall snippets. "
+                    "Set true only when unmasked secret values are explicitly requested."
+                ),
+            ),
+        ] = False,
     ) -> RecallToolResponse:
         """Recall cited memory and its applicable relationships."""
         arguments = {
@@ -311,10 +332,13 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             "path_prefix": path_prefix,
             "source_label": source_label,
             "source_instance": source_instance,
+            "author_name": author_name,
+            "conversation": conversation,
             "artifact_kind": artifact_kind,
             "date_from": date_from,
             "date_to": date_to,
             "limit": limit,
+            "include_secrets": include_secrets,
         }
         return await _execute_recall(settings, arguments, response_version)
 
@@ -337,13 +361,13 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             ),
         ],
         markdown: Annotated[
-            str,
+            str | None,
             Field(
                 min_length=1,
                 max_length=1_000_000,
                 description="Complete schema-version-2 Markdown record.",
             ),
-        ],
+        ] = None,
         expected_sha256: Annotated[
             str | None,
             Field(
@@ -351,17 +375,514 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 description="Required current digest when the record already exists.",
             ),
         ] = None,
+        title: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional note title for structured slice upsert.",
+            ),
+        ] = None,
+        body: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=100_000,
+                description="Optional slice body for structured slice upsert.",
+            ),
+        ] = None,
+        slice_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional target slice identifier for surgical slice edit.",
+            ),
+        ] = None,
     ) -> MemoryUpsertResponse:
         """Create or update one validated canonical memory record."""
-        from .capture import upsert_memory
+        if markdown is not None:
+            from .capture import upsert_memory
 
-        result = upsert_memory(
+            result = upsert_memory(
+                settings.memory_root,
+                relative_path=path,
+                markdown=markdown,
+                expected_sha256=expected_sha256,
+                state_dir=settings.state_dir,
+                primary_source_id=settings.primary_source_id,
+            )
+            if result.get("changed"):
+                try:
+                    enqueue_sync(settings)
+                except Exception:
+                    pass
+            return MemoryUpsertResponse.model_validate(result)
+
+        if body is None:
+            raise ValueError(
+                "Provide markdown for a full note write, or provide body "
+                "(with optional title and slice_id) for a structured slice write."
+            )
+        from .capture import safe_memory_path
+        from .slices import remember_slice
+
+        target_path = safe_memory_path(
             settings.memory_root,
+            path,
+            primary_source_id=settings.primary_source_id,
+        )
+        if target_path.is_file() and expected_sha256 is None:
+            raise ValueError(
+                "expected_sha256 is required when updating an existing memory record."
+            )
+        resolved_topic = (title or Path(path).stem).strip()
+        result = remember_slice(
+            settings,
+            claim=body,
+            topic=resolved_topic,
             relative_path=path,
-            markdown=markdown,
+            slice_id=slice_id,
             expected_sha256=expected_sha256,
         )
-        return MemoryUpsertResponse.model_validate(result)
+        if result.get("applied") is False:
+            raise ValueError(
+                f"{result['reason']} Current slice {result['slice_id']} has "
+                f"slice_sha256={result['current_slice_sha256']}."
+            )
+        if result.get("changed"):
+            try:
+                enqueue_sync(settings)
+            except Exception:
+                pass
+        return MemoryUpsertResponse.model_validate(
+            {
+                "path": result["path"],
+                "memory_id": result["memory_id"],
+                "sha256": result["sha256"],
+                "created": result["created"],
+                "changed": result["changed"],
+                "indexed": result.get("indexed", False),
+            }
+        )
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+        structured_output=True,
+    )
+    def memory_read(
+        identity: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=500,
+                description="Memory ID or vault-relative Markdown path.",
+            ),
+        ],
+        slice_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional slice identifier or heading slug.",
+            ),
+        ] = None,
+        max_chars: Annotated[
+            int,
+            Field(
+                ge=100,
+                le=200_000,
+                description="Maximum characters to return in content.",
+            ),
+        ] = 24000,
+    ) -> dict[str, Any]:
+        """Read one full canonical memory note or a single slice."""
+        from .slices import read_memory_note
+
+        looks_like_path = (
+            "/" in identity
+            or "\\" in identity
+            or identity.casefold().endswith(".md")
+            or identity.startswith(".")
+        )
+        if looks_like_path:
+            try:
+                payload = read_memory_note(
+                    settings,
+                    path=identity,
+                    slice_id=slice_id,
+                )
+            except FileNotFoundError:
+                payload = read_memory_note(
+                    settings,
+                    memory_id=identity,
+                    slice_id=slice_id,
+                )
+        else:
+            payload = read_memory_note(
+                settings,
+                memory_id=identity,
+                slice_id=slice_id,
+            )
+        content = str(payload.get("content") or "")
+        truncated = len(content) > max_chars
+        if truncated:
+            payload["content"] = content[:max_chars]
+        payload["truncated"] = truncated
+        return payload
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+        structured_output=True,
+    )
+    def memory_remember(
+        claim: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=100_000,
+                description="Durable claim text to save.",
+            ),
+        ],
+        topic: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Note title and topic for the claim.",
+            ),
+        ],
+        kind: Annotated[
+            Literal["fact", "preference", "procedure", "decision", "state", "episode"] | None,
+            Field(
+                description=(
+                    "Optional slice kind. A new section uses 'fact' when you omit "
+                    "the kind. A replace keeps the kind of the old section."
+                )
+            ),
+        ] = None,
+        mode: Annotated[
+            Literal["append", "replace", "supersede"] | None,
+            Field(
+                description=(
+                    "Optional write mode. 'append' adds a new section. 'replace' "
+                    "rewrites one section and requires expected_sha256. "
+                    "'supersede' adds a new section and marks the old section "
+                    "superseded. Without a mode, state, preference, and procedure "
+                    "use replace; other kinds use append."
+                )
+            ),
+        ] = None,
+        heading: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional section heading inside the topic note.",
+            ),
+        ] = None,
+        evidence: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=500,
+                description="Optional external evidence reference.",
+            ),
+        ] = None,
+        domain: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=100,
+                description="Memory domain for a new topic note.",
+            ),
+        ] = "work",
+        supersedes_slice_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description=(
+                    "Optional prior slice identifier in the same note. This claim "
+                    "supersedes it. This value selects mode 'supersede'."
+                ),
+            ),
+        ] = None,
+        expected_sha256: Annotated[
+            str | None,
+            Field(
+                pattern=r"^[a-f0-9]{64}$",
+                description=(
+                    "Current slice_sha256 (or note doc_sha256). Mode 'replace' "
+                    "requires it. Get it from memory_read or from a rejected call."
+                ),
+            ),
+        ] = None,
+        slice_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description=(
+                    "Optional target slice identifier. Without a mode, this value "
+                    "selects mode 'replace'."
+                ),
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Save one durable claim to a section of a canonical Markdown note.
+
+        The result field `mode` gives the applied mode. A replace without a
+        current expected_sha256 writes nothing and returns `applied: false`
+        with `current_slice_content` and `current_slice_sha256`. Retry with
+        that digest. A replace saves the old text in the note history.
+        """
+        from .slices import remember_slice
+
+        result = remember_slice(
+            settings,
+            claim=claim,
+            topic=topic,
+            kind=kind,
+            heading=heading,
+            evidence=evidence,
+            domain=domain,
+            supersedes_slice_id=supersedes_slice_id,
+            expected_sha256=expected_sha256,
+            slice_id=slice_id,
+            mode=mode,
+        )
+        sync_job_id: str | None = None
+        if result.get("changed"):
+            try:
+                job = enqueue_sync(settings)
+                sync_job_id = job.job_id
+            except Exception:
+                sync_job_id = None
+        return {**result, "sync_job_id": sync_job_id}
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+        structured_output=True,
+    )
+    def memory_feedback(
+        memory_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Target memory identifier.",
+            ),
+        ] = None,
+        signal: Annotated[
+            Literal[
+                "used",
+                "validated",
+                "confirmed",
+                "helpful",
+                "contradicted",
+                "stale",
+                "superseded",
+            ]
+            | None,
+            Field(
+                description=(
+                    "Feedback outcome signal. Only a user can pin a memory, "
+                    "with the ai-memory-pin command."
+                ),
+            ),
+        ] = None,
+        reason: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=1000,
+                description="Short factual reason for the feedback.",
+            ),
+        ] = None,
+        evidence_uri: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=500,
+                description=(
+                    "External evidence URI, file path, or command output reference. "
+                    "The validated, contradicted, and superseded signals require it."
+                ),
+            ),
+        ] = None,
+        slice_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional slice identifier inside the target memory.",
+            ),
+        ] = None,
+        query: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=500,
+                description="Optional recall query associated with this feedback.",
+            ),
+        ] = None,
+        session_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional session identifier for episode deduplication.",
+            ),
+        ] = None,
+        actor: Annotated[
+            Literal["agent", "user"],
+            Field(
+                description=(
+                    "Ignored. This tool records all feedback as actor 'agent'."
+                ),
+            ),
+        ] = "agent",
+        superseded_by: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Replacement memory or slice identifier when signal is 'superseded'.",
+            ),
+        ] = None,
+        items: Annotated[
+            list[dict[str, Any]] | None,
+            Field(
+                description="Optional batch of feedback items to record in one call.",
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Record immediate validation or correction feedback for a memory."""
+        from .feedback import record_feedback
+
+        del query  # Accepted for caller context; not stored in raw feedback rollups.
+
+        def _record_one(
+            *,
+            item_memory_id: str | None,
+            item_signal: str | None,
+            item_reason: str | None,
+            item_evidence_uri: str | None,
+            item_slice_id: str | None,
+            item_session_id: str | None,
+            item_actor: str,
+            item_superseded_by: str | None,
+        ) -> dict[str, Any]:
+            if not item_memory_id or not item_signal:
+                raise ValueError(
+                    "Provide memory_id and signal for each feedback entry."
+                )
+            norm_signal = str(item_signal).strip().casefold()
+            if norm_signal in {"pin", "unpin"}:
+                # An agent can claim any actor, so pin is not trusted here.
+                raise ValueError(
+                    "The memory_feedback tool cannot pin or unpin a memory. "
+                    "A user must run the ai-memory-pin command."
+                )
+            # These signals need an external evidence_uri. A free-text reason
+            # or the successor id is never evidence.
+            if norm_signal in {
+                "validated",
+                "confirmed",
+                "contradicted",
+                "stale",
+                "superseded",
+            }:
+                evidence_text = item_evidence_uri
+            else:
+                evidence_text = item_evidence_uri or item_reason
+            resolved_superseded_by = (
+                item_superseded_by if norm_signal == "superseded" else None
+            )
+            rollup = record_feedback(
+                settings,
+                target_id=str(item_memory_id),
+                outcome=str(item_signal),
+                slice_id=item_slice_id,
+                evidence=evidence_text,
+                superseded_by=resolved_superseded_by,
+                session_id=item_session_id,
+                actor="agent",
+            )
+            return asdict(rollup)
+
+        if items is not None:
+            if not items:
+                raise ValueError("items must contain at least one feedback entry.")
+            results = [
+                _record_one(
+                    item_memory_id=entry.get("memory_id") or entry.get("target_id"),
+                    item_signal=entry.get("signal") or entry.get("outcome"),
+                    item_reason=entry.get("reason"),
+                    item_evidence_uri=entry.get("evidence_uri")
+                    if "evidence_uri" in entry
+                    else entry.get("evidence"),
+                    item_slice_id=entry.get("slice_id"),
+                    item_session_id=entry.get("session_id", session_id),
+                    item_actor=str(entry.get("actor", actor)),
+                    item_superseded_by=entry.get("superseded_by"),
+                )
+                for entry in items
+            ]
+            return {"count": len(results), "results": results}
+
+        return _record_one(
+            item_memory_id=memory_id,
+            item_signal=signal,
+            item_reason=reason,
+            item_evidence_uri=evidence_uri,
+            item_slice_id=slice_id,
+            item_session_id=session_id,
+            item_actor=actor,
+            item_superseded_by=superseded_by,
+        )
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+        structured_output=True,
+    )
+    def memory_briefing(
+        scope: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Global or scoped briefing name.",
+            ),
+        ] = "global",
+    ) -> dict[str, Any]:
+        """Read the bounded startup briefing for global or scoped context."""
+        from .briefing import read_briefing
+
+        normalized = scope.strip()
+        target_scope = None if normalized.casefold() == "global" else normalized
+        return read_briefing(settings, scope=target_scope)
 
     @mcp.tool(
         annotations=ToolAnnotations(
@@ -374,13 +895,21 @@ def create_server(settings: Settings | None = None) -> FastMCP:
     )
     def memory_artifact_read(
         reference: Annotated[
-            str,
+            str | None,
             Field(
                 min_length=1,
                 max_length=200,
                 description="Exact artifact URI.",
             ),
-        ],
+        ] = None,
+        artifact_uri: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional alias for reference.",
+            ),
+        ] = None,
         cursor: Annotated[
             str | None,
             Field(
@@ -407,8 +936,20 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         ] = False,
     ) -> ArtifactReadResponse:
         """Read ordered raw context from one stable artifact citation."""
-        arguments = {"reference": reference, "cursor": cursor, "direction": direction,
-                     "limit": limit, "include_payload": include_payload}
+        if reference and artifact_uri and reference != artifact_uri:
+            raise ValueError(
+                "Provide matching reference and artifact_uri values, or provide only one."
+            )
+        resolved_reference = reference or artifact_uri
+        if not resolved_reference:
+            raise ValueError("Provide reference or artifact_uri.")
+        arguments = {
+            "reference": resolved_reference,
+            "cursor": cursor,
+            "direction": direction,
+            "limit": limit,
+            "include_payload": include_payload,
+        }
         with QueryTrace(settings, arguments, "mcp", operation="memory_artifact_read") as trace:
             return trace.set_result(service.artifact_read(**arguments))
 
@@ -421,9 +962,30 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         ),
         structured_output=True,
     )
-    def memory_sync() -> SyncJobResponse:
+    async def memory_sync(
+        wait_seconds: Annotated[
+            float,
+            Field(
+                ge=0.0,
+                le=30.0,
+                description="Optional seconds to wait for sync completion.",
+            ),
+        ] = 0.0,
+    ) -> SyncJobResponse:
         """Update the derived indexes after canonical Markdown or artifact data changes."""
-        return enqueue_sync(settings)
+        job = await asyncio.to_thread(enqueue_sync, settings)
+        if wait_seconds > 0.0 and job.state in {"queued", "running"}:
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                latest = await asyncio.to_thread(
+                    sync_job_status, settings, job.job_id
+                )
+                if latest is not None:
+                    job = latest
+                    if job.state in {"completed", "failed"}:
+                        break
+        return job
 
     @mcp.tool(
         annotations=ToolAnnotations(
@@ -434,10 +996,36 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         ),
         structured_output=True,
     )
-    def memory_status() -> StatusResponse:
+    def memory_status(
+        compact: Annotated[
+            bool,
+            Field(description="Return a compact health summary when true."),
+        ] = False,
+    ) -> StatusResponse | dict[str, Any]:
         """Report source, index, graph, and runtime status."""
-        status = service.status()
+        status = service.status(include_quality=not compact)
         status.sync_job = sync_job_status(settings)
+        if compact:
+            return {
+                "ok": status.ok,
+                "generation_id": status.generation.generation_id,
+                "generation_consistent": status.generation.consistent,
+                "index_available": status.index.available,
+                "index_stale": status.index.stale,
+                "documents": status.index.documents,
+                "chunks": status.index.chunks,
+                "artifact_db_available": status.artifact_database.available,
+                "artifact_db_integrity": status.artifact_database.integrity,
+                "active_artifacts": status.artifact_database.active_artifacts,
+                "artifact_vector_available": status.artifact_vector.available,
+                "artifact_vector_stale": status.artifact_vector.stale,
+                "graph_available": status.graph.available,
+                "graph_stale": status.graph.stale,
+                "sync_job_state": (
+                    status.sync_job.state if status.sync_job is not None else None
+                ),
+                "checked_at": status.checked_at,
+            }
         return status
 
     @mcp.tool(

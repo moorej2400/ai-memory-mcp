@@ -143,8 +143,9 @@ class Settings:
     vector_block_size: int = 1024
     vector_max_vectors: int = 200_000
     vector_max_seconds: float = 8.0
-    ann_candidate_limit: int = 10_000
-    context_max_characters: int = 5000
+    ann_candidate_limit: int = 500
+    context_max_characters: int = 1500
+    archive_source_ids: tuple[str, ...] = ()
     embedding_provider: str = "auto"
     embedding_model: str = ""
     artifact_db: Path = Path.home() / ".ai-memory" / "artifacts.sqlite3"
@@ -153,6 +154,20 @@ class Settings:
     artifact_batch_max_bytes: int = 268_435_456
     generation_retention_count: int = 2
     generation_lease_ttl_seconds: int = 86_400
+    # Feedback is always recorded. It changes ranking only after a benchmark
+    # gate passes and an operator turns this flag on.
+    feedback_ranking_enabled: bool = False
+    # Raw artifact authors that are this server's own echoes. Recall drops
+    # them unless the query asks for them or matches them exactly.
+    self_echo_authors: tuple[str, ...] = ("ai-memory", "ai-memory-bot")
+    # Retired derived files stay recoverable for at least this many days.
+    # Only the user-invoked prune command reclaims them.
+    generation_retention_days: float = 7.0
+    # Optional second-stage reranker of the unified recall list. "none"
+    # keeps the first-stage order. "gte" needs the optional rerank extra.
+    reranker: str = "none"
+    reranker_model: str = ""
+    rerank_depth: int = 20
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -199,9 +214,19 @@ class Settings:
         vector_block_size = int(os.getenv("AI_MEMORY_VECTOR_BLOCK_SIZE", "1024"))
         vector_max_vectors = int(os.getenv("AI_MEMORY_VECTOR_MAX_VECTORS", "200000"))
         vector_max_seconds = float(os.getenv("AI_MEMORY_VECTOR_MAX_SECONDS", "8"))
-        ann_candidate_limit = int(os.getenv("AI_MEMORY_ANN_CANDIDATE_LIMIT", "10000"))
+        ann_candidate_limit = int(os.getenv("AI_MEMORY_ANN_CANDIDATE_LIMIT", "500"))
         context_max_characters = int(
-            os.getenv("AI_MEMORY_CONTEXT_MAX_CHARACTERS", "5000")
+            os.getenv("AI_MEMORY_CONTEXT_MAX_CHARACTERS", "1500")
+        )
+        raw_archives = os.getenv("AI_MEMORY_ARCHIVE_SOURCES", "")
+        archive_source_ids = tuple(
+            sorted(
+                {
+                    _source_id(item)
+                    for item in raw_archives.split(",")
+                    if item.strip()
+                }
+            )
         )
         if not 1 <= recall_worker_count <= 16:
             raise ValueError("AI_MEMORY_RECALL_WORKERS must be from 1 through 16.")
@@ -221,14 +246,39 @@ class Settings:
             )
         if not 0.1 <= vector_max_seconds <= 120.0:
             raise ValueError("AI_MEMORY_VECTOR_MAX_SECONDS must be from 0.1 through 120.")
-        if not 1000 <= ann_candidate_limit <= 100000:
+        if not 100 <= ann_candidate_limit <= 100000:
             raise ValueError(
-                "AI_MEMORY_ANN_CANDIDATE_LIMIT must be from 1000 through 100000."
+                "AI_MEMORY_ANN_CANDIDATE_LIMIT must be from 100 through 100000."
             )
-        if not 1000 <= context_max_characters <= 50000:
+        raw_self_echo = os.getenv("AI_MEMORY_SELF_ECHO_AUTHORS")
+        self_echo_authors = (
+            ("ai-memory", "ai-memory-bot")
+            if raw_self_echo is None
+            else tuple(
+                dict.fromkeys(
+                    item.strip().casefold()
+                    for item in raw_self_echo.split(",")
+                    if item.strip()
+                )
+            )
+        )
+        generation_retention_days = float(
+            os.getenv("AI_MEMORY_GENERATION_RETENTION_DAYS", "7")
+        )
+        if not 0 <= generation_retention_days <= 3650:
             raise ValueError(
-                "AI_MEMORY_CONTEXT_MAX_CHARACTERS must be from 1000 through 50000."
+                "AI_MEMORY_GENERATION_RETENTION_DAYS must be from 0 through 3650."
             )
+        if not 500 <= context_max_characters <= 50000:
+            raise ValueError(
+                "AI_MEMORY_CONTEXT_MAX_CHARACTERS must be from 500 through 50000."
+            )
+        reranker = os.getenv("AI_MEMORY_RERANKER", "none").strip().casefold() or "none"
+        if reranker not in {"none", "gte"}:
+            raise ValueError("AI_MEMORY_RERANKER must be none or gte.")
+        rerank_depth = int(os.getenv("AI_MEMORY_RERANK_DEPTH", "20"))
+        if not 2 <= rerank_depth <= 25:
+            raise ValueError("AI_MEMORY_RERANK_DEPTH must be from 2 through 25.")
         return cls(
             memory_root=root,
             state_dir=state,
@@ -272,6 +322,7 @@ class Settings:
             vector_max_seconds=vector_max_seconds,
             ann_candidate_limit=ann_candidate_limit,
             context_max_characters=context_max_characters,
+            archive_source_ids=archive_source_ids,
             embedding_provider=os.getenv(
                 "AI_MEMORY_MCP_EMBEDDING_PROVIDER", "auto"
             ),
@@ -302,6 +353,15 @@ class Settings:
                     )
                 ),
             ),
+            feedback_ranking_enabled=_configured_bool(
+                "AI_MEMORY_FEEDBACK_RANKING_ENABLED",
+                False,
+            ),
+            self_echo_authors=self_echo_authors,
+            generation_retention_days=generation_retention_days,
+            reranker=reranker,
+            reranker_model=os.getenv("AI_MEMORY_RERANKER_MODEL", "").strip(),
+            rerank_depth=rerank_depth,
         )
 
     @property

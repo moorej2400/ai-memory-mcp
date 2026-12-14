@@ -31,6 +31,12 @@ class MemoryDocument:
     content_hash: str = ""
     mtime_ns: int = 0
     artifact_references: list[str] = field(default_factory=list)
+    supersedes: list[str] = field(default_factory=list)
+    superseded_by: str = ""
+    # File lines before `body` (frontmatter and stripped blank lines).
+    body_line_offset: int = 0
+    # Values of the frontmatter `identifiers` field and `primary_scope.id`.
+    declared_identifiers: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -44,6 +50,12 @@ class MemoryChunk:
     ordinal: int
     text: str
     vector: dict[int, float]
+    slice_id: str = ""
+    slice_kind: str = "fact"
+    slice_status: str = "active"
+    slice_sha256: str = ""
+    line_start: int = 0
+    line_end: int = 0
 
 
 @dataclass(slots=True)
@@ -80,6 +92,8 @@ class SearchHit:
     artifact_uri: str | None = None
     source_label: str | None = None
     source_instance: str | None = None
+    author_name: str = ""
+    parent_artifact_uri: str | None = None
     occurred_at: str | None = None
     artifact_kind: str | None = None
     external_id: str | None = None
@@ -88,6 +102,12 @@ class SearchHit:
     segment_end: int | None = None
     meeting_artifact_uri: str | None = None
     continuation: bool = False
+    slice_id: str = ""
+    slice_kind: str = "fact"
+    slice_status: str = "active"
+    slice_sha256: str = ""
+    line_start: int = 0
+    line_end: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -126,12 +146,20 @@ class RecallEvidence(StrictOutput):
     artifact_uri: str | None = None
     source_label: str | None = None
     source_instance: str | None = None
+    author_name: str = ""
+    parent_artifact_uri: str | None = None
     occurred_at: str | None = None
     segment_id: str | None = None
     segment_start: int | None = Field(default=None, ge=0)
     segment_end: int | None = Field(default=None, ge=0)
     meeting_artifact_uri: str | None = None
     continuation: bool = False
+    slice_id: str = ""
+    slice_kind: str = "fact"
+    slice_status: str = "active"
+    slice_sha256: str = ""
+    line_start: int = 0
+    line_end: int = 0
     supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 
@@ -144,12 +172,20 @@ class RecallCitation(StrictOutput):
     artifact_uri: str | None = None
     source_label: str | None = None
     source_instance: str | None = None
+    author_name: str = ""
+    parent_artifact_uri: str | None = None
     occurred_at: str | None = None
     segment_id: str | None = None
     segment_start: int | None = Field(default=None, ge=0)
     segment_end: int | None = Field(default=None, ge=0)
     meeting_artifact_uri: str | None = None
     continuation: bool = False
+    slice_id: str = ""
+    slice_kind: str = "fact"
+    slice_status: str = "active"
+    slice_sha256: str = ""
+    line_start: int = 0
+    line_end: int = 0
     supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 

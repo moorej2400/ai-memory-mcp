@@ -921,14 +921,8 @@ class ArtifactStore:
                     not self._is_system_only_change(current, event),
                     prior_root_parent_value,
                 )
-            connection.execute(
-                """
-                INSERT INTO artifact_batch_events(
-                    batch_id, ordinal, event_id, disposition
-                ) VALUES (?, ?, ?, 'unchanged')
-                """,
-                (manifest.batch_id, ordinal, event_value),
-            )
+            # Skip inserting unchanged no-op rows into artifact_batch_events to
+            # prevent unbounded growth; counters["unchanged"] still tracks them.
             return (
                 "unchanged",
                 event_value,

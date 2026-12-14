@@ -19,6 +19,7 @@ from .artifacts.identity import parse_artifact_uri
 from .artifacts.context import active_ancestor_predicate
 from .artifacts.models import ArtifactReadResponse, ArtifactScope
 from .artifacts.schema import (
+    ClosingSQLiteConnection,
     artifact_database_status,
     connect_artifact_db,
     require_current_artifact_schema,
@@ -26,6 +27,13 @@ from .artifacts.schema import (
 from .artifacts.search import ArtifactSearch
 from .audit import append_event, logging_status
 from .query_log import current_trace, log_library_query, query_stage, trace_progress
+from .rerank import (
+    NullReranker,
+    Reranker,
+    RerankerUnavailable,
+    rerank_hits,
+    resolve_reranker,
+)
 from .config import Settings
 from .memory_graph import MemoryGraph
 from .generation import (
@@ -38,7 +46,7 @@ from .generation import (
     load_current_generation,
     manifest_component_path,
 )
-from .index import MemoryIndex, current_index_path
+from .index import MemoryIndex, current_index_path, index_schema_matches
 from .freshness import markdown_freshness, publish_markdown_freshness, reconcile_markdown
 from .models import (
     ArtifactIndexResult,
@@ -86,6 +94,54 @@ ARTIFACT_PROVIDER_ERRORS = (
     sqlite3.DatabaseError,
 )
 
+_SLICE_FIELDS = (
+    "slice_id",
+    "slice_kind",
+    "slice_status",
+    "slice_sha256",
+    "line_start",
+    "line_end",
+)
+
+
+def _slice_fields(hit: Any) -> dict[str, Any]:
+    """Return the slice identity and line span of one search hit."""
+    return {
+        name: getattr(hit, name)
+        for name in _SLICE_FIELDS
+        if getattr(hit, name, None) is not None
+    }
+
+
+def _schema_mismatch_confirmed(path: Path) -> bool:
+    """Return whether a schema mismatch was read from the file itself.
+
+    ``index_schema_matches`` returns False for both a mismatch and a read
+    error. This probe separates them: it returns False when the file could
+    not be read now (a lock, a busy database, or another I/O error).
+    """
+    try:
+        with sqlite3.connect(
+            f"file:{path.as_posix()}?mode=ro",
+            uri=True,
+            factory=ClosingSQLiteConnection,
+        ) as connection:
+            connection.execute("PRAGMA busy_timeout = 5000")
+            connection.execute(
+                "SELECT value FROM metadata WHERE key = 'schema_version'"
+            ).fetchone()
+    except sqlite3.OperationalError as exc:
+        message = str(exc).casefold()
+        # A missing metadata table is a confirmed mismatch. Any other
+        # operational error (locked, busy, unable to open, disk I/O) is not.
+        return "no such table" in message
+    except sqlite3.DatabaseError:
+        # The file is readable but is not a valid database.
+        return True
+    except OSError:
+        return False
+    return True
+
 
 @dataclass(frozen=True, slots=True)
 class RecallGeneration:
@@ -108,7 +164,14 @@ class MemoryService:
             default=None,
         )
         self._artifact_schema_verified: Path | None = None
+        self._markdown_schema_checks: dict[Path, bool] = {}
         self._artifact_schema_lock = threading.Lock()
+
+    def _reranker(self) -> Reranker:
+        return resolve_reranker(
+            self.settings.reranker,
+            self.settings.reranker_model,
+        )
 
     @property
     def engine(self) -> RetrievalEngine:
@@ -144,6 +207,34 @@ class MemoryService:
         except (OSError, TypeError, ValueError):
             return False
 
+    def _markdown_schema_current(self, markdown_path: Path) -> bool:
+        # Published generation files are immutable, so one confirmed check per
+        # path is enough. A check that could not read the file is not cached:
+        # a transient lock must not mark a valid generation as outdated for
+        # the lifetime of the worker.
+        cached = self._markdown_schema_checks.get(markdown_path)
+        if cached is not None:
+            return cached
+        result = index_schema_matches(markdown_path)
+        if result or _schema_mismatch_confirmed(markdown_path):
+            self._markdown_schema_checks[markdown_path] = result
+        return result
+
+    def _generation_needs_index_upgrade(
+        self,
+        generation: dict[str, Any] | None,
+    ) -> bool:
+        if generation is None:
+            return False
+        markdown_path = manifest_component_path(
+            self.settings,
+            generation,
+            "markdown_snapshot",
+        )
+        return markdown_path is not None and not self._markdown_schema_current(
+            markdown_path
+        )
+
     def _engine_for_generation(
         self,
         generation: dict[str, Any] | None,
@@ -158,6 +249,12 @@ class MemoryService:
             else current_index_path(self.settings)
         )
         if markdown_path is None:
+            return None
+        if generation is not None and not self._markdown_schema_current(
+            markdown_path
+        ):
+            # A generation from an earlier release uses an older index schema.
+            # Current queries need newer columns, so recall must not open it.
             return None
         generation_id = (
             str(generation["generation_id"])
@@ -279,8 +376,19 @@ class MemoryService:
             if generation is None and engine is not None and not artifact_only:
                 component_reasons.append("generation_unavailable")
                 component_warnings.append(
-                    "A coordinated retrieval generation is not available. "
-                    "Run memory_sync."
+                    "A coordinated retrieval generation is not available."
+                )
+            elif (
+                generation is not None
+                and engine is None
+                and not artifact_only
+                and self._generation_needs_index_upgrade(generation)
+            ):
+                component_reasons.append("index_upgrade_required")
+                component_warnings.append(
+                    "The active retrieval generation uses an earlier index "
+                    "schema. Run memory_sync to upgrade the index. Markdown "
+                    "recall is not available until the upgrade completes."
                 )
             elif (
                 generation is not None
@@ -289,27 +397,26 @@ class MemoryService:
             ):
                 component_reasons.append("markdown_unavailable")
                 component_warnings.append(
-                    "The Markdown component is missing from the active generation. "
-                    "Run memory_sync."
+                    "The Markdown component is missing from the active generation."
                 )
             if generation is not None and artifact_vector_path is None:
                 component_reasons.append("semantic_unavailable")
                 component_warnings.append(
                     "The artifact semantic component is missing from the active "
-                    "generation. Run memory_sync."
+                    "generation."
                 )
             if engine is not None and not artifact_only:
                 freshness = markdown_freshness(self.settings, engine.index.path)
                 if freshness is None:
                     component_reasons.append("markdown_freshness_unknown")
                     component_warnings.append(
-                        "Markdown freshness has not been reconciled. Call memory_status."
+                        "Markdown freshness has not been reconciled."
                     )
                 elif freshness["stale"]:
                     component_reasons.append("markdown_stale")
                     component_warnings.append(
                         "Canonical Markdown is newer than the active retrieval "
-                        "generation. Run memory_sync."
+                        "generation."
                     )
             if (
                 not artifact_only
@@ -323,8 +430,7 @@ class MemoryService:
             ):
                 component_reasons.append("graph_unavailable")
                 component_warnings.append(
-                    "The graph component is missing from the active generation. "
-                    "Run memory_sync."
+                    "The graph component is missing from the active generation."
                 )
             elif (
                 engine is not None
@@ -387,8 +493,7 @@ class MemoryService:
                             warnings=(
                                 *component_warnings,
                                 "Artifact semantic data is older than canonical raw "
-                                "data. Raw artifact search remains available. Run "
-                                "memory_sync.",
+                                "data. Raw artifact search remains available.",
                             ),
                             reason_codes=(*component_reasons, "semantic_lag"),
                         )
@@ -428,10 +533,13 @@ class MemoryService:
         path_prefix: str | None = None,
         source_label: str | None = None,
         source_instance: str | None = None,
+        author_name: str | None = None,
+        conversation: str | None = None,
         artifact_kind: str | None = None,
         date_from: str | datetime | None = None,
         date_to: str | datetime | None = None,
         limit: int | None = None,
+        include_secrets: bool = False,
     ) -> RecallResponse:
         started = time.perf_counter()
         if root_scope and domain and root_scope.casefold() != domain.casefold():
@@ -453,6 +561,8 @@ class MemoryService:
             "path_prefix": path_prefix is not None,
             "source_label": source_label is not None,
             "source_instance": source_instance is not None,
+            "author_name": author_name is not None,
+            "conversation": conversation is not None,
             "artifact_kind": artifact_kind is not None,
             "date_from": date_from is not None,
             "date_to": date_to is not None,
@@ -463,6 +573,8 @@ class MemoryService:
             for value in (
                 source_label,
                 source_instance,
+                author_name,
+                conversation,
                 artifact_kind,
                 date_from,
                 date_to,
@@ -538,12 +650,22 @@ class MemoryService:
                     path_prefix=path_prefix,
                     source_label=source_label,
                     source_instance=source_instance,
+                    author_name=author_name,
+                    conversation=conversation,
                     artifact_kind=artifact_kind,
                     date_from=date_from,
                     date_to=date_to,
                     limit=limit,
                     pinned=pinned,
                     execution_state=execution_state,
+                )
+                if metadata.get("embedding_provider") == "hashed" and "artifact_fts" in execution_state.completed_providers:
+                    response.warnings.append(
+                        "Artifact similarity uses hashed word and character features, not a language model."
+                    )
+                self._postprocess_recall_response(
+                    response,
+                    include_secrets=include_secrets,
                 )
                 if pinned.engine is not None and "markdown" in execution_state.completed_providers:
                     if pinned.engine.provider_warning:
@@ -630,6 +752,8 @@ class MemoryService:
         path_prefix: str | None = None,
         source_label: str | None = None,
         source_instance: str | None = None,
+        author_name: str | None = None,
+        conversation: str | None = None,
         artifact_kind: str | None = None,
         date_from: str | datetime | None = None,
         date_to: str | datetime | None = None,
@@ -643,6 +767,14 @@ class MemoryService:
         artifact_latency_ms: dict[str, float] = {}
         artifact_semantic_details: dict[str, Any] = {}
         requested_limit = max(1, min(limit or self.settings.result_limit, 20))
+        # An active reranker reads a deeper first-stage list and cuts it to
+        # requested_limit after it reorders the list.
+        reranker = self._reranker()
+        search_limit = (
+            requested_limit
+            if isinstance(reranker, NullReranker)
+            else max(requested_limit, min(self.settings.rerank_depth, 25))
+        )
         scope = ScopeFilter(
             source_id=source_id,
             root_scope=root_scope,
@@ -661,6 +793,8 @@ class MemoryService:
             for value in (
                 source_label,
                 source_instance,
+                author_name,
+                conversation,
                 artifact_kind,
                 date_from,
                 date_to,
@@ -717,6 +851,8 @@ class MemoryService:
             artifact_scope = ArtifactScope(
                 source=source_label,
                 source_instance=source_instance,
+                author_name=author_name,
+                parent=conversation,
                 entities=(artifact_kind,) if artifact_kind else (),
                 date_from=date_from,
                 date_to=date_to,
@@ -775,6 +911,8 @@ class MemoryService:
             artifact_scope = ArtifactScope(
                 source=source_label,
                 source_instance=source_instance,
+                author_name=author_name,
+                parent=conversation,
                 entities=(artifact_kind,) if artifact_kind else (),
                 date_from=date_from,
                 date_to=date_to,
@@ -820,8 +958,29 @@ class MemoryService:
                 artifact_hits = pinned.artifact_search.search(
                     query,
                     artifact_scope,
-                    limit=max(40, requested_limit * 8),
+                    limit=max(40, search_limit * 8),
                 )
+            except sqlite3.DatabaseError as exc:
+                error_text = str(exc).casefold()
+                is_corrupt = (
+                    not isinstance(exc, sqlite3.OperationalError)
+                    or "malformed" in error_text
+                    or "corrupt" in error_text
+                )
+                if is_corrupt:
+                    execution_state.reason_codes.append("artifact_fts_corrupt")
+                    artifact_warning = (
+                        "Artifact lexical FTS index is corrupt; run "
+                        "ai-memory-artifact rebuild-fts. Artifact vector search "
+                        "remains available."
+                    )
+                else:
+                    execution_state.reason_codes.append("artifact_unavailable")
+                    artifact_warning = (
+                        "Artifact database is not available for this filter."
+                        if artifact_filters
+                        else "Artifact database is not available."
+                    )
             except ARTIFACT_PROVIDER_ERRORS:
                 execution_state.reason_codes.append("artifact_unavailable")
                 artifact_warning = (
@@ -835,56 +994,63 @@ class MemoryService:
                     (time.perf_counter() - provider_started) * 1000,
                     3,
                 )
+
+            if (
+                pinned.artifact_vector_path is None
+                and "artifact_unavailable" not in execution_state.reason_codes
+            ):
+                execution_state.reason_codes.append("semantic_unavailable")
+                artifact_semantic_warning = (
+                    "Artifact semantic index is not available. "
+                    "Raw artifact search remains available."
+                )
+            elif pinned.artifact_vector_path is not None and (
+                "artifact_unavailable" not in execution_state.reason_codes
+            ):
                 from .artifacts.vector_index import search_artifact_vectors
 
-                if pinned.artifact_vector_path is None:
+                try:
+                    provider_started = time.perf_counter()
+                    semantic = search_artifact_vectors(
+                        self.settings,
+                        query,
+                        artifact_scope,
+                        limit=max(40, search_limit * 8),
+                        index_path=pinned.artifact_vector_path,
+                        expected_change_counter=pinned.artifact_change_counter,
+                    )
+                except ARTIFACT_PROVIDER_ERRORS:
                     execution_state.reason_codes.append("semantic_unavailable")
                     artifact_semantic_warning = (
                         "Artifact semantic index is not available. "
                         "Raw artifact search remains available."
                     )
                 else:
-                    try:
-                        provider_started = time.perf_counter()
-                        semantic = search_artifact_vectors(
-                            self.settings,
-                            query,
-                            artifact_scope,
-                            limit=max(40, requested_limit * 8),
-                            index_path=pinned.artifact_vector_path,
-                            expected_change_counter=pinned.artifact_change_counter,
-                        )
-                    except ARTIFACT_PROVIDER_ERRORS:
-                        execution_state.reason_codes.append("semantic_unavailable")
+                    execution_state.completed_providers.append("artifact_vector")
+                    artifact_latency_ms["artifact_vector"] = round(
+                        (time.perf_counter() - provider_started) * 1000,
+                        3,
+                    )
+                    artifact_hits.extend(semantic.hits)
+                    artifact_semantic_details = {
+                        "backend": semantic.backend,
+                        "candidates": semantic.candidate_count,
+                        "vectors_scored": semantic.vectors_scored,
+                        "blocks_read": semantic.blocks_read,
+                        "budget_exhausted": semantic.budget_exhausted,
+                    }
+                    if semantic.stale:
+                        execution_state.reason_codes.append("semantic_lag")
                         artifact_semantic_warning = (
-                            "Artifact semantic index is not available. "
+                            "Artifact semantic index is stale. Raw artifact search "
+                            "remains available."
+                        )
+                    elif semantic.budget_exhausted:
+                        execution_state.reason_codes.append("search_budget_exhausted")
+                        artifact_semantic_warning = (
+                            "Artifact semantic search reached its work budget. "
                             "Raw artifact search remains available."
                         )
-                    else:
-                        artifact_latency_ms["artifact_vector"] = round(
-                            (time.perf_counter() - provider_started) * 1000,
-                            3,
-                        )
-                        artifact_hits.extend(semantic.hits)
-                        artifact_semantic_details = {
-                            "backend": semantic.backend,
-                            "candidates": semantic.candidate_count,
-                            "vectors_scored": semantic.vectors_scored,
-                            "blocks_read": semantic.blocks_read,
-                            "budget_exhausted": semantic.budget_exhausted,
-                        }
-                        if semantic.stale:
-                            execution_state.reason_codes.append("semantic_lag")
-                            artifact_semantic_warning = (
-                                "Artifact semantic index is stale. Raw artifact search "
-                                "remains available."
-                            )
-                        elif semantic.budget_exhausted:
-                            execution_state.reason_codes.append("search_budget_exhausted")
-                            artifact_semantic_warning = (
-                                "Artifact semantic search reached its work budget. "
-                                "Raw artifact search remains available."
-                            )
         elif use_artifacts and not artifact_available:
             execution_state.reason_codes.append("artifact_unavailable")
             artifact_warning = "Artifact database is not available for this filter."
@@ -918,7 +1084,7 @@ class MemoryService:
             )
 
         if use_markdown:
-            if not artifact_hits and self._should_attempt_exact(query):
+            if self._should_attempt_exact(query):
                 exact = self.engine.get(self._identity_candidate(query), scope)
                 if exact["found"]:
                     execution_state.completed_providers.append("markdown")
@@ -937,7 +1103,7 @@ class MemoryService:
                         },
                     )
 
-            if not artifact_hits and self._is_relationship_query(query):
+            if self._is_relationship_query(query):
                 mentioned = self.engine.mentioned_documents(query, scope, limit=3)
                 if len(mentioned) >= 2:
                     execution_state.completed_providers.append("markdown")
@@ -964,7 +1130,7 @@ class MemoryService:
             markdown_packet = self.engine.search(
                 query,
                 scope=scope,
-                limit=requested_limit,
+                limit=search_limit,
             )
             execution_state.completed_providers.append("markdown")
         else:
@@ -975,8 +1141,47 @@ class MemoryService:
             artifact_hits,
             settings=self.settings,
             now=datetime.now(timezone.utc),
-            limit=requested_limit,
+            limit=search_limit,
         )
+        rerank_diagnostics: dict[str, Any] | None = None
+        reranker_warning: str | None = None
+        if not isinstance(reranker, NullReranker):
+            # The reranker only reorders. answer_status and the relevance
+            # gates of the first stage stay unchanged.
+            try:
+                outcome = rerank_hits(
+                    query,
+                    packet.results,
+                    reranker,
+                    depth=search_limit,
+                    limit=requested_limit,
+                )
+            except (RerankerUnavailable, OSError) as exc:
+                # A missing extra or a failed model load must not fail
+                # recall. Keep the first-stage order, as for
+                # EmbeddingUnavailable.
+                execution_state.reason_codes.append("reranker_unavailable")
+                reranker_warning = (
+                    f"Second-stage reranker {reranker.name!r} is not available: "
+                    f"{exc}. Recall uses the first-stage order."
+                )
+                packet.results = list(packet.results)[:requested_limit]
+                rerank_diagnostics = {
+                    "reranker": reranker.name,
+                    "applied": False,
+                    "error": type(exc).__name__,
+                    "depth": search_limit,
+                }
+            else:
+                packet.results = outcome.hits
+                rerank_diagnostics = {
+                    "reranker": reranker.name,
+                    "applied": outcome.applied,
+                    "scored": outcome.scored,
+                    "pinned": outcome.pinned,
+                    "depth": search_limit,
+                }
+                artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
         response, diagnostics = self._packet_response(
             query,
             packet,
@@ -984,6 +1189,10 @@ class MemoryService:
             intent="search",
             markdown_used=markdown_packet is not None,
         )
+        if rerank_diagnostics is not None:
+            diagnostics["second_stage_rerank"] = rerank_diagnostics
+        if reranker_warning:
+            response.warnings.append(reranker_warning)
         if artifact_warning:
             response.warnings.append(artifact_warning)
         if artifact_semantic_warning:
@@ -1001,6 +1210,61 @@ class MemoryService:
                 artifact_semantic_details
             )
         return response, diagnostics
+
+    @staticmethod
+    def _postprocess_recall_response(
+        response: RecallResponse,
+        *,
+        include_secrets: bool,
+    ) -> None:
+        from .text import deduplicate_leading_heading, mask_secrets_in_text
+
+        any_masked = False
+        for item in response.evidence:
+            cleaned = deduplicate_leading_heading(item.text)
+            if not include_secrets:
+                cleaned, masked = mask_secrets_in_text(cleaned)
+                if masked:
+                    any_masked = True
+                if item.heading:
+                    masked_heading, heading_masked = mask_secrets_in_text(
+                        item.heading
+                    )
+                    if heading_masked:
+                        any_masked = True
+                    item.heading = masked_heading
+            item.text = cleaned
+        if not include_secrets:
+            for citation in response.citations:
+                if citation.title:
+                    masked_title, title_masked = mask_secrets_in_text(
+                        citation.title
+                    )
+                    if title_masked:
+                        any_masked = True
+                    citation.title = masked_title
+            for relationship in response.relationships:
+                if relationship.source_label:
+                    masked_src, src_masked = mask_secrets_in_text(
+                        relationship.source_label
+                    )
+                    if src_masked:
+                        any_masked = True
+                    relationship.source_label = masked_src
+                if relationship.target_label:
+                    masked_tgt, tgt_masked = mask_secrets_in_text(
+                        relationship.target_label
+                    )
+                    if tgt_masked:
+                        any_masked = True
+                    relationship.target_label = masked_tgt
+        if any_masked:
+            warning = (
+                "Secret-like values were masked in recall output. "
+                "Pass include_secrets=True or read the source directly to view unmasked values."
+            )
+            if warning not in response.warnings:
+                response.warnings.append(warning)
 
     @query_stage("response_assembly")
     def _packet_response(
@@ -1027,12 +1291,15 @@ class MemoryService:
                 artifact_uri=hit.artifact_uri,
                 source_label=hit.source_label,
                 source_instance=hit.source_instance,
+                author_name=hit.author_name,
+                parent_artifact_uri=hit.parent_artifact_uri,
                 occurred_at=hit.occurred_at,
                 segment_id=hit.segment_id,
                 segment_start=hit.segment_start,
                 segment_end=hit.segment_end,
                 meeting_artifact_uri=hit.meeting_artifact_uri,
                 continuation=hit.continuation,
+                **_slice_fields(hit),
                 supporting_artifact_uris=supporting.get(hit.memory_id, []),
             )
             for hit in packet.results
@@ -1047,12 +1314,15 @@ class MemoryService:
                 artifact_uri=hit.artifact_uri,
                 source_label=hit.source_label,
                 source_instance=hit.source_instance,
+                author_name=hit.author_name,
+                parent_artifact_uri=hit.parent_artifact_uri,
                 occurred_at=hit.occurred_at,
                 segment_id=hit.segment_id,
                 segment_start=hit.segment_start,
                 segment_end=hit.segment_end,
                 meeting_artifact_uri=hit.meeting_artifact_uri,
                 continuation=hit.continuation,
+                **_slice_fields(hit),
                 supporting_artifact_uris=supporting.get(hit.memory_id, []),
             )
             for hit in packet.results
@@ -1069,6 +1339,8 @@ class MemoryService:
         warnings.extend(source_warnings)
         if markdown_used and self.engine.provider_warning:
             warnings.append(self.engine.provider_warning)
+        if markdown_used and self.engine.provider is not None and self.engine.provider.name == "hashed":
+            warnings.append("Markdown similarity uses hashed word and character features, not a language model.")
         semantic_details = packet.diagnostics.get("semantic_search", {})
         if markdown_used and semantic_details.get("budget_exhausted"):
             warnings.append(
@@ -1107,18 +1379,27 @@ class MemoryService:
         engine = self._pinned_engine.get()
         if engine is None:
             return discovered, []
-        for hit in hits:
-            if hit.evidence_class != "distilled":
-                continue
+        distilled_ids = list(
+            dict.fromkeys(
+                hit.memory_id
+                for hit in hits
+                if hit.evidence_class == "distilled"
+            )
+        )
+        if distilled_ids:
             # Provenance belongs to the same immutable document as the claim.
-            # A newer canonical note may describe different evidence entirely.
+            # Batch all distilled hits into one SQLite query instead of N connections.
+            placeholders = ", ".join("?" for _ in distilled_ids)
             with engine.index.connection() as connection:
-                row = connection.execute(
-                    "SELECT artifact_references_json FROM documents WHERE memory_id = ?", (hit.memory_id,)
-                ).fetchone()
-            references = json.loads(row[0]) if row is not None else []
-            if references:
-                discovered[hit.memory_id] = references
+                rows = connection.execute(
+                    f"SELECT memory_id, artifact_references_json FROM documents "
+                    f"WHERE memory_id IN ({placeholders})",
+                    distilled_ids,
+                ).fetchall()
+            for row in rows:
+                references = json.loads(row[1]) if row[1] else []
+                if references:
+                    discovered[str(row[0])] = references
         if not discovered or not self._artifact_schema_available():
             return discovered, []
         all_references = list(
@@ -1255,7 +1536,7 @@ class MemoryService:
             "query_characters": len(query),
         }
 
-    def sync(self) -> SyncResponse:
+    def sync(self, *, synchronous_compaction: bool = False) -> SyncResponse:
         from .generation import refresh_generation
 
         try:
@@ -1274,7 +1555,10 @@ class MemoryService:
         self._engine = RetrievalEngine(self.settings)
         reconcile_markdown(self.settings)
         from .artifacts.vector_index import schedule_artifact_compaction
-        schedule_artifact_compaction(self.settings)
+        schedule_artifact_compaction(
+            self.settings,
+            synchronous=synchronous_compaction,
+        )
         retention = generation["retention"]
         return SyncResponse(
             ok=True,
@@ -1286,25 +1570,28 @@ class MemoryService:
             retention_removed_bytes=int(retention["removed_bytes"]),
         )
 
-    def status(self) -> StatusResponse:
+    def status(self, *, include_quality: bool = True) -> StatusResponse:
         from .artifacts.vector_index import current_artifact_index_path
         from .generation import generation_health
         from .intake import inspect_vault
 
         generation = load_current_generation(self.settings)
-        try:
-            quality_data = inspect_vault(self.settings.memory_root)
-            memory_quality = MemoryQualityStatus.model_validate(
-                {
-                    "available": True,
-                    "notes": quality_data["notes"],
-                    "current_schema_notes": quality_data["current_schema_notes"],
-                    "error_count": quality_data["error_count"],
-                    "warning_count": quality_data["warning_count"],
-                    "issue_counts": quality_data["issue_counts"],
-                }
-            )
-        except (OSError, ValueError, TypeError):
+        if include_quality:
+            try:
+                quality_data = inspect_vault(self.settings.memory_root)
+                memory_quality = MemoryQualityStatus.model_validate(
+                    {
+                        "available": True,
+                        "notes": quality_data["notes"],
+                        "current_schema_notes": quality_data["current_schema_notes"],
+                        "error_count": quality_data["error_count"],
+                        "warning_count": quality_data["warning_count"],
+                        "issue_counts": quality_data["issue_counts"],
+                    }
+                )
+            except (OSError, ValueError, TypeError):
+                memory_quality = MemoryQualityStatus(available=False)
+        else:
             memory_quality = MemoryQualityStatus(available=False)
         health_state = generation_health(self.settings)
         last_success = health_state.get("last_success", {})
@@ -1351,7 +1638,11 @@ class MemoryService:
             try:
                 index = MemoryIndex(self.settings, path=index_path)
                 metadata = index.metadata()
-                markdown_stale = generation is None or index.canonical_stale()
+                markdown_stale = (
+                    generation is None
+                    or self._generation_needs_index_upgrade(generation)
+                    or index.canonical_stale()
+                )
                 freshness = publish_markdown_freshness(self.settings, index_path, markdown_stale)
                 index_status = IndexStatus(
                     available=True,
@@ -1474,8 +1765,9 @@ class MemoryService:
         if artifact_vector_path is not None:
             try:
                 with sqlite3.connect(
-                    f"file:{artifact_vector_path.resolve().as_posix()}?mode=ro",
+                    artifact_vector_path.resolve().as_uri() + "?mode=ro",
                     uri=True,
+                    factory=ClosingSQLiteConnection,
                 ) as connection:
                     integrity = str(
                         connection.execute("PRAGMA quick_check").fetchone()[0]
@@ -1681,10 +1973,14 @@ class MemoryService:
                         "WHERE status = 'pending'"
                     ).fetchone()[0]
                 )
-                fts_available = connection.execute(
-                    "SELECT 1 FROM sqlite_master "
-                    "WHERE type = 'table' AND name = 'artifacts_fts'"
-                ).fetchone() is not None
+                fts_available = (
+                    not health.integrity.startswith("fts_corrupt:")
+                    and connection.execute(
+                        "SELECT 1 FROM sqlite_master "
+                        "WHERE type = 'table' AND name = 'artifacts_fts'"
+                    ).fetchone()
+                    is not None
+                )
                 last_batch_at = connection.execute(
                     "SELECT MAX(completed_at) FROM artifact_batches "
                     "WHERE status = 'ok'"

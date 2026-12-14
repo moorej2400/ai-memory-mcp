@@ -7,6 +7,7 @@ scope isolation for the same input.
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import shutil
 from pathlib import Path
@@ -17,6 +18,7 @@ from ai_memory_mcp.artifacts.schema import migrate_artifact_db
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.memory_graph import MemoryGraph
 from ai_memory_mcp.service import MemoryService
+from ai_memory_mcp.retrieval import MAX_SLICES_PER_DOC
 
 DEMO = "core/Repos/demo/Tickets/DEMO-777/_ticket.md"
 REFRESH = "core/Workflows/Graph Refresh.md"
@@ -148,10 +150,15 @@ def test_graph_assisted_recall(synced) -> None:
     service = synced[0]
     response = service.recall(
         "What does DEMO-777 say about memory refresh safety?",
-        limit=5,
+        limit=6,
     )
     assert response.status == "answered"
-    assert [citation.path for citation in response.citations] == [
+    paths = [citation.path for citation in response.citations]
+    # A matching note may contribute up to MAX_SLICES_PER_DOC slices, so six
+    # results are needed to see five distinct notes.
+    assert max(Counter(paths).values()) <= MAX_SLICES_PER_DOC
+    unique_paths = list(dict.fromkeys(paths))
+    assert unique_paths[:5] == [
         DEMO,
         REFRESH,
         AUTHORITY,

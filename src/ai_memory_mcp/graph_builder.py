@@ -14,6 +14,7 @@ from .index import current_index_path
 from .memory_graph import GRAPH_SNAPSHOT_FORMAT
 from .wikilinks import (
     identity_keys,
+    link_target_anchor,
     related_link_targets,
     resolve_link,
     wikilink_targets,
@@ -70,6 +71,7 @@ def build_memory_graph(
     nodes: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
     edge_keys: set[tuple[str, str, str]] = set()
+    edge_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     scope_nodes: dict[tuple[str, str], str] = {}
     unresolved_related = 0
 
@@ -121,23 +123,28 @@ def build_memory_graph(
             if target_id == node_id:
                 continue
             edge_source_id, edge_target_id = sorted((node_id, target_id))
+            anchor = link_target_anchor(related)
             edge_key = (
                 edge_source_id,
                 edge_target_id,
                 "declared-related",
             )
             if edge_key in edge_keys:
+                if anchor and "anchor" not in edge_by_key[edge_key]:
+                    edge_by_key[edge_key]["anchor"] = anchor
                 continue
             edge_keys.add(edge_key)
-            links.append(
-                {
-                    "source": edge_source_id,
-                    "target": edge_target_id,
-                    "relation": "declared-related",
-                    "confidence": "DECLARED",
-                    "source_file": str(row["path"]).replace("\\", "/"),
-                }
-            )
+            link_entry: dict[str, Any] = {
+                "source": edge_source_id,
+                "target": edge_target_id,
+                "relation": "declared-related",
+                "confidence": "DECLARED",
+                "source_file": str(row["path"]).replace("\\", "/"),
+            }
+            if anchor:
+                link_entry["anchor"] = anchor
+            edge_by_key[edge_key] = link_entry
+            links.append(link_entry)
 
     # Second pass: body wikilinks. It runs after every frontmatter edge exists
     # so a body link never duplicates a pair already joined by `related`.
@@ -161,22 +168,30 @@ def build_memory_graph(
             if target_id == node_id:
                 continue
             edge_source_id, edge_target_id = sorted((node_id, target_id))
-            if (edge_source_id, edge_target_id, "declared-related") in edge_keys:
+            anchor = link_target_anchor(target)
+            declared_key = (edge_source_id, edge_target_id, "declared-related")
+            if declared_key in edge_keys:
+                if anchor and "anchor" not in edge_by_key[declared_key]:
+                    edge_by_key[declared_key]["anchor"] = anchor
                 continue
             edge_key = (edge_source_id, edge_target_id, "body-link")
             if edge_key in edge_keys:
+                if anchor and "anchor" not in edge_by_key[edge_key]:
+                    edge_by_key[edge_key]["anchor"] = anchor
                 continue
             edge_keys.add(edge_key)
             body_links += 1
-            links.append(
-                {
-                    "source": edge_source_id,
-                    "target": edge_target_id,
-                    "relation": "body-link",
-                    "confidence": "DECLARED",
-                    "source_file": source_file,
-                }
-            )
+            link_entry = {
+                "source": edge_source_id,
+                "target": edge_target_id,
+                "relation": "body-link",
+                "confidence": "DECLARED",
+                "source_file": source_file,
+            }
+            if anchor:
+                link_entry["anchor"] = anchor
+            edge_by_key[edge_key] = link_entry
+            links.append(link_entry)
 
     for (scope_kind, scope_id), node_id in sorted(scope_nodes.items()):
         nodes.append(

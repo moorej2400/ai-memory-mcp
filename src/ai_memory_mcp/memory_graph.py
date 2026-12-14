@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import heapq
 import json
+import math
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,39 @@ from .text import tokenize
 
 
 GRAPH_SNAPSHOT_FORMAT = "ai-memory-graph@1"
+_GRAPH_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "be",
+        "by",
+        "do",
+        "does",
+        "for",
+        "from",
+        "how",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "with",
+    }
+)
 
 
 class GraphSnapshotError(ValueError):
@@ -181,7 +215,8 @@ class MemoryGraph:
             if allowed_paths is not None
             else None
         )
-        query_tokens = set(tokenize(query))
+        raw_tokens = set(tokenize(query))
+        query_tokens = raw_tokens - _GRAPH_STOPWORDS or raw_tokens
         path_priority = {
             self._path_key(path): len(candidate_paths) - rank
             for rank, path in enumerate(candidate_paths)
@@ -222,10 +257,10 @@ class MemoryGraph:
                 for neighbor_id, edge in self.adjacency.get(node_id, []):
                     if not self._node_allowed(neighbor_id, allowed):
                         continue
+                    degree = len(self.adjacency.get(neighbor_id, ()))
+                    hub_damping = 1.0 if degree <= 4 else 2.0 / math.sqrt(degree)
                     next_score = (
-                        score
-                        * self._edge_weight(edge)
-                        * 0.45
+                        score * 0.45 * self._edge_weight(edge) * hub_damping
                     )
                     state = (neighbor_id, distance + 1)
                     if next_score <= best_scores.get(state, 0.0):
@@ -241,6 +276,49 @@ class MemoryGraph:
             key=lambda item: (-item[0], item[1].casefold()),
         )
         return [path for _, path in ranked[:limit]]
+
+    def direct_note_neighbors(
+        self,
+        path: str,
+        *,
+        allowed_paths: set[str] | frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return 1-hop note-to-note neighbors linked by declared-related or body-link."""
+        self._load()
+        allowed = (
+            frozenset(self._path_key(item) for item in allowed_paths)
+            if allowed_paths is not None
+            else None
+        )
+        starts = self.source_nodes.get(self._path_key(path), set())
+        seen: set[str] = set()
+        results: list[dict[str, Any]] = []
+        for node_id in starts:
+            for neighbor_id, edge in self.adjacency.get(node_id, []):
+                relation = str(edge.get("relation") or "")
+                if relation not in {"declared-related", "body-link"}:
+                    continue
+                if neighbor_id in starts or not self._node_allowed(neighbor_id, allowed):
+                    continue
+                node = self.nodes[neighbor_id]
+                neighbor_path = self._source_path(node.get("source_file"))
+                if not neighbor_path:
+                    continue
+                key = self._path_key(neighbor_path)
+                if key in seen:
+                    continue
+                seen.add(key)
+                results.append(
+                    {
+                        "node_id": neighbor_id,
+                        "label": str(node.get("label") or ""),
+                        "path": neighbor_path,
+                        "relation": relation,
+                        "confidence": str(edge.get("confidence") or ""),
+                        "anchor": str(edge.get("anchor") or ""),
+                    }
+                )
+        return results
 
     def neighbors(
         self,

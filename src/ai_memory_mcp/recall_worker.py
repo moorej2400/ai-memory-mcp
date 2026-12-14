@@ -72,10 +72,13 @@ class RecallArguments(BaseModel):
     path_prefix: str | None = None
     source_label: str | None = None
     source_instance: str | None = None
+    author_name: str | None = Field(default=None, min_length=1, max_length=500)
+    conversation: str | None = None
     artifact_kind: str | None = None
     date_from: datetime | None = None
     date_to: datetime | None = None
     limit: int = Field(default=8, ge=1, le=20)
+    include_secrets: bool = False
 
     @field_validator("date_from", "date_to")
     @classmethod
@@ -91,6 +94,7 @@ class RecallWorkerEnvelope(BaseModel):
     settings: dict[str, Any]
     arguments: RecallArguments
     request_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    response_schema_version: Literal[1, 2] = 1
 
 
 def _decode_worker_payload(raw: bytes, expected_request_id: str | None = None) -> Any:
@@ -164,6 +168,15 @@ def _deserialize_settings(payload: dict[str, Any]) -> Settings:
         )
         for source in values.get("retrieval_sources", [])
     )
+    values["archive_source_ids"] = tuple(
+        str(item) for item in values.get("archive_source_ids") or ()
+    )
+    # JSON turns tuples into lists. Settings declares tuple fields, so restore
+    # them; a list would make the worker settings differ from the parent's.
+    if "self_echo_authors" in values:
+        values["self_echo_authors"] = tuple(
+            str(item) for item in values.get("self_echo_authors") or ()
+        )
     return Settings(**values)
 
 
@@ -506,6 +519,7 @@ def _run_recall_subprocess(
         settings=_serialize_settings(settings),
         arguments=RecallArguments.model_validate(arguments),
         request_id=current_trace().request_id if current_trace() else uuid.uuid4().hex,
+        response_schema_version=2,
     )
     request = envelope.model_dump_json().encode("utf-8")
     if len(request) > _MAX_WORKER_REQUEST_BYTES:
@@ -540,6 +554,51 @@ def _run_recall_subprocess(
 
 
 
+# Frozen field sets of the version 1 nested recall contract. A parent process
+# that runs older code validates these models with extra="forbid", so a version
+# 1 response must contain only these fields. Do not derive these sets from the
+# current models: new fields must never reach a version 1 parent.
+_V1_SHARED_FIELDS = frozenset(
+    {
+        "memory_id",
+        "source_id",
+        "evidence_class",
+        "artifact_uri",
+        "source_label",
+        "source_instance",
+        "occurred_at",
+        "segment_id",
+        "segment_start",
+        "segment_end",
+        "meeting_artifact_uri",
+        "continuation",
+        "supporting_artifact_uris",
+    }
+)
+_V1_NESTED_FIELDS: dict[str, frozenset[str]] = {
+    "evidence": _V1_SHARED_FIELDS
+    | {"heading", "text", "score", "reasons"},
+    "citations": _V1_SHARED_FIELDS | {"path", "title"},
+}
+
+
+def _worker_response_payload(response: RecallResponse, schema_version: int) -> dict[str, Any]:
+    result = response.model_dump(mode="json")
+    if schema_version == 1:
+        # Existing MCP parents validate nested output with extra="forbid".
+        # Preserve their original contract when they replace a stale child.
+        for collection, allowed in _V1_NESTED_FIELDS.items():
+            result[collection] = [
+                {key: value for key, value in item.items() if key in allowed}
+                for item in result[collection]
+            ]
+    return {
+        **result,
+        "_execution_state": response._execution_state.model_dump(mode="json"),
+        "_diagnostics": response._diagnostics,
+    }
+
+
 def _pool_child_main() -> int:
     service: MemoryService | None = None
     serialized_settings = ""
@@ -562,11 +621,7 @@ def _pool_child_main() -> int:
             payload: dict[str, Any] = {
                 "status": "ok",
                 "request_id": request.request_id,
-                "result": {
-                    **response.model_dump(mode="json"),
-                    "_execution_state": response._execution_state.model_dump(mode="json"),
-                    "_diagnostics": response._diagnostics,
-                },
+                "result": _worker_response_payload(response, request.response_schema_version),
             }
         except BaseException as exc:
             payload = {
