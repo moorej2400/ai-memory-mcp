@@ -59,6 +59,20 @@ def _configured_bool(name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true or false.")
 
 
+def resolve_local_model(value: str) -> str:
+    """Return a model ID unchanged, or an existing local path as absolute."""
+    value = value.strip()
+    if not value:
+        return value
+    candidate = Path(os.path.expandvars(value)).expanduser()
+    try:
+        if candidate.exists():
+            return str(candidate.resolve())
+    except OSError:
+        pass
+    return value
+
+
 SOURCE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 
 
@@ -165,9 +179,20 @@ class Settings:
     generation_retention_days: float = 7.0
     # Optional second-stage reranker of the unified recall list. "none"
     # keeps the first-stage order. "gte" needs the optional rerank extra.
+    # "qwen" needs the optional rerank-mlx extra and Apple Silicon.
     reranker: str = "none"
     reranker_model: str = ""
+    # Metal memory limit in MiB for the qwen reranker on MLX. It also sets the
+    # MLX buffer cache and wired memory limits.
+    reranker_mlx_memory_limit_mb: int = 4096
     rerank_depth: int = 20
+    # The shared local model host. "auto" serves a configured reranker from
+    # one sidecar process for all recall workers. "off" loads the model in
+    # each process. A Settings object made in code keeps the in-process
+    # behavior; Settings.from_env() reads AI_MEMORY_MODEL_HOST (default auto).
+    model_host: str = "off"
+    model_host_idle_seconds: float = 900.0
+    model_host_timeout_seconds: float = 20.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -175,8 +200,12 @@ class Settings:
         home = _default_home()
         root = _configured_path("AI_MEMORY_WORK_DIR", home / "AI-Memory")
         data_root = root / ".ai-memory"
-        state = _configured_path(
-            "AI_MEMORY_MCP_STATE_DIR", data_root / "indexes"
+        # Child processes such as the model host start in another working
+        # directory, so a relative state directory must become absolute.
+        state = Path(
+            os.path.abspath(
+                _configured_path("AI_MEMORY_MCP_STATE_DIR", data_root / "indexes")
+            )
         )
         # The legacy state directory keeps an upgraded installation readable
         # until its first memory_sync publishes a native generation.
@@ -274,11 +303,37 @@ class Settings:
                 "AI_MEMORY_CONTEXT_MAX_CHARACTERS must be from 500 through 50000."
             )
         reranker = os.getenv("AI_MEMORY_RERANKER", "none").strip().casefold() or "none"
-        if reranker not in {"none", "gte"}:
-            raise ValueError("AI_MEMORY_RERANKER must be none or gte.")
+        if reranker not in {"none", "gte", "qwen"}:
+            raise ValueError("AI_MEMORY_RERANKER must be none, gte, or qwen.")
+        reranker_mlx_memory_limit_mb = int(
+            os.getenv("AI_MEMORY_MLX_MEMORY_LIMIT_MB", "4096").strip() or "4096"
+        )
+        if not 512 <= reranker_mlx_memory_limit_mb <= 65536:
+            raise ValueError(
+                "AI_MEMORY_MLX_MEMORY_LIMIT_MB must be from 512 through 65536."
+            )
         rerank_depth = int(os.getenv("AI_MEMORY_RERANK_DEPTH", "20"))
         if not 2 <= rerank_depth <= 25:
             raise ValueError("AI_MEMORY_RERANK_DEPTH must be from 2 through 25.")
+        model_host = (
+            os.getenv("AI_MEMORY_MODEL_HOST", "auto").strip().casefold() or "auto"
+        )
+        if model_host not in {"auto", "off"}:
+            raise ValueError("AI_MEMORY_MODEL_HOST must be auto or off.")
+        model_host_idle_seconds = float(
+            os.getenv("AI_MEMORY_MODEL_HOST_IDLE_SECONDS", "900")
+        )
+        if not 10 <= model_host_idle_seconds <= 86400:
+            raise ValueError(
+                "AI_MEMORY_MODEL_HOST_IDLE_SECONDS must be from 10 through 86400."
+            )
+        model_host_timeout_seconds = float(
+            os.getenv("AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS", "20")
+        )
+        if not 1 <= model_host_timeout_seconds <= 300:
+            raise ValueError(
+                "AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS must be from 1 through 300."
+            )
         return cls(
             memory_root=root,
             state_dir=state,
@@ -360,8 +415,12 @@ class Settings:
             self_echo_authors=self_echo_authors,
             generation_retention_days=generation_retention_days,
             reranker=reranker,
-            reranker_model=os.getenv("AI_MEMORY_RERANKER_MODEL", "").strip(),
+            reranker_model=resolve_local_model(os.getenv("AI_MEMORY_RERANKER_MODEL", "")),
+            reranker_mlx_memory_limit_mb=reranker_mlx_memory_limit_mb,
             rerank_depth=rerank_depth,
+            model_host=model_host,
+            model_host_idle_seconds=model_host_idle_seconds,
+            model_host_timeout_seconds=model_host_timeout_seconds,
         )
 
     @property

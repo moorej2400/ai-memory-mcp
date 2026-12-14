@@ -17,6 +17,7 @@ dependencies = [
 dev = ["pytest>=8.3,<9", "psutil>=7,<8"]
 semantic = ["model2vec>=0.3,<1"]
 rerank = ["sentence-transformers>=5,<7"]
+rerank-mlx = ["mlx-lm>=0.28,<1; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
 [project.urls]
 Documentation = "docs/architecture.md"
@@ -36,6 +37,7 @@ ai-memory-vault = "ai_memory_mcp.vault:main"
 ai-memory-dream = "ai_memory_mcp.dream:main"
 ai-memory-eval = "ai_memory_mcp.eval_framework:main"
 ai-memory-retrieval-eval = "ai_memory_mcp.retrieval_eval:main"
+ai-memory-model-host = "ai_memory_mcp.model_host:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ai_memory_mcp"]

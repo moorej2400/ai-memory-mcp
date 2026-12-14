@@ -487,8 +487,22 @@ def _mcp_environment(settings: Settings) -> dict[str, str]:
             "AI_MEMORY_ARTIFACT_BACKUP_DIR": str(settings.artifact_backup_dir),
             "AI_MEMORY_AUDIT_LOGGING": str(settings.audit_logging_enabled).lower(),
             "AI_MEMORY_QUERY_LOG_CONTENT": str(settings.query_log_content).lower(),
+            # The server loads .env only for variables that are not set, so
+            # set the model selection here. Otherwise a reranker or model host
+            # of the local configuration changes the measured server.
+            "AI_MEMORY_RERANKER": settings.reranker,
+            "AI_MEMORY_RERANKER_MODEL": settings.reranker_model,
+            "AI_MEMORY_RERANK_DEPTH": str(settings.rerank_depth),
+            "AI_MEMORY_MODEL_HOST": settings.model_host,
+            "AI_MEMORY_MODEL_HOST_IDLE_SECONDS": str(settings.model_host_idle_seconds),
+            "AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS": str(
+                settings.model_host_timeout_seconds
+            ),
         }
     )
+    mlx_limit = getattr(settings, "reranker_mlx_memory_limit_mb", None)
+    if mlx_limit is not None:
+        environment["AI_MEMORY_MLX_MEMORY_LIMIT_MB"] = str(mlx_limit)
     return environment
 
 

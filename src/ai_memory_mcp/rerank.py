@@ -13,13 +13,14 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from types import SimpleNamespace
+from typing import Any, Protocol, runtime_checkable
 
 from .models import SearchHit
 
 DEFAULT_RERANK_DEPTH = 20
 DEFAULT_GTE_MODEL = "Alibaba-NLP/gte-reranker-modernbert-base"
-RERANKER_CHOICES = ("none", "gte")
+RERANKER_CHOICES = ("none", "gte", "qwen")
 # The model truncates at max_length tokens. The character cap keeps the
 # tokenizer input small; about four characters make one token.
 DOCUMENT_MAX_CHARACTERS = 2000
@@ -103,25 +104,76 @@ class CrossEncoderReranker:
         return [float(value) for value in scores]
 
 
-_CACHE: dict[tuple[str, str], Reranker] = {}
+_CACHE: dict[tuple[str, ...], Reranker] = {}
 _CACHE_LOCK = threading.Lock()
+MODEL_HOST_CHOICES = ("auto", "off")
 
 
-def resolve_reranker(name: str, model: str = "") -> Reranker:
-    """Return the reranker for a configuration name. One instance per process."""
-    key = ((name or "none").strip().casefold(), model.strip())
-    if key[0] == "none":
+def _configured_name(settings: Any) -> tuple[str, str]:
+    name = (getattr(settings, "reranker", "none") or "none").strip().casefold()
+    model = (getattr(settings, "reranker_model", "") or "").strip()
+    return name, model
+
+
+def create_reranker(settings: Any, *, in_process: bool = False) -> Reranker:
+    """Return the reranker for ``settings``. One instance per process.
+
+    This function is the only place that selects a reranker backend. With
+    ``model_host`` ``auto`` it returns a client of the shared model host. The
+    model host calls it with ``in_process=True`` to construct the backend
+    itself. The model host receives every ``reranker*`` setting, so a backend
+    can read new ``reranker_*`` fields from ``settings``.
+    """
+    name, model = _configured_name(settings)
+    if name == "none":
         return NullReranker()
-    if key[0] != "gte":
+    if name not in RERANKER_CHOICES:
         raise ValueError(
             f"AI_MEMORY_RERANKER must be one of {', '.join(RERANKER_CHOICES)}."
         )
+    model_host = (getattr(settings, "model_host", "off") or "off").strip().casefold()
+    if model_host not in MODEL_HOST_CHOICES:
+        raise ValueError(
+            f"AI_MEMORY_MODEL_HOST must be one of {', '.join(MODEL_HOST_CHOICES)}."
+        )
+    if not in_process and model_host == "auto":
+        from .model_host import hosted_reranker
+
+        return hosted_reranker(settings)
+    key: tuple[str, ...] = (name, model)
+    if name == "qwen":
+        from .rerank_mlx import DEFAULT_MLX_MEMORY_LIMIT_MB
+
+        memory_limit_mb = int(
+            getattr(settings, "reranker_mlx_memory_limit_mb", DEFAULT_MLX_MEMORY_LIMIT_MB)
+            or DEFAULT_MLX_MEMORY_LIMIT_MB
+        )
+        # A new limit makes a new instance, so that the limit applies.
+        key = (name, model, str(memory_limit_mb))
     with _CACHE_LOCK:
         reranker = _CACHE.get(key)
         if reranker is None:
-            reranker = CrossEncoderReranker(key[1] or DEFAULT_GTE_MODEL)
+            # Backend selection. Add a new backend as one more branch here.
+            if name == "gte":
+                reranker = CrossEncoderReranker(model or DEFAULT_GTE_MODEL)
+            elif name == "qwen":
+                from .rerank_mlx import DEFAULT_QWEN_MODEL, QwenMLXReranker
+
+                reranker = QwenMLXReranker(
+                    model or DEFAULT_QWEN_MODEL, memory_limit_mb=memory_limit_mb
+                )
+            else:  # pragma: no cover - RERANKER_CHOICES guards this
+                raise ValueError(f"No reranker backend for {name!r}.")
             _CACHE[key] = reranker
         return reranker
+
+
+def resolve_reranker(name: str, model: str = "") -> Reranker:
+    """Return the in-process reranker for a configuration name."""
+    return create_reranker(
+        SimpleNamespace(reranker=name, reranker_model=model),
+        in_process=True,
+    )
 
 
 def is_pinned(hit: SearchHit) -> bool:
@@ -182,8 +234,10 @@ def rerank_hits(
         # Nothing to score, but pinned hits still take the lead.
         ranked = pinned + rest + tail
         return RerankOutcome(ranked[:limit], False, 0, len(pinned), 0.0)
+    # A backend can define its own document text. The default suits gte.
+    to_text = getattr(reranker, "document_text", None) or document_text
     started = time.perf_counter()
-    scores = reranker.score(query, [document_text(hit) for hit in free])
+    scores = reranker.score(query, [to_text(hit) for hit in free])
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
     if len(scores) != len(free):
         raise ValueError("The reranker returned a wrong number of scores.")

@@ -31,8 +31,8 @@ from .rerank import (
     NullReranker,
     Reranker,
     RerankerUnavailable,
+    create_reranker,
     rerank_hits,
-    resolve_reranker,
 )
 from .config import Settings
 from .memory_graph import MemoryGraph
@@ -168,10 +168,7 @@ class MemoryService:
         self._artifact_schema_lock = threading.Lock()
 
     def _reranker(self) -> Reranker:
-        return resolve_reranker(
-            self.settings.reranker,
-            self.settings.reranker_model,
-        )
+        return create_reranker(self.settings)
 
     @property
     def engine(self) -> RetrievalEngine:
