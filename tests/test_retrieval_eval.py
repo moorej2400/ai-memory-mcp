@@ -41,9 +41,17 @@ def _regressions(gate: dict[str, Any]) -> list[str]:
 # ---------------------------------------------------------------------------
 # Contract
 # ---------------------------------------------------------------------------
-def test_contract_lock_matches_the_checked_in_files() -> None:
+# Each checked-in baseline was recorded by a passing CLI run on the current
+# contract. When the contract changes, the CLI writes no baseline until the
+# gate of that configuration passes again.
+@pytest.mark.parametrize("reranker", E.RERANKERS)
+def test_contract_lock_matches_the_checked_in_files(reranker: str) -> None:
     digest = E.verify_contract(ROOT)
-    assert _baseline()["contract_sha256"] == digest
+    path = ROOT / E.baseline_name(reranker)
+    assert path.is_file(), path.name
+    baseline = json.loads(path.read_text(encoding="utf-8"))
+    assert baseline["contract_sha256"] == digest
+    assert (baseline.get("reranker") or "none") == reranker
 
 
 def test_contract_drift_is_detected(tmp_path: Path) -> None:
@@ -74,7 +82,7 @@ def _fixture_memory_ids() -> tuple[set[str], set[str]]:
 def test_cases_are_valid_graded_and_stratified() -> None:
     payload = E.load_cases(ROOT / "cases.json")
     cases = payload["cases"]
-    assert 250 <= len(cases) <= 320
+    assert 350 <= len(cases) <= 420
     by_category = Counter(case["category"] for case in cases)
     assert set(by_category) == set(E.CATEGORIES)
     assert all(count >= 6 for count in by_category.values())
@@ -90,6 +98,10 @@ def test_cases_are_valid_graded_and_stratified() -> None:
         if case["split"] == "holdout" and not (case.get("no_answer") or case.get("restricted"))
     ]
     assert len(graded_holdout) >= E.GENERALIZATION_GAP_FAIL_MIN_HOLDOUT
+    # Contract v4 grew the no-answer sets for a calibrated answer gate.
+    no_answer = Counter(case["split"] for case in cases if case.get("no_answer"))
+    assert no_answer["holdout"] >= 40
+    assert no_answer["dev"] >= 75
 
     public, restricted = _fixture_memory_ids()
     assert 80 <= len(public) + len(restricted) <= 150
@@ -164,6 +176,60 @@ def test_grading_uses_graded_relevance_and_credits_each_target_once() -> None:
     assert perfect["rr"] == 1.0
     assert perfect["recall_at_5"] == 1.0
     assert perfect["ndcg_at_10"] == pytest.approx(1.0)
+
+
+def test_top1_grade_is_the_grade_of_the_first_distinct_result() -> None:
+    case = {
+        "relevant": [
+            {"id": "answer", "grade": 2, "heading": "Rollback"},
+            {"id": "related", "grade": 1},
+        ]
+    }
+    assert E.grade_ranking(case, [_item("answer", heading="Rollback")])["top1_grade"] == 2
+    assert E.grade_ranking(case, [_item("answer", heading="Deploy")])["top1_grade"] == 1
+    assert E.grade_ranking(case, [_item("related"), _item("answer")])["top1_grade"] == 1
+    assert E.grade_ranking(case, [_item("noise"), _item("answer")])["top1_grade"] == 0
+    assert E.grade_ranking(case, [])["top1_grade"] == 0
+
+
+def _precision_row(kind: str, answered: bool, top1_grade: int = 0) -> dict[str, Any]:
+    system: dict[str, Any] = {
+        "answered": answered, "restricted_leaks": [], "rr": 0.0,
+        "recall_at_5": 0.0, "ndcg_at_10": 0.0, "top1_grade": top1_grade,
+    }
+    if kind == "no_answer":
+        system["no_answer_ok"] = not answered
+    return {"kind": kind, "production": system}
+
+
+def test_answered_precision_counts_answered_answerable_cases_only() -> None:
+    rows = [
+        _precision_row("answerable", True, 2),
+        _precision_row("answerable", True, 1),
+        _precision_row("answerable", True, 0),
+        _precision_row("answerable", False, 2),
+        # An answered no-answer case counts in no-answer accuracy, not here.
+        _precision_row("no_answer", True),
+    ]
+    summary = E.summarize(rows, "production")
+    assert summary["answered_rate"] == pytest.approx(0.75)
+    assert summary["answered_precision"] == pytest.approx(2 / 3, abs=1e-4)
+    assert summary["no_answer_accuracy"] == 0.0
+    none_answered = E.summarize([_precision_row("answerable", False, 2)], "production")
+    assert none_answered["answered_precision"] is None
+
+
+def test_answered_precision_is_a_guarded_headline_metric() -> None:
+    assert "answered_precision" in E.HEADLINE_METRICS
+    good = _report(0.8, 0.6)
+    for split in E.SPLITS:
+        good["systems"]["production"][split]["answered_precision"] = 0.95
+    baseline = {"contract_sha256": "abc", "providers": {"hashed": {"headline": E.headline(good)}}}
+    assert E.evaluate_gate(good, baseline)["passed"]
+    loose = copy.deepcopy(good)
+    loose["systems"]["production"]["holdout"]["answered_precision"] = 0.9
+    failures = E.evaluate_gate(loose, baseline)["failures"]
+    assert any(f.startswith("regression: holdout.answered_precision") for f in failures)
 
 
 def _report(
@@ -486,9 +552,11 @@ def test_a_reranker_run_without_its_baseline_only_warns(
 # ---------------------------------------------------------------------------
 # End-to-end runs and mutation sanity checks
 # ---------------------------------------------------------------------------
-KNOWN_GATE_FAILURES = [
-    "no-answer: production holdout no-answer accuracy 0.9000 is below 0.95"
-]
+# The hashed configuration without a reranker passes the gate on contract
+# v4. Any failure fails the test. A change that causes a known failure must
+# add it to this list, and a fix must remove it and record the baseline
+# through the CLI.
+KNOWN_GATE_FAILURES: list[str] = []
 
 
 def test_fixture_run_has_no_regression_against_the_baseline() -> None:
@@ -499,9 +567,6 @@ def test_fixture_run_has_no_regression_against_the_baseline() -> None:
             assert report["systems"][system][split]["mrr_at_10"] is not None
     gate = E.evaluate_gate(report, _baseline(), require_baseline=True)
     # Every gate rule counts: regressions, the BM25 floor, and all leaks.
-    # Open item: one holdout no-answer case is still answered. The gate
-    # reports that honestly; any other failure fails this test, and so does a
-    # fix, which must then remove this allowance and refresh the baseline.
     assert gate["failures"] == KNOWN_GATE_FAILURES, gate["failures"]
     assert report["systems"]["production"]["all"]["restricted_leaks"] == 0
     assert report["elapsed_seconds"] < 60
@@ -510,9 +575,10 @@ def test_fixture_run_has_no_regression_against_the_baseline() -> None:
 def test_gate_fails_when_the_lexical_channel_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    reference = _baseline()
     monkeypatch.setattr(RetrievalEngine, "_lexical", lambda self, query, scope, limit: [])
     monkeypatch.setattr(ArtifactSearch, "search", lambda self, *args, **kwargs: [])
-    gate = E.evaluate_gate(_fixture_report(), _baseline(), require_baseline=True)
+    gate = E.evaluate_gate(_fixture_report(), reference, require_baseline=True)
     assert not gate["passed"]
     assert _regressions(gate), gate["failures"]
 
@@ -538,6 +604,13 @@ def test_fixture_report_carries_bootstrap_intervals(fixture_report: dict[str, An
             entry = splits[split][metric]
             assert entry["ci_low"] <= entry["delta"] <= entry["ci_high"]
     assert "Paired bootstrap" in E.render_summary(fixture_report)
+
+
+def test_fixture_report_has_answered_precision(fixture_report: dict[str, Any]) -> None:
+    for split in (*E.SPLITS, "all"):
+        value = fixture_report["systems"]["production"][split]["answered_precision"]
+        assert value is not None and 0.0 <= value <= 1.0
+    assert "ans-prec" in E.render_summary(fixture_report)
 
 
 def test_gate_fails_for_a_scope_leak(fixture_report: dict[str, Any]) -> None:
@@ -567,7 +640,9 @@ def test_gate_fails_for_a_big_holdout_drop(fixture_report: dict[str, Any]) -> No
         if row["split"] == "holdout" and row["kind"] == "answerable":
             row["production"].update(rr=0.0, recall_at_5=0.0, ndcg_at_10=0.0, answer_rank=None)
 
-    gate = E.evaluate_gate(_mutated(fixture_report, drop), _baseline(), require_baseline=True)
+    gate = E.evaluate_gate(
+        _mutated(fixture_report, drop), _baseline(), require_baseline=True
+    )
     assert not gate["passed"]
     assert gate["tiers"]["bm25"] == "reported"
     # Without a reranker, Tier C fails the gate and Tier B reports the drop.
@@ -581,24 +656,40 @@ def test_dev_near_miss_no_answer_cases_are_not_answered(
 ) -> None:
     # Contract v3 added near-miss no-answer cases to dev only. They name a
     # subject that the corpus knows and ask for a fact that it does not hold.
+    # Contract v4 cases (no-answer-26 and later) are harder; the no-answer
+    # floor of the gate covers them.
     dev = [
         row for row in fixture_report["cases"]
         if row["split"] == "dev" and row["kind"] == "no_answer"
+        and int(row["id"].rsplit("-", 1)[1]) <= 25
     ]
-    assert len(dev) >= 15
+    assert len(dev) == 15
     answered = [row["id"] for row in dev if not row["production"]["no_answer_ok"]]
     assert answered == []
 
 
-def test_gate_fails_for_low_no_answer_accuracy(fixture_report: dict[str, Any]) -> None:
-    targets = [r["id"] for r in fixture_report["cases"] if r["kind"] == "no_answer"][:3]
+@pytest.mark.parametrize(("split", "flips"), [("dev", 5), ("holdout", 3)])
+def test_gate_fails_for_low_no_answer_accuracy(
+    fixture_report: dict[str, Any], split: str, flips: int
+) -> None:
+    # Five more dev errors (of 80) or three more holdout errors (of 40) put
+    # the split below the floor of 0.95, also from a perfect run. The test
+    # reads only the row status, not the case content.
+    targets = [
+        r["id"] for r in fixture_report["cases"]
+        if r["kind"] == "no_answer" and r["split"] == split
+        and r["production"]["no_answer_ok"]
+    ][:flips]
+    assert len(targets) == flips
 
     def answer(row: dict[str, Any]) -> None:
         if row["id"] in targets:
             row["production"]["no_answer_ok"] = False
 
     gate = E.evaluate_gate(_mutated(fixture_report, answer), _baseline(), require_baseline=True)
-    assert any(f.startswith("no-answer") for f in gate["failures"]), gate["failures"]
+    assert any(
+        f.startswith("no-answer") and split in f for f in gate["failures"]
+    ), [f.split(":", 1)[0] for f in gate["failures"]]
 
 
 def test_semantic_channel_carries_the_paraphrase_cases(

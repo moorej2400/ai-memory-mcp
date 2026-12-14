@@ -403,7 +403,9 @@ def test_zero_coverage_raw_never_hides_an_answered_note(tmp_path: Path) -> None:
     assert merged.answer_status == "answered"
 
 
-def test_raw_lead_keeps_answered_status_of_the_note_that_follows(tmp_path: Path) -> None:
+def test_a_raw_lead_is_not_answered_by_the_note_that_follows(tmp_path: Path) -> None:
+    # The status describes the first result. A non-exact raw message is a
+    # lead, so an answered note at rank 2 does not make the packet answered.
     note = _note("mem-cutover", "The cutover moved to Friday after the review.")
     merged = merge_artifact_evidence(
         "what did Alex say in chat about the cutover?",
@@ -415,7 +417,7 @@ def test_raw_lead_keeps_answered_status_of_the_note_that_follows(tmp_path: Path)
     )
     assert merged.results[0].evidence_class == "raw"
     assert merged.results[1].memory_id == "mem-cutover"
-    assert merged.answer_status == "answered"
+    assert merged.answer_status == "no_answer"
 
 
 # ---------------------------------------------------------------------------

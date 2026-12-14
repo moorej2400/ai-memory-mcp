@@ -1,14 +1,16 @@
 """Optional second-stage reranking of the unified recall list.
 
 The reranker sees the top ``depth`` items of the merged list of notes and raw
-chat evidence and scores them jointly on one scale. It only reorders: the
-relevance gates and ``answer_status`` of the first stage stay unchanged.
+chat evidence and scores them jointly on one scale. Each backend returns a
+relevance probability in (0, 1). The service uses the probability of the
+first item for the answer status (see ``retrieval.rerank_answer_status``).
 Items with an exact identifier or exact phrase reason stay on top in their
 original order, because a text model cannot see frontmatter identifiers.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Sequence
@@ -36,7 +38,20 @@ ANCHOR_REASONS: tuple[str, ...] = (
 
 
 class RerankerUnavailable(RuntimeError):
-    """The configured reranker backend cannot load."""
+    """The configured reranker backend cannot load or cannot score."""
+
+
+class RerankerScoreError(RerankerUnavailable, ValueError):
+    """The reranker returned a wrong number of scores.
+
+    Recall treats it as an unavailable reranker and keeps the first-stage
+    order.
+    """
+
+
+# Runtime errors of an in-process model: a PyTorch or MPS runtime error, a
+# bad tensor value, a file error, or an allocation failure.
+_MODEL_ERRORS = (RuntimeError, ValueError, OSError, MemoryError)
 
 
 @runtime_checkable
@@ -44,7 +59,10 @@ class Reranker(Protocol):
     name: str
 
     def score(self, query: str, documents: list[str]) -> list[float]:
-        """Return one relevance score for each document. Higher is better."""
+        """Return one relevance probability in (0, 1) for each document.
+
+        Higher is better. The answer thresholds compare these values.
+        """
         ...
 
 
@@ -57,8 +75,37 @@ class NullReranker:
         return [0.0 for _ in documents]
 
 
+def sigmoid(value: float) -> float:
+    """Return the logistic function of ``value`` without an overflow."""
+    if value >= 0:
+        return 1.0 / (1.0 + math.exp(-value))
+    exp_value = math.exp(value)
+    return exp_value / (1.0 + exp_value)
+
+
+def _applies_sigmoid(model: Any) -> bool:
+    """Return True when the CrossEncoder output is already a probability.
+
+    sentence-transformers applies a sigmoid to a model with one output label,
+    unless the model configuration sets another activation.
+    """
+    activation = getattr(model, "activation_fn", None)
+    if activation is None:
+        activation = getattr(model, "default_activation_function", None)
+    # A torch.nn.Sigmoid module, or the function torch.sigmoid.
+    return (
+        type(activation).__name__ == "Sigmoid"
+        or getattr(activation, "__name__", None) == "sigmoid"
+    )
+
+
 class CrossEncoderReranker:
-    """Score query and document pairs with a sentence-transformers CrossEncoder."""
+    """Score query and document pairs with a sentence-transformers CrossEncoder.
+
+    The score is a probability in (0, 1). A model with one output label gives
+    a logit. sentence-transformers maps it with a sigmoid. For a model
+    configuration without that sigmoid, this class applies the sigmoid.
+    """
 
     name = "gte"
 
@@ -73,6 +120,7 @@ class CrossEncoderReranker:
         self.max_length = max_length
         self.device = device
         self._model = None
+        self._probability = True
         self._lock = threading.Lock()
 
     def _load(self):
@@ -85,23 +133,46 @@ class CrossEncoderReranker:
                         "The gte reranker needs the optional rerank extra. "
                         "Install it with: pip install 'ai-memory-mcp[rerank]'"
                     ) from exc
-                self._model = CrossEncoder(
-                    self.model_name,
-                    max_length=self.max_length,
-                    device=self.device,
-                )
+                try:
+                    model = CrossEncoder(
+                        self.model_name,
+                        max_length=self.max_length,
+                        device=self.device,
+                    )
+                except RerankerUnavailable:
+                    raise
+                except _MODEL_ERRORS as exc:
+                    raise RerankerUnavailable(
+                        f"The gte reranker cannot load: {type(exc).__name__}: {exc}"
+                    ) from exc
+                self._probability = _applies_sigmoid(model)
+                self._model = model
             return self._model
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         if not documents:
             return []
         model = self._load()
-        scores = model.predict(
-            [(query, document) for document in documents],
-            batch_size=32,
-            show_progress_bar=False,
-        )
-        return [float(value) for value in scores]
+        try:
+            scores = [
+                float(value)
+                for value in model.predict(
+                    [(query, document) for document in documents],
+                    batch_size=32,
+                    show_progress_bar=False,
+                )
+            ]
+        except RerankerUnavailable:
+            raise
+        except _MODEL_ERRORS as exc:
+            # A PyTorch or MPS runtime error must not fail recall. The caller
+            # keeps the first-stage order.
+            raise RerankerUnavailable(
+                f"The gte reranker failed: {type(exc).__name__}: {exc}"
+            ) from exc
+        if self._probability:
+            return scores
+        return [sigmoid(value) for value in scores]
 
 
 _CACHE: dict[tuple[str, ...], Reranker] = {}
@@ -214,13 +285,18 @@ def rerank_hits(
 ) -> RerankOutcome:
     """Reorder the top ``depth`` hits with ``reranker`` and cut to ``limit``.
 
-    Pinned hits keep the lead in their original order. Anchored hits keep
-    their first-stage position. The model scores the other hits in the window
+    Pinned hits keep the lead in their original order. The model does not
+    score them. Anchored hits keep their first-stage position, but the model
+    scores them in place. The model scores the other hits in the window
     jointly and they fill the remaining positions. Hits after the window keep
     their order. A tie keeps the first-stage order.
+
+    Each scored hit gets its score in ``signals["rerank"]``, also when only
+    one hit is in the window. The answer status of the packet uses the score
+    of the first hit.
     """
     items = list(hits)
-    if isinstance(reranker, NullReranker) or len(items) < 2 or depth < 2:
+    if isinstance(reranker, NullReranker) or not items or depth < 1:
         return RerankOutcome(items[:limit], False, 0, 0, 0.0)
     window = items[:depth]
     tail = items[depth:]
@@ -230,24 +306,26 @@ def rerank_hits(
         position: hit for position, hit in enumerate(rest) if is_anchored(hit)
     }
     free = [hit for hit in rest if not is_anchored(hit)]
-    if len(free) < 2:
+    scored = free + list(anchors.values())
+    if not scored:
         # Nothing to score, but pinned hits still take the lead.
         ranked = pinned + rest + tail
         return RerankOutcome(ranked[:limit], False, 0, len(pinned), 0.0)
     # A backend can define its own document text. The default suits gte.
     to_text = getattr(reranker, "document_text", None) or document_text
     started = time.perf_counter()
-    scores = reranker.score(query, [to_text(hit) for hit in free])
+    scores = reranker.score(query, [to_text(hit) for hit in scored])
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
-    if len(scores) != len(free):
-        raise ValueError("The reranker returned a wrong number of scores.")
-    order = sorted(range(len(free)), key=lambda index: (-scores[index], index))
-    for index in order:
-        free[index].signals["rerank"] = float(scores[index])
+    if len(scores) != len(scored):
+        raise RerankerScoreError("The reranker returned a wrong number of scores.")
+    for hit, value in zip(scored, scores):
+        hit.signals["rerank"] = float(value)
+    free_scores = scores[: len(free)]
+    order = sorted(range(len(free)), key=lambda index: (-free_scores[index], index))
     reordered = iter(free[index] for index in order)
     middle = [
         anchors[position] if position in anchors else next(reordered)
         for position in range(len(rest))
     ]
     ranked = pinned + middle + tail
-    return RerankOutcome(ranked[:limit], True, len(free), len(pinned), latency_ms)
+    return RerankOutcome(ranked[:limit], True, len(scored), len(pinned), latency_ms)

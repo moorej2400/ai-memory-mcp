@@ -3,6 +3,7 @@ from __future__ import annotations
 import bisect
 import copy
 import json
+import math
 import re
 import sqlite3
 import time
@@ -10,7 +11,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .artifacts.models import ArtifactSearchHit
 
@@ -28,6 +29,8 @@ from .generation import current_graph_path
 from .index import MemoryIndex, scope_sql
 from .models import EvidencePacket, ScopeFilter, SearchHit
 from .query_log import query_stage
+from .rerank import DEFAULT_GTE_MODEL, is_pinned
+from .rerank_mlx import DEFAULT_QWEN_MODEL
 from .slices import LEGACY_PREFACE_ANCHOR, PREFACE_SLICE_ANCHOR, slugify_heading
 from .text import (
     compound_subtokens,
@@ -65,6 +68,60 @@ STOPWORDS = {
     "with",
 }
 
+
+# Answer score without a reranker:
+#   S = idf_coverage + ANSWER_TITLE_WEIGHT * title_idf_coverage
+#       + ANSWER_MARGIN_WEIGHT * max(0, margin)
+# A packet is answered when S > ANSWER_SCORE_THRESHOLD. Cross-validation on
+# the dev split did not find better weights, so the weights stay at the
+# planned values.
+ANSWER_TITLE_WEIGHT = 0.5
+ANSWER_MARGIN_WEIGHT = 1.0
+# Calibration rule for every answer threshold (decided 2026-12-14): the
+# split-conformal threshold tau = S_(k) with k = 79 of the n = 80 dev
+# no-answer cases of eval contract v4 (benchmarks/eval/cases.json), hashed
+# provider. That is k = ceil((n + 1) * (1 - alpha)) with alpha = 2/81. Under
+# exchangeability, the chance that the 40 holdout no-answer cases have two or
+# more false answers (accuracy below 0.95) is then about 10%; with k = 77 it
+# is about 32%. A no-answer case that an exact match or the identifier veto
+# decides counts as +inf or -inf. One dev case (an exact ticket match in a
+# chat message) counts as +inf, so tau is the largest finite dev score. A
+# packet is answered when its score is more than tau. The stored value is
+# S_(k) rounded up to four decimals; no dev score is between S_(k) and the
+# stored value. Recalibrate when the score, the cases, the ranking, or the
+# model changes. Contract: eval contract v4, rerank depth 20, default models.
+#
+# Without a reranker: S_(79) = 1.250015. Out-of-fold dev results (LOO; 5-fold
+# x5): no-answer 0.988; 0.980, answered rate 0.27; 0.05, answered precision
+# 1.00; 1.00. The 5-fold answered rate is low because the +inf case is in the
+# calibration folds four times in five, and k then selects +inf.
+ANSWER_SCORE_THRESHOLD = 1.2501
+# Answer thresholds with a second-stage reranker. The answer score is the
+# log-odds of the reranker probability of the first result: the gte logit, or
+# the Qwen3-Reranker "yes" logit minus the "no" logit. Log-odds do not
+# compress the sharp Qwen probabilities near 1. Same rule as above, on the
+# top-1 reranker scores of the dev no-answer cases:
+# - gte: S_(79) = 3.257943 (p = 0.9630). LOO: no-answer 0.988, answered 0.45,
+#   precision 1.00. 5-fold x5: 0.988, 0.09, 1.00.
+# - qwen: S_(79) = 6.25 (p = 0.9981). The bf16 logits give coarse scores
+#   (5.0, 5.125, 5.1875, 6.25 at the top), so ties occur; a tie does not
+#   answer. LOO: no-answer 0.988,
+#   answered 0.40, precision 1.00. 5-fold x5: 0.988, 0.08, 1.00.
+RERANK_ANSWER_THRESHOLDS: dict[str, float] = {
+    "gte": 3.2580,
+    "qwen": 6.25,
+}
+# The thresholds apply only to the model that they were calibrated for. With
+# another AI_MEMORY_RERANKER_MODEL, the first-stage answer status applies,
+# unless AI_MEMORY_RERANK_ANSWER_THRESHOLD gives a threshold.
+CALIBRATED_RERANKER_MODELS: dict[str, str] = {
+    "gte": DEFAULT_GTE_MODEL,
+    "qwen": DEFAULT_QWEN_MODEL,
+}
+NOTE_TEXT_CACHE_SIZE = 512
+DOCUMENT_FREQUENCY_BATCH = 50
+DOCUMENT_FREQUENCY_MAX_WORDS = 64
+DOCUMENT_FREQUENCY_CACHE_SIZE = 50_000
 
 SEMANTIC_COVERAGE_MIN = 0.20
 SEMANTIC_MARGIN_MIN = 0.35
@@ -333,8 +390,13 @@ def _raw_band_trigger_reason(
         or _DATE_TRIGGER_RE.search(query)
     ):
         return "intent"
-    # (b) No distilled answer or no distilled hits
-    if markdown_packet.answer_status == "no_answer" or not distilled_hits:
+    # (b) No distilled answer or no distilled hits. The band order uses the
+    # older word-overlap ranking status, so the answer score does not move a
+    # raw lead before a note.
+    ranking_status = markdown_packet.diagnostics.get(
+        "ranking_answer_status", markdown_packet.answer_status
+    )
+    if ranking_status == "no_answer" or not distilled_hits:
         return "no_answer"
     # (c) Exact identifier / URL / quoted phrase match
     if any(_has_exact_raw_reason(hit) for hit in raw_hits):
@@ -344,6 +406,10 @@ def _raw_band_trigger_reason(
     # (d) One of the top 3 raw hits occurred more recently than the top distilled hit
     if _recent_top_raw_hits(distilled_hits, raw_hits):
         return "recency"
+    # (e) The answer score says that Markdown has no answer, but the ranking
+    # status does not. The raw hits stay in the list as leads after the notes.
+    if markdown_packet.answer_status == "no_answer":
+        return "leads"
     return None
 
 
@@ -638,17 +704,27 @@ def merge_artifact_evidence(
         and distilled_hits
         else None
     )
+    raw_unmatched: list[str] = []
     if top is None:
-        answer_status = "no_answer"
-    elif top.evidence_class != "distilled" and any(
-        reason in {"exact identifier", "exact phrase"} for reason in top.reasons
-    ):
-        answer_status = "answered"
-    elif markdown_answer is not None and any(hit is markdown_answer for hit in ranked):
-        # A raw lead never hides the answered note that follows it.
-        answer_status = "answered"
+        answer_status, raw_decision = "no_answer", "empty"
+    elif top.evidence_class != "distilled":
+        # A raw first result answers only with an exact identifier or phrase
+        # match, and only when it holds every formal identifier of the query.
+        raw_unmatched = _unmatched_formal_identifiers(query, _evidence_text(top, None))
+        if raw_unmatched:
+            answer_status, raw_decision = "no_answer", "identifier_veto"
+        elif any(
+            reason in {"exact identifier", "exact phrase"} for reason in top.reasons
+        ):
+            answer_status, raw_decision = "answered", "exact"
+        else:
+            answer_status, raw_decision = "no_answer", "raw_lead"
+    elif top is markdown_answer:
+        # The packet status describes the first result. A lower note that
+        # passed the answer gate does not make a raw lead an answer.
+        answer_status, raw_decision = "answered", None
     else:
-        answer_status = "no_answer"
+        answer_status, raw_decision = "no_answer", None
 
     plan = (
         copy.deepcopy(markdown_packet.plan)
@@ -685,6 +761,16 @@ def merge_artifact_evidence(
     diagnostics.setdefault("candidate_counts", {})["artifact"] = len(
         artifact_hits
     )
+    # The answer details describe the first result of the merged list. For a
+    # raw first result, the Markdown answer score does not decide the status.
+    answerability = dict(diagnostics.get("answerability") or {})
+    answerability["first_result"] = (
+        None if top is None else "markdown" if top.evidence_class == "distilled" else "raw"
+    )
+    if raw_decision is not None:
+        answerability["decision"] = raw_decision
+        answerability["unmatched_identifiers"] = raw_unmatched
+    diagnostics["answerability"] = answerability
     diagnostics.setdefault("provider_latency_ms", {}).update(
         {
             "artifact_fusion": artifact_fusion_ms,
@@ -789,6 +875,287 @@ def _distributed_query_coverage(
         )
         matched.update(content_query & set(tokenize(searchable)))
     return len(matched) / len(content_query)
+
+
+# A version, a path, a ticket ID, an ISO date, or an error code in the query
+# names one exact item. A token is a formal identifier when it mixes letters
+# and digits, holds an inner separator, is a dotted version, an ISO date, or
+# a "#" number. Everyday prose tokens that have the same form are not formal
+# identifiers: see _formal_noise.
+_FORMAL_IDENTIFIER_RE = re.compile(
+    r"(?=[^\s]*[A-Za-z])(?=[^\s]*\d)[A-Za-z0-9][\w.:/#@+-]*[A-Za-z0-9]"
+    r"|[A-Za-z0-9]+(?:[_./:#][A-Za-z0-9]+)+"
+)
+_DOTTED_VERSION_RE = re.compile(r"v?\d+(?:\.\d+)+", re.IGNORECASE)
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_HASH_NUMBER_RE = re.compile(r"#\d{2,}")
+_PR_NUMBER_RE = re.compile(r"pr\s*#?\s*(\d+)", re.IGNORECASE)
+# Prose tokens with digits or separators that do not name one exact item:
+# ordinals (3rd), quantities with a unit (30s, 100ms, 2GB, 3pm, 1.5x), clock
+# times (09:00), quarters and halves (Q3, H2, FY26), percentiles (p99),
+# fractions and ratios (24/7), word pairs (CI/CD, read/write, A/B), number
+# words (3rd-party, 24-hour), short labels (tier-1), and standard names with
+# a version (UTF-8, SHA-256, TLS1.3).
+_FORMAL_NOISE_RES = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\d+(?:st|nd|rd|th)",
+        r"\d+(?:\.\d+)?(?:ns|us|ms|s|sec|secs|m|min|mins|h|hr|hrs|d|w|wk|wks"
+        r"|mo|y|yr|yrs|b|k|kb|mb|gb|tb|pb|kib|mib|gib|tib|hz|khz|mhz|ghz|x|px"
+        r"|pt|em|rem|fps|rps|qps|rpm|am|pm|c|f)",
+        r"\d{1,2}(?::\d{2}){1,2}(?:am|pm)?",
+        r"(?:q[1-4]|h[12])(?:[-/]?\d{2,4})?|(?:fy|cy)\d{2,4}",
+        r"p\d{1,3}(?:\.\d+)?",
+        r"\d+/\d+",
+        r"[a-z]+/[a-z]+",
+        r"\d+(?:st|nd|rd|th)?-[a-z]+(?:-[a-z]+)*",
+        r"[a-z]+-\d",
+        r"(?:" + "|".join(sorted(_RAW_STANDARD_PREFIXES)) + r")-?\d+(?:\.\d+)*",
+    )
+)
+
+
+def _formal_noise(token: str) -> bool:
+    """Return True for a prose token that only looks like an identifier."""
+    return any(pattern.fullmatch(token) for pattern in _FORMAL_NOISE_RES)
+
+
+def _formal_identifiers(query: str) -> list[str]:
+    """Return the formal identifiers of a query, such as ``HAL-204`` or ``v2.3``.
+
+    The ticket, PR, and path rules of raw evidence apply first. A query token
+    then counts when it has the form of an identifier and is not prose noise.
+    """
+    found = [value.casefold() for value in raw_query_identifiers(query)]
+    pr_numbers = {
+        match.group(1) for value in found if (match := _PR_NUMBER_RE.fullmatch(value))
+    }
+    for token in query.split():
+        token = token.strip("\"'`()[]{}<>,;!?").rstrip(".:")
+        if not token:
+            continue
+        if _ISO_DATE_RE.fullmatch(token) or _DOTTED_VERSION_RE.fullmatch(token):
+            found.append(token.casefold())
+            continue
+        if _HASH_NUMBER_RE.fullmatch(token):
+            if token[1:] not in pr_numbers:
+                found.append(token)
+            continue
+        parts = re.split(r"[_./:#@+-]+", token)
+        # Abbreviations such as "e.g." have only one-character parts.
+        if (
+            _FORMAL_IDENTIFIER_RE.fullmatch(token)
+            and max(map(len, parts)) >= 2
+            and not _formal_noise(token)
+        ):
+            found.append(token.casefold())
+    return list(dict.fromkeys(found))
+
+
+def _formal_identifier_present(identifier: str, tokens: set[str], folded: str) -> bool:
+    """Return True when a text holds a formal identifier of the query.
+
+    ``tokens`` is the token set of the text and ``folded`` its case-folded
+    text. A PR number also matches "PR 42", "PR#42", "pull request 42", and
+    "#42". A "#" number also matches the bare number. A version also matches
+    with or without the "v" prefix.
+    """
+    if identifier in tokens or identifier in folded:
+        return True
+    pr = _PR_NUMBER_RE.fullmatch(identifier)
+    if pr is not None:
+        number = pr.group(1)
+        return bool(
+            re.search(
+                r"(?<![\w])(?:pr|pull request)\s*#?\s*" + number + r"(?!\d)", folded
+            )
+            or re.search(r"#" + number + r"(?!\d)", folded)
+        )
+    if _HASH_NUMBER_RE.fullmatch(identifier):
+        return identifier[1:] in tokens
+    if _DOTTED_VERSION_RE.fullmatch(identifier):
+        bare = identifier.removeprefix("v")
+        return bare in tokens or f"v{bare}" in tokens
+    return False
+
+
+def _unmatched_identifiers_in(
+    query: str, tokens: set[str], folded: str
+) -> list[str]:
+    return [
+        identifier
+        for identifier in _formal_identifiers(query)
+        if not _formal_identifier_present(identifier, tokens, folded)
+    ]
+
+
+def _unmatched_formal_identifiers(query: str, text: str) -> list[str]:
+    """Return the formal identifiers of ``query`` that ``text`` does not hold."""
+    return _unmatched_identifiers_in(
+        query, _document_vocabulary(text)[0], text.casefold()
+    )
+
+
+def _first_stage_basis(status: str, top: SearchHit | None) -> str | None:
+    if status != "answered" or top is None:
+        return None
+    if any(reason.startswith("exact") for reason in top.reasons):
+        return "exact"
+    return "answer_score"
+
+
+def log_odds(probability: float) -> float:
+    """Return the log-odds log(p / (1 - p)) of a probability.
+
+    For gte this is the model logit. For Qwen3-Reranker it is the "yes"
+    logit minus the "no" logit.
+    """
+    if probability <= 0.0:
+        return -math.inf
+    if probability >= 1.0:
+        return math.inf
+    return math.log(probability) - math.log1p(-probability)
+
+
+def rerank_answer_threshold(
+    backend: str,
+    model: str = "",
+    override: float | None = None,
+) -> tuple[float | None, str]:
+    """Return the log-odds answer threshold of a reranker and its source.
+
+    An override from the settings applies to every model. The calibrated
+    threshold applies only to the default model of its backend. Another
+    model has no threshold, so the first-stage answer status applies.
+    """
+    if override is not None:
+        return float(override), "setting"
+    threshold = RERANK_ANSWER_THRESHOLDS.get(backend)
+    if threshold is None:
+        return None, "no_calibration"
+    model = (model or "").strip()
+    if model and model != CALIBRATED_RERANKER_MODELS.get(backend):
+        return None, "custom_model"
+    return threshold, "calibrated"
+
+
+def _evidence_text(hit: SearchHit, note_text: Callable[[SearchHit], str] | None) -> str:
+    """Return the text that the formal identifier veto reads for a hit.
+
+    For a note this is every indexed slice of the note. For a raw message it
+    is the artifact ID and URI, the external ID, the title, the heading, and
+    the message text.
+    """
+    if hit.evidence_class == "distilled":
+        if note_text is not None:
+            return note_text(hit)
+        return " ".join((hit.memory_id, hit.path, hit.title, hit.heading, hit.text))
+    return " ".join(
+        part or ""
+        for part in (
+            hit.memory_id, hit.path, hit.external_id, hit.title, hit.heading, hit.text
+        )
+    )
+
+
+def rerank_answer_status(
+    query: str,
+    results: list[SearchHit],
+    backend: str,
+    *,
+    first_stage_status: str,
+    first_stage_top: SearchHit | None,
+    note_text: Callable[[SearchHit], str] | None = None,
+    model: str = "",
+    threshold_override: float | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Return the answer status of a reranked packet and its details.
+
+    The status applies to the first result. A formal identifier of the query
+    that the first result does not hold vetoes it, for a note and for a raw
+    message. Otherwise a pinned first result (an exact identifier or an exact
+    phrase) answers. Any other first result answers when the log-odds of its
+    reranker probability is more than the threshold. A raw message can
+    answer this way. Its basis is then ``raw_artifact``.
+
+    Without a threshold (see ``rerank_answer_threshold``), or without a
+    reranker score for the first result, the first-stage status applies when
+    the first result did not change. The status does not change the order of
+    the results.
+    """
+    top = results[0] if results else None
+    threshold, threshold_source = rerank_answer_threshold(
+        backend, model, threshold_override
+    )
+    details: dict[str, Any] = {
+        "backend": backend,
+        "threshold": threshold,
+        "threshold_source": threshold_source,
+        "score": None,
+        "log_odds": None,
+        "unmatched_identifiers": [],
+    }
+    if top is None:
+        details["decision"] = "empty"
+        details["answer_basis"] = None
+        return "no_answer", details
+    distilled = top.evidence_class == "distilled"
+    unmatched = _unmatched_formal_identifiers(query, _evidence_text(top, note_text))
+    score = top.signals.get("rerank")
+    if score is not None:
+        details["score"] = round(float(score), 6)
+        details["log_odds"] = round(log_odds(float(score)), 6)
+    if unmatched:
+        status, decision, basis = "no_answer", "identifier_veto", None
+    elif is_pinned(top):
+        status, decision, basis = "answered", "exact", "exact"
+    elif threshold is None or score is None:
+        if top is first_stage_top:
+            status, decision = first_stage_status, "first_stage"
+        else:
+            status, decision = "no_answer", "first_stage_changed"
+        basis = _first_stage_basis(status, top)
+    else:
+        answered = log_odds(float(score)) > threshold
+        status = "answered" if answered else "no_answer"
+        decision = "score"
+        basis = "rerank" if distilled else "raw_artifact"
+    details["unmatched_identifiers"] = unmatched
+    details["decision"] = decision
+    details["answer_basis"] = basis if status == "answered" else None
+    return status, details
+
+
+def _quoted_fts_term(term: str) -> str:
+    return '"' + term.replace('"', '""') + '"'
+
+
+def _bm25_plus_idf(document_count: int, document_frequency: int) -> float:
+    """Return the BM25+ inverse document frequency of a term.
+
+    A term that no document holds has the weight 0. No note can hold it, so
+    it cannot tell an answer from a near miss.
+    """
+    if document_frequency <= 0:
+        return 0.0
+    return math.log((document_count + 1) / document_frequency)
+
+
+def _idf_coverage(
+    idf: dict[str, float],
+    tokens: set[str],
+    stems: set[str],
+) -> float:
+    """Return the IDF-weighted share of the query terms that a text holds."""
+    total = sum(idf.values())
+    if total <= 0.0:
+        return 0.0
+    matched = sum(
+        weight
+        for term, weight in idf.items()
+        if term in tokens or _light_stem(term) in stems
+    )
+    return matched / total
 
 
 def _row_value(row: sqlite3.Row, key: str, default: Any) -> Any:
@@ -1016,6 +1383,7 @@ class RetrievalEngine:
         )
         self._scoped_paths_cache: dict[tuple[Any, ...], set[str]] = {}
         self._short_name_owners_cache: dict[str, set[str]] | None = None
+        self._document_frequency_cache: dict[str, int] = {}
 
     def _plan(self, query: str, supplied: ScopeFilter | None) -> ScopeFilter:
         # Prose identifiers remain retrieval signals. Only explicit arguments
@@ -1452,19 +1820,188 @@ class RetrievalEngine:
             for row in rows
         }
 
-    def _document_vocabulary(self, hit: SearchHit) -> tuple[set[str], set[str]]:
-        """Return the tokens and stems of every indexed slice of the hit's note."""
-        with self.index.connection() as connection:
-            rows = connection.execute(
-                "SELECT title, heading, text, identifiers FROM chunks WHERE memory_id = ?",
-                (hit.memory_id,),
-            ).fetchall()
-        parts = [hit.memory_id, hit.path, hit.title, hit.heading, hit.text]
-        for row in rows:
-            parts.extend(
-                str(row[key] or "") for key in ("title", "heading", "text", "identifiers")
+    def _note_text(self, hit: SearchHit) -> str:
+        """Return the text of every indexed slice of the hit's note.
+
+        One engine reads one index snapshot, so the engine keeps the slice
+        text of recent notes. The search and the reranked answer status then
+        read the chunks of a note once.
+        """
+        cache: dict[str, str] | None = getattr(self, "_note_text_cache", None)
+        if cache is None or len(cache) >= NOTE_TEXT_CACHE_SIZE:
+            cache = {}
+            self._note_text_cache = cache
+        slices = cache.get(hit.memory_id)
+        if slices is None:
+            with self.index.connection() as connection:
+                rows = connection.execute(
+                    "SELECT title, heading, text, identifiers FROM chunks "
+                    "WHERE memory_id = ? ORDER BY ordinal",
+                    (hit.memory_id,),
+                ).fetchall()
+            slices = " ".join(
+                str(row[key] or "")
+                for row in rows
+                for key in ("title", "heading", "text", "identifiers")
             )
-        return _document_vocabulary(" ".join(parts))
+            cache[hit.memory_id] = slices
+        return " ".join((hit.memory_id, hit.path, hit.title, hit.heading, hit.text, slices))
+
+    def _query_term_idf(self, terms: list[str]) -> dict[str, float]:
+        """Return the BM25+ IDF of each query term over the active notes.
+
+        A note holds a term when it holds the term or a word with the same
+        light stem, as in ``_idf_coverage``. Only active notes outside the
+        archive sources count. One engine reads one index snapshot, so the
+        engine keeps the document frequencies of earlier queries. A query
+        whose terms are all in that cache does not open the index.
+        """
+        cache: dict[str, int] | None = getattr(self, "_document_frequency_cache", None)
+        if cache is None or len(cache) > DOCUMENT_FREQUENCY_CACHE_SIZE:
+            cache = {}
+            self._document_frequency_cache = cache
+        missing = [term for term in terms if term not in cache]
+        if missing or "" not in cache:
+            with self.index.connection() as connection:
+                cache.update(self._document_frequencies(connection, missing))
+        return {term: _bm25_plus_idf(cache[""], cache[term]) for term in terms}
+
+    def _document_frequencies(
+        self, connection: sqlite3.Connection, terms: list[str]
+    ) -> dict[str, int]:
+        """Return the active note count (key "") and the frequency of each term."""
+        archive = tuple(self.settings.archive_source_ids)
+        active = "d.status = 'active'"
+        parameters: list[Any] = []
+        if archive:
+            active += f" AND d.source_id NOT IN ({', '.join('?' for _ in archive)})"
+            parameters.extend(archive)
+        result = {
+            "": int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM documents d WHERE {active}", parameters
+                ).fetchone()[0]
+            )
+        }
+        expressions: dict[str, str] = {}
+        # A word of three or more letters can share its light stem with a
+        # longer word, such as "listen" and "listens". Other terms match
+        # only themselves.
+        stemmed = [term for term in terms if len(term) >= 3 and term.isalpha()]
+        if stemmed:
+            connection.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS temp.chunks_fts_terms "
+                "USING fts5vocab(main, chunks_fts, row)"
+            )
+        for term in terms:
+            if term not in stemmed:
+                expressions[term] = _quoted_fts_term(term)
+                continue
+            stem = _light_stem(term)
+            # Every word with the light stem of the term starts with that stem.
+            words = [term] + [
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT term FROM temp.chunks_fts_terms WHERE term >= ? AND term < ?",
+                    (stem, stem + "\U0010ffff"),
+                )
+                if str(row[0]) != term and _light_stem(str(row[0])) == stem
+            ]
+            expressions[term] = " OR ".join(
+                _quoted_fts_term(word) for word in words[:DOCUMENT_FREQUENCY_MAX_WORDS]
+            )
+        # One statement counts the notes of every term.
+        pending = list(expressions)
+        for start in range(0, len(pending), DOCUMENT_FREQUENCY_BATCH):
+            batch = pending[start : start + DOCUMENT_FREQUENCY_BATCH]
+            statement = " UNION ALL ".join(
+                f"SELECT {index} AS position, COUNT(DISTINCT c.memory_id) "
+                "FROM chunks_fts f JOIN chunks c ON c.chunk_id = f.chunk_id "
+                "JOIN documents d ON d.memory_id = c.memory_id "
+                f"WHERE chunks_fts MATCH ? AND {active}"
+                for index in range(len(batch))
+            )
+            values: list[Any] = []
+            for term in batch:
+                values.append(expressions[term])
+                values.extend(parameters)
+            try:
+                rows = connection.execute(statement, values).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+                for index, term in enumerate(batch):
+                    try:
+                        count = connection.execute(
+                            "SELECT COUNT(DISTINCT c.memory_id) FROM chunks_fts f "
+                            "JOIN chunks c ON c.chunk_id = f.chunk_id "
+                            "JOIN documents d ON d.memory_id = c.memory_id "
+                            f"WHERE chunks_fts MATCH ? AND {active}",
+                            [expressions[term], *parameters],
+                        ).fetchone()[0]
+                    except sqlite3.OperationalError:
+                        count = 0
+                    rows.append((index, count))
+            for position, count in rows:
+                result[batch[int(position)]] = int(count)
+        return result
+
+    def _answerability(
+        self,
+        query: str,
+        top: SearchHit,
+        note_text: str,
+        vocabulary: tuple[set[str], set[str]],
+        pool: list[SearchHit],
+        excluded_ids: set[str],
+        *,
+        exact: bool = False,
+    ) -> dict[str, Any]:
+        """Return the answer score of the first result and its parts.
+
+        The score has three language-independent parts:
+
+        - idf_coverage: the share of the query term weight that the note
+          holds. Each query term has its BM25+ IDF over the notes as weight,
+          so a common word adds almost nothing and a rare word adds much. A
+          term that no note holds has the weight 0.
+        - title_idf_coverage: the same share for the note title.
+        - margin: the score lead of the first result over the first result
+          of a different note. Without such a result the margin is 0, so a
+          scope with one note does not get a free lead.
+
+        An exact match decides the status without the score, so the score
+        parts are None and the index is not read for them.
+        """
+        tokens, _ = vocabulary
+        unmatched = _unmatched_identifiers_in(query, tokens, note_text.casefold())
+        if exact:
+            return {
+                "score": None,
+                "idf_coverage": None,
+                "title_idf_coverage": None,
+                "margin": None,
+                "unmatched_identifiers": unmatched,
+            }
+        idf = self._query_term_idf(list(dict.fromkeys(tokenize(query))))
+        idf_coverage = _idf_coverage(idf, *vocabulary)
+        title_coverage = _idf_coverage(idf, *_document_vocabulary(top.title))
+        runner_up = next(
+            (hit for hit in pool if hit.memory_id not in excluded_ids),
+            None,
+        )
+        margin = top.score - runner_up.score if runner_up is not None else 0.0
+        score = (
+            idf_coverage
+            + ANSWER_TITLE_WEIGHT * title_coverage
+            + ANSWER_MARGIN_WEIGHT * max(0.0, margin)
+        )
+        return {
+            "score": round(score, 6),
+            "idf_coverage": round(idf_coverage, 6),
+            "title_idf_coverage": round(title_coverage, 6),
+            "margin": round(margin, 6),
+            "unmatched_identifiers": unmatched,
+        }
 
     def _rerank(
         self,
@@ -2366,8 +2903,10 @@ class RetrievalEngine:
             (time.perf_counter() - provider_started) * 1000,
             3,
         )
-        # Normalized RRF scores lie in [0, 1]. Require corroboration or a
-        # strong exact-match bonus before claiming the corpus answered.
+        # The ranking status below is the older word-overlap gate. It only
+        # selects the raw band order in merge_artifact_evidence, so that the
+        # answer score changes the answer status and never the result order.
+        # Normalized RRF scores lie in [0, 1].
         top_score = hits[0].score if hits else 0.0
         top = hits[0] if hits else None
         corroborated_text = bool(
@@ -2441,26 +2980,52 @@ class RetrievalEngine:
             and top_score >= 0.45
             and top.signals.get("query_coverage", 0.0) >= 0.34
         )
+        note_text = self._note_text(top) if top is not None else ""
+        vocabulary = _document_vocabulary(note_text)
         unmatched_concepts: list[tuple[str, str]] = []
         if (
             lexical_evidence
             and top is not None
             and not (exact_evidence or semantic_evidence or distributed_evidence)
         ):
-            # Partial word overlap is weak evidence. A near-miss question
-            # names the right subject but asks about a concept that the note
-            # never mentions, for example the phone number of a person whose
-            # note has no phone number. Such a match is not an answer.
-            unmatched_concepts = _unmatched_query_concepts(
-                query, *self._document_vocabulary(top)
-            )
+            unmatched_concepts = _unmatched_query_concepts(query, *vocabulary)
             lexical_evidence = not unmatched_concepts
-        answered = bool(top) and (
+        ranking_answered = bool(top) and (
             exact_evidence
             or semantic_evidence
             or distributed_evidence
             or lexical_evidence
         )
+        # The answer status. An exact identifier or exact phrase match
+        # answers. A formal identifier of the query that the note does not
+        # hold vetoes the answer, also after an exact match of another
+        # identifier. Otherwise the answer score must exceed the threshold.
+        answerability: dict[str, Any] = {"score": None, "unmatched_identifiers": []}
+        if top is not None:
+            answerability = self._answerability(
+                query,
+                top,
+                note_text,
+                vocabulary,
+                bridged_pool,
+                excluded_top_ids,
+                exact=exact_evidence,
+            )
+            for name in ("score", "idf_coverage", "title_idf_coverage", "margin"):
+                if answerability[name] is not None:
+                    top.signals[f"answer_{name}"] = answerability[name]
+        answerability["exact"] = exact_evidence
+        answerability["threshold"] = ANSWER_SCORE_THRESHOLD
+        if top is None:
+            answered, decision = False, "empty"
+        elif answerability["unmatched_identifiers"]:
+            answered, decision = False, "identifier_veto"
+        elif exact_evidence:
+            answered, decision = True, "exact"
+        else:
+            answered = answerability["score"] > ANSWER_SCORE_THRESHOLD
+            decision = "score"
+        answerability["decision"] = decision
         return EvidencePacket(
             query=query,
             answer_status="answered" if answered else "no_answer",
@@ -2481,6 +3046,10 @@ class RetrievalEngine:
                 "unmatched_query_concepts": [
                     " ".join(pair) for pair in unmatched_concepts
                 ],
+                "answerability": answerability,
+                "ranking_answer_status": (
+                    "answered" if ranking_answered else "no_answer"
+                ),
                 "provider_latency_ms": provider_latency_ms,
                 "latency_ms": round((time.perf_counter() - started) * 1000, 3),
                 "index_snapshot": self.index.path.name,

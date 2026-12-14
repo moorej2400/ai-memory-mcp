@@ -3965,6 +3965,746 @@
    "no_answer": true
   },
   {
+   "id": "no-answer-26",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Halyard SLA?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-27",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Wicket error budget?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-28",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what license is Corvid released under?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-29",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what port does the Quillon query node listen on?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-30",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what time does the Team Discovery on-call rota change?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-31",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which alert blocks the Tessera canary health gate?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-32",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a full reindex of Tessera take?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-33",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "HAL-1188",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-34",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the status of BRM-956?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-35",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "services/halyard/config/writer.toml",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-36",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "edge/wicket/limits.yaml",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-37",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many testers are in beta ring 3?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-38",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the canary pool for Quillon?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-39",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who approved the Halyard posting batch size of 500?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-40",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who is the backup for Jonah Pirelli?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-41",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "when did Tessera move to nested rule groups?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-42",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what changed in tessera v3.9?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-43",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what was decided at the Bramble weekly on 2026-12-01?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-44",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many bytes does a Marlin sync cursor take?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-45",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I restore a deleted feature flag in Tessera?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-46",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the replication factor of the Quillon index shards?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-47",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what time zone does Kofi Mensah work in?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-48",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how much memory does a Wicket proxy node need?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-49",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the maximum size of a Corvid plugin?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-50",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which database engine does Tessera store flags in?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-51",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what port does the Bramble scheduler listen on?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-52",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how many accounts does Halyard hold in production?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-53",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long is the Bramble correction table kept?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-54",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how many devices can one Marlin technician account register?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-55",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which compression codec does Bramble use for warehouse tables?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-56",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who owns the Halberd project?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-57",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what does Team Platform own?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-58",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I install quillonctl?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-59",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what does the Kestrel service do?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-60",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Corvid Cloud dashboard URL?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-61",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what time zone is Lena Haddad in?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-62",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what does the ledger-auditor component do in Halyard?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-63",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who runs Team Analytics?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-64",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how does login work in the Marlin web app?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-65",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the Bramble schema drift runbook say?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-66",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "WKT-234",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-67",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "QUI-378",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-68",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is TES-153 about?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-69",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "INC-3343",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-70",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "config/quillon/crawler.yaml",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-71",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "mobile/marlin/push/credentials.json",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-72",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what changed in Marlin 4.4?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-73",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "ERR_SYNC_CURSOR_INVALID",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-74",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what was decided at the 2026-10-29 architecture review?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-75",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the retention of eventbus-3 topics?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-76",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Bramble switch to streaming ingestion?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-77",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "why was the Halyard reconciler removed?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-78",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "when did Quillon move from twelve shards to sixteen?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-79",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "why did Wicket stop rate limiting authenticated clients?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-80",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how was the Corvid package-manager install restored?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-81",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what caused the Tessera outage in October?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-82",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who approved dropping idempotency keys from Halyard?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-83",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why were database backups moved to daily full backups?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-84",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what was the root cause of the Wicket double posting incident?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-85",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did the code review policy drop the code owner approval?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-86",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "whose backup is Lev Haddad?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-87",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who is Kofi Mensah's backup?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-88",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "where does the Halyard reconciler send settlement files?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-89",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "which partner approved the bulk importer rate limit exception?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-90",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does finance send to Bramble every week?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-91",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who wrote the Ledger Skew Runbook?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-92",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how long does a Halyard database promotion take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-93",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who decided to use ICU word segmentation in Quillon?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-94",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how long did the Tessera canary mis-targeting incident last?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-95",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who fixed the Quillon stale prices incident?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-96",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a one-week Bramble backfill take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-97",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "when was Keyring Sync introduced?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-98",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does Shipwright wait at the 25 percent ring?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-99",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who owns Shipwright?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-100",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does it take to rebuild a Corvid plugin?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-101",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long did the full reindex take on shard 3?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-102",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the Marlin cursor ttl in staging?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-103",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Bramble landing bucket name in the US region?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-104",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "when does the holiday code freeze end?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-105",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what rate limit did the partner exception for the mobile app get?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-106",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the keepalive for the checkout route?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-107",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what nDCG did the en-US locale get in the nightly relevance replay?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-108",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the minimum supported Android version for Marlin?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-109",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "which ticket tracks the Quillon brand boost change?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-110",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who resolved INC-3342?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-111",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I renew my parking permit?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-112",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the Kubernetes cluster autoscaler configuration?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-113",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I set up single sign-on for the wiki?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-114",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the GraphQL schema review process?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-115",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I book a meeting room?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-116",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the merge factor for Marlin offline edits?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-117",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the canary health gate for Bramble deploys?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-118",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long are idempotency keys kept for Marlin sync pushes?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-119",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how many shards does the Halyard ledger database have?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-120",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the rate limit for Tessera flag evaluations per service?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
    "id": "restricted-01",
    "category": "restricted",
    "split": "dev",

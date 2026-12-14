@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -186,6 +187,12 @@ class Settings:
     # MLX buffer cache and wired memory limits.
     reranker_mlx_memory_limit_mb: int = 4096
     rerank_depth: int = 20
+    # Answer threshold in log-odds for the reranker probability of the first
+    # result. None uses the calibrated threshold of the default model. A
+    # custom reranker model without this setting uses the first-stage answer
+    # status. The name does not start with "reranker_", so a change does not
+    # restart the model host.
+    rerank_answer_threshold: float | None = None
     # The shared local model host. "auto" serves a configured reranker from
     # one sidecar process for all recall workers. "off" loads the model in
     # each process. A Settings object made in code keeps the in-process
@@ -315,6 +322,20 @@ class Settings:
         rerank_depth = int(os.getenv("AI_MEMORY_RERANK_DEPTH", "20"))
         if not 2 <= rerank_depth <= 25:
             raise ValueError("AI_MEMORY_RERANK_DEPTH must be from 2 through 25.")
+        rerank_answer_threshold_value = os.getenv(
+            "AI_MEMORY_RERANK_ANSWER_THRESHOLD", ""
+        ).strip()
+        rerank_answer_threshold: float | None = None
+        if rerank_answer_threshold_value:
+            try:
+                rerank_answer_threshold = float(rerank_answer_threshold_value)
+            except ValueError:
+                rerank_answer_threshold = math.nan
+            if not -50.0 <= rerank_answer_threshold <= 50.0:
+                raise ValueError(
+                    "AI_MEMORY_RERANK_ANSWER_THRESHOLD must be a number "
+                    "from -50 through 50."
+                )
         model_host = (
             os.getenv("AI_MEMORY_MODEL_HOST", "auto").strip().casefold() or "auto"
         )
@@ -418,6 +439,7 @@ class Settings:
             reranker_model=resolve_local_model(os.getenv("AI_MEMORY_RERANKER_MODEL", "")),
             reranker_mlx_memory_limit_mb=reranker_mlx_memory_limit_mb,
             rerank_depth=rerank_depth,
+            rerank_answer_threshold=rerank_answer_threshold,
             model_host=model_host,
             model_host_idle_seconds=model_host_idle_seconds,
             model_host_timeout_seconds=model_host_timeout_seconds,

@@ -65,6 +65,9 @@ HEADLINE_METRICS = (
     # Share of answerable cases that production marks as answered. A no-answer
     # rule that is too strict lowers it, so the regression guard tracks it.
     "answered_rate",
+    # Share of answered answerable cases whose top result has grade 1 or more.
+    # A no-answer rule that is too loose lowers it.
+    "answered_precision",
 )
 # Tier B: production must not be below BM25 on these metrics.
 BM25_FLOOR_METRICS = ("mrr_at_10", "ndcg_at_10")
@@ -495,6 +498,7 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
     earned: dict[str, int] = {}
     gains: list[int] = []
     first_answer: int | None = None
+    top1_grade = 0
     answer_keys = {_target_key(t) for t in targets if int(t["grade"]) >= 2}
     answers_in_5: set[str] = set()
     seen_keys: set[str] = set()
@@ -518,6 +522,8 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
         if best_key:
             earned[best_key] = best_grade
         gains.append(best_gain)
+        if position == 1:
+            top1_grade = best_grade
         if best_grade >= 2:
             if first_answer is None:
                 first_answer = position
@@ -531,6 +537,7 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
         "answer_rank": first_answer,
         "recall_at_5": len(answers_in_5 & answer_keys) / len(answer_keys) if answer_keys else 0.0,
         "ndcg_at_10": dcg / idcg if idcg else 0.0,
+        "top1_grade": top1_grade,
     }
 
 
@@ -751,6 +758,9 @@ def summarize(rows: list[dict[str, Any]], system: str) -> dict[str, Any]:
         "recall_at_5": _mean([r["recall_at_5"] for r in answerable]),
         "ndcg_at_10": _mean([r["ndcg_at_10"] for r in answerable]),
         "answered_rate": _mean([1.0 if r.get("answered") else 0.0 for r in answerable]),
+        "answered_precision": _mean(
+            [1.0 if r.get("top1_grade", 0) >= 1 else 0.0 for r in answerable if r.get("answered")]
+        ),
         "no_answer_cases": len(no_answer),
         "no_answer_accuracy": _mean([1.0 if r["no_answer_ok"] else 0.0 for r in no_answer]),
         "active_first_rate": _mean([1.0 if r["active_first"] else 0.0 for r in superseded]),
@@ -1287,7 +1297,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
         f"{len(report['cases'])} cases, {report['elapsed_seconds']} s)",
         "",
         f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@5':>8}{'nDCG@10':>9}"
-        f"{'answered':>9}{'no-ans':>8}{'leaks':>7}{'p50 ms':>9}{'p95 ms':>9}",
+        f"{'answered':>9}{'ans-prec':>9}{'no-ans':>8}{'leaks':>7}{'p50 ms':>9}{'p95 ms':>9}",
     ]
     for system in ("production", "bm25"):
         for split in (*SPLITS, "all"):
@@ -1296,6 +1306,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
                 f"{system:<11}{split:<9}{_fmt(values['mrr_at_10']):>8}"
                 f"{_fmt(values['recall_at_5']):>8}{_fmt(values['ndcg_at_10']):>9}"
                 f"{_fmt(values.get('answered_rate')):>9}"
+                f"{_fmt(values.get('answered_precision')):>9}"
                 f"{_fmt(values['no_answer_accuracy']):>8}{values['restricted_leaks']:>7}"
                 f"{_fmt(values['latency_p50_ms']):>9}{_fmt(values['latency_p95_ms']):>9}"
             )

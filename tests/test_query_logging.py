@@ -115,6 +115,32 @@ def test_content_logging_is_explicit_and_does_not_change_digest_audit(benchmark_
         assert stat.S_IMODE((directory / "requests.jsonl").stat().st_mode) == 0o600
 
 
+def test_digest_log_holds_no_unmatched_query_identifier(benchmark_settings, tmp_path):
+    # The query names a version that no note holds. The answer details list
+    # it, but the digest-only retrieval log keeps only the count.
+    settings = replace(
+        benchmark_settings, log_dir=tmp_path / "logs", query_log_content=True
+    )
+    query = "what changed for ALPHA-142 in v9.87 of the zqxwv exporter?"
+    response = MemoryService(settings).recall(query, limit=3)
+    answerability = response._diagnostics["answerability"]
+    assert "v9.87" in answerability["unmatched_identifiers"]
+    log_text = (settings.resolved_log_dir / "retrieval.jsonl").read_text()
+    for secret in ("v9.87", "zqxwv", "ALPHA-142"):
+        assert secret not in log_text
+    event = [
+        json.loads(line) for line in log_text.splitlines()
+        if json.loads(line).get("event") == "retrieval_completed"
+    ][-1]
+    logged = event["payload"]["diagnostics"] if "payload" in event else event["diagnostics"]
+    assert logged["answerability"]["unmatched_identifiers_count"] >= 1
+    assert "unmatched_identifiers" not in logged["answerability"]
+    assert "unmatched_query_concepts" not in logged
+    # The opt-in query trace keeps the full details.
+    end = next(event for event in records(settings) if event["event"] == "query_completed")
+    assert "v9.87" in end["diagnostics"]["answerability"]["unmatched_identifiers"]
+
+
 def test_rotation_preserves_complete_records(artifact_settings):
     settings = replace(artifact_settings, query_log_content=True, audit_log_max_bytes=1)
     for number in range(6):

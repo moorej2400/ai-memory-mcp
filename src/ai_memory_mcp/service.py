@@ -73,7 +73,9 @@ from .models import (
 from .retrieval import (
     RAW_ARTIFACT_WARNING,
     RetrievalEngine,
+    _first_stage_basis,
     merge_artifact_evidence,
+    rerank_answer_status,
 )
 from .text import tokenize
 
@@ -102,6 +104,30 @@ _SLICE_FIELDS = (
     "line_start",
     "line_end",
 )
+
+
+# Diagnostics keys that hold query words. The digest-only retrieval log keeps
+# only their counts. The opt-in query trace keeps the full values.
+_QUERY_TEXT_DIAGNOSTICS = ("unmatched_identifiers", "unmatched_query_concepts")
+
+
+def _digest_safe_diagnostics(value: Any) -> Any:
+    """Return a copy of recall diagnostics without query words.
+
+    Each list under a key of ``_QUERY_TEXT_DIAGNOSTICS`` becomes a count
+    under the key ``<name>_count``, at every depth.
+    """
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in _QUERY_TEXT_DIAGNOSTICS and isinstance(item, (list, tuple)):
+                result[f"{key}_count"] = len(item)
+            else:
+                result[key] = _digest_safe_diagnostics(item)
+        return result
+    if isinstance(value, list):
+        return [_digest_safe_diagnostics(item) for item in value]
+    return value
 
 
 def _slice_fields(hit: Any) -> dict[str, Any]:
@@ -726,7 +752,7 @@ class MemoryService:
                     (time.perf_counter() - started) * 1000,
                     3,
                 ),
-                "diagnostics": diagnostics,
+                "diagnostics": _digest_safe_diagnostics(diagnostics),
                 "response": audit_response,
             },
         )
@@ -1142,9 +1168,14 @@ class MemoryService:
         )
         rerank_diagnostics: dict[str, Any] | None = None
         reranker_warning: str | None = None
+        first_stage_top = packet.results[0] if packet.results else None
+        answer_details: dict[str, Any] = {
+            "answer_basis": _first_stage_basis(packet.answer_status, first_stage_top)
+        }
         if not isinstance(reranker, NullReranker):
-            # The reranker only reorders. answer_status and the relevance
-            # gates of the first stage stay unchanged.
+            # The reranker reorders the list. The answer status then uses the
+            # reranker probability of the new first result. Without a usable
+            # reranker, the first-stage answer status stays.
             try:
                 outcome = rerank_hits(
                     query,
@@ -1171,6 +1202,34 @@ class MemoryService:
                 }
             else:
                 packet.results = outcome.hits
+                first_stage_status = packet.answer_status
+                packet.answer_status, rerank_details = rerank_answer_status(
+                    query,
+                    packet.results,
+                    reranker.name,
+                    first_stage_status=first_stage_status,
+                    first_stage_top=first_stage_top,
+                    note_text=(
+                        self.engine._note_text if markdown_packet is not None else None
+                    ),
+                    model=self.settings.reranker_model,
+                    threshold_override=self.settings.rerank_answer_threshold,
+                )
+                rerank_details["first_stage_status"] = first_stage_status
+                # The top-level details describe the new first result.
+                answer_details = {
+                    "answer_basis": rerank_details.pop("answer_basis"),
+                    "decision": rerank_details["decision"],
+                    "unmatched_identifiers": rerank_details["unmatched_identifiers"],
+                    "first_result": (
+                        None
+                        if not packet.results
+                        else "markdown"
+                        if packet.results[0].evidence_class == "distilled"
+                        else "raw"
+                    ),
+                    "rerank": rerank_details,
+                }
                 rerank_diagnostics = {
                     "reranker": reranker.name,
                     "applied": outcome.applied,
@@ -1179,6 +1238,9 @@ class MemoryService:
                     "depth": search_limit,
                 }
                 artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
+        answerability = dict(packet.diagnostics.get("answerability") or {})
+        answerability.update(answer_details)
+        packet.diagnostics = {**packet.diagnostics, "answerability": answerability}
         response, diagnostics = self._packet_response(
             query,
             packet,

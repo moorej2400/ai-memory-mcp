@@ -36,6 +36,13 @@ def benchmark_settings(project_root: Path) -> Settings:
     )
     migrate_artifact_db(settings)
     build_index(settings, force=True)
+    # Publish a complete generation, with the note graph of the fixture
+    # vault. The checked-in graph.json is older than the vault. Without this
+    # sync, a test sees that old graph unless an earlier test in the session
+    # synced the shared state, so the result depends on the test order.
+    from ai_memory_mcp.service import MemoryService
+
+    assert MemoryService(settings).sync().ok
     return settings
 
 

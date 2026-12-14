@@ -114,7 +114,9 @@ def test_metadata_hits_keep_their_first_stage_position() -> None:
     assert [hit.memory_id for hit in outcome.hits] == [
         "mem-e", "mem-succ", "mem-c", "mem-bridge", "mem-a",
     ]
-    assert outcome.scored == 3
+    # Anchored hits get a score in place, for the answer status.
+    assert outcome.scored == 5
+    assert outcome.hits[1].signals["rerank"] == 0.0
 
 
 def test_pinned_hits_lead_before_anchored_positions() -> None:
@@ -264,15 +266,19 @@ def test_service_reranker_keeps_no_answer(
 # ---------------------------------------------------------------------------
 # Hardening
 # ---------------------------------------------------------------------------
-def test_pinned_hit_leads_when_too_few_hits_remain_to_score() -> None:
+def test_pinned_hit_leads_and_a_single_free_hit_is_scored() -> None:
     hits = [
         _hit("a", "kiwi"),
         _hit("exact", "nothing", reasons=["exact identifier"]),
     ]
     outcome = rerank_hits("q", hits, KeywordReranker("kiwi"), depth=20, limit=2)
     assert [hit.memory_id for hit in outcome.hits] == ["mem-exact", "mem-a"]
-    assert outcome.applied is False
+    # One free hit is scored, so that a first result always has a score.
+    assert outcome.applied is True
+    assert outcome.scored == 1
     assert outcome.pinned == 1
+    assert outcome.hits[1].signals["rerank"] == 1.0
+    assert "rerank" not in outcome.hits[0].signals
 
 
 def test_pinned_hit_leads_when_only_anchored_hits_remain() -> None:

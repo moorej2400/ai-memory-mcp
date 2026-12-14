@@ -8,7 +8,7 @@ Use it to measure each ranking fix and each model choice, such as a reranker or 
 
 These files form the frozen contract:
 
-- `cases.json` contains 293 graded queries.
+- `cases.json` contains 388 graded queries.
 - `fixtures/vault/` contains 107 synthetic Markdown notes.
 - `fixtures/artifacts.json` contains synthetic chat messages and meeting transcript cues.
 
@@ -65,12 +65,13 @@ Use the `holdout` split only to confirm a change.
 
 ### Split assignment
 
-The cases come from three contract versions.
+The cases come from four contract versions.
 `generate_fixtures.py` writes all versions into `cases.json`.
 
 - Version 1 cases have no `split` field in `generate_fixtures.py`. A fixed five-position pattern gives each category a 60/40 dev/holdout split.
 - Version 2 cases are in the `CASES_V2` table. Each version 2 case sets its split explicitly.
 - Version 3 cases are in the `CASES_V3` table. Each version 3 case sets its split explicitly.
+- Version 4 cases are in the `CASES_V4` table. Each version 4 case sets its split explicitly.
 - Each version comes after the earlier versions in each category. Therefore, the case ids and the splits of earlier versions do not change.
 
 The table gives the counts.
@@ -78,9 +79,9 @@ An answerable case is a case that is not a `no_answer` case and not a `restricte
 
 | Split | Answerable | No answer | Restricted | Total |
 |---|---:|---:|---:|---:|
-| `dev` | 100 | 15 | 5 | 120 |
-| `holdout` | 155 | 10 | 8 | 173 |
-| All | 255 | 25 | 13 | 293 |
+| `dev` | 100 | 80 | 5 | 185 |
+| `holdout` | 155 | 40 | 8 | 203 |
+| All | 255 | 120 | 13 | 388 |
 
 Version 2 added 108 answerable holdout cases in all 13 answerable categories.
 It also added 25 dev cases in the six weakest categories.
@@ -90,9 +91,29 @@ Version 3 added nine near-miss `no_answer` cases to the dev split.
 Each case asks about a subject that the corpus knows, but the corpus does not have the answer.
 For example, a case asks for an attribute that no note gives, or for a version that the corpus does not have.
 
+Version 4 added 95 near-miss `no_answer` cases: 65 dev cases and 30 holdout cases.
+The first batch of 20 cases is on the dev split.
+The second batch of 75 cases covers nine patterns on both splits.
+In each pattern, positions 1, 3, and 5 of each group of five go to dev.
+Positions 2 and 4 go to holdout.
+The `note` field of a second-batch case names its pattern.
+
+| Pattern | Dev | Holdout |
+|---|---:|---:|
+| Missing attribute of a real entity | 6 | 4 |
+| Entity that does not exist but is similar to a real entity | 6 | 4 |
+| Near-miss identifier, version, date, or path | 6 | 4 |
+| False presupposition | 6 | 4 |
+| Reversed roles | 3 | 2 |
+| Who, when, or how long, without that type of answer | 6 | 4 |
+| Chat message near the question, without the answer | 6 | 4 |
+| Topic that the corpus does not have | 3 | 2 |
+| Paraphrase of corpus words that asks for a different item | 3 | 2 |
+
 ### Blind authoring procedure
 
 The authors wrote the version 2 and version 3 cases and fixtures blind.
+The second batch of version 4, with 75 cases on both splits, is also blind.
 Use the same procedure for a future contract change:
 
 1. Write the new notes, messages, transcripts, and cases from the corpus text and from realistic user questions.
@@ -121,6 +142,8 @@ The report gives these metrics for each split and each category:
 - MRR@10 of the first grade 2 result
 - Recall@5 of grade 2 targets
 - Graded nDCG@10
+- Answered rate
+- Answered precision
 - No-answer accuracy
 - Restricted leak count, for recall results and briefing output
 - Scope leak count
@@ -207,10 +230,17 @@ Each configuration has its own baseline file:
 
 The gate fails when a headline metric is more than the tolerance below the baseline of the configuration.
 The default tolerance is 0.02.
-The headline metrics are MRR@10, Recall@5, nDCG@10, no-answer accuracy, active-first rate, and answered rate for each split.
+The headline metrics are MRR@10, Recall@5, nDCG@10, no-answer accuracy, active-first rate, answered rate, and answered precision for each split.
+The scope leak count and the restricted leak count must not increase.
+
 The answered rate is the fraction of answerable cases that production marks as answered.
 A no-answer rule that is too strict decreases the answered rate.
-The scope leak count and the restricted leak count must not increase.
+
+The answered precision applies to the answerable cases that production marks as answered.
+It is the fraction of these cases with a grade 1 or grade 2 top result.
+A no-answer rule that is too loose decreases the answered precision.
+When production marks no answerable case as answered, the answered precision has no value.
+The text summary shows the answered precision in the `ans-prec` column.
 
 Tier C also compares the dev advantage over BM25 with the holdout advantage over BM25.
 The comparison uses MRR@10.
@@ -234,13 +264,38 @@ The text summary shows the IDs of failing dev cases.
 For the holdout split, it shows only the number of failing cases.
 Do not open the holdout cases to find the failures.
 
-## Open item
+## Known gate failures
 
-One holdout `no_answer` case gets an answer, so the holdout no-answer accuracy is 0.900.
-Therefore, the gate fails for each configuration.
-The fixture test `test_fixture_run_has_no_regression_against_the_baseline` expects this one failure and no other failure.
-Find the cause with new dev cases only.
-After a fix, remove the expected failure from the test and record the baselines again.
+At this time, the gate has no known failures.
+The gate passes for each configuration: `none`, `gte`, and `qwen`.
+
+Contract version 4 added 95 near-miss `no_answer` cases.
+The answer status keeps the no-answer accuracy at 0.95 or more on each split.
+Each configuration has a split-conformal threshold from the dev `no_answer` cases, at rank 79 of 80.
+Without a reranker, the threshold applies to the answer score of the first note.
+With a reranker, the threshold applies to the reranker score of the first result.
+A raw message at rank 1 can then give `answered`.
+The answer status section in [Architecture](../../docs/architecture.md#answer-status) gives the rules.
+
+The strict threshold decreases the answered rate, and the regression guard of each baseline includes that rate.
+Each configuration has a baseline that a passing CLI run recorded:
+
+| Configuration | Baseline file |
+|---|---|
+| `--reranker none` | `baseline.json` |
+| `--reranker gte` | `baseline-gte.json` |
+| `--reranker qwen` | `baseline-qwen.json` |
+
+The fixture test `test_fixture_run_has_no_regression_against_the_baseline` runs the configuration without a reranker.
+It expects the failures in `KNOWN_GATE_FAILURES` in `tests/test_retrieval_eval.py`, and that list is empty.
+The reranker configurations need a model, so the pytest suite does not run them.
+
+If a change causes a gate failure, do these steps:
+
+1. Find the cause with dev cases only.
+2. If the failure is accepted, add it to `KNOWN_GATE_FAILURES`.
+3. After a fix, remove the failure from the list.
+4. Record the baseline again through the CLI.
 
 ## Run the gate
 
@@ -264,6 +319,12 @@ To record the baseline of the `gte` configuration, add `--reranker gte`:
 
 ```bash
 ./.venv/bin/ai-memory-retrieval-eval --reranker gte --write-baseline --label <commit>
+```
+
+To record the baseline of the `qwen` configuration on an Apple Silicon Mac, add `--reranker qwen`:
+
+```bash
+./.venv/bin/ai-memory-retrieval-eval --reranker qwen --write-baseline --label <commit>
 ```
 
 The command does not write the baseline when the gate fails.

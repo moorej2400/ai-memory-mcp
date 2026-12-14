@@ -280,7 +280,14 @@ def test_batch_to_distilled_markdown_recall_is_idempotent(
         source_digest=candidate.source_digest,
     )
     recalled = service.recall("amber release gate production rollout")
-    assert recalled.status == "answered"
+    # The vault has one note, so the answer score has no margin. The status
+    # follows the calibrated answer score of the first note.
+    answerability = recalled._diagnostics["answerability"]
+    assert answerability["idf_coverage"] == 1.0
+    assert answerability["margin"] == 0.0
+    assert (recalled.status == "answered") == (
+        answerability["score"] > answerability["threshold"]
+    )
     assert recalled.evidence[0].evidence_class == "distilled"
     assert recalled.evidence[0].memory_id == "mem-release-control-review"
     assert first_cue in recalled.evidence[0].supporting_artifact_uris

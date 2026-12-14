@@ -2388,6 +2388,131 @@ CASES_V3: dict[str, list[dict[str, Any]]] = {
 for _category, _items in CASES_V3.items():
     CASES[_category].extend(_items)
 
+# Contract v4 cases: a second batch of near-miss no-answer questions on the
+# dev split. They cover patterns that v3 does not: one absent concept word,
+# a concept that the corpus states only for another entity, an identifier or
+# path one character or one file name away from a real one, questions near
+# raw chat facts, "who" and "when" questions without such an answer, an
+# absent version or meeting date, and a related word that asks for another
+# quantity. The cases were written from the corpus text before any run of
+# contract v4.
+CASES_V4: dict[str, list[dict[str, Any]]] = {
+    "no_answer": [
+        {"split": DEV, "query": "what is the Halyard SLA?"},
+        {"split": DEV, "query": "what is the Wicket error budget?"},
+        {"split": DEV, "query": "what license is Corvid released under?"},
+        {"split": DEV, "query": "what port does the Quillon query node listen on?"},
+        {"split": DEV, "query": "what time does the Team Discovery on-call rota change?"},
+        {"split": DEV, "query": "which alert blocks the Tessera canary health gate?"},
+        {"split": DEV, "query": "how long does a full reindex of Tessera take?"},
+        {"split": DEV, "query": "HAL-1188"},
+        {"split": DEV, "query": "what is the status of BRM-956?"},
+        {"split": DEV, "query": "services/halyard/config/writer.toml"},
+        {"split": DEV, "query": "edge/wicket/limits.yaml"},
+        {"split": DEV, "query": "how many testers are in beta ring 3?"},
+        {"split": DEV, "query": "what is the canary pool for Quillon?"},
+        {"split": DEV, "query": "who approved the Halyard posting batch size of 500?"},
+        {"split": DEV, "query": "who is the backup for Jonah Pirelli?"},
+        {"split": DEV, "query": "when did Tessera move to nested rule groups?"},
+        {"split": DEV, "query": "what changed in tessera v3.9?"},
+        {"split": DEV, "query": "what was decided at the Bramble weekly on 2026-12-01?"},
+        {"split": DEV, "query": "how many bytes does a Marlin sync cursor take?"},
+        {"split": DEV, "query": "how do I restore a deleted feature flag in Tessera?"},
+    ],
+}
+
+
+def _na(split: str, query: str, pattern: str) -> dict[str, Any]:
+    return {"split": split, "query": query, "note": f"no-answer pattern: {pattern}"}
+
+
+# Contract v4, second batch: blind near-miss no-answer questions for both
+# splits. The authors wrote all cases in one batch from the corpus text and
+# set each split before any run: in each pattern, positions 1, 3, and 5 of
+# each group of five go to dev, and positions 2 and 4 go to holdout. The note
+# of each case names its pattern.
+CASES_V4["no_answer"].extend(
+    [
+        _na(DEV, "what is the replication factor of the Quillon index shards?", "missing attribute of a real entity"),
+        _na(HOLD, "what time zone does Kofi Mensah work in?", "missing attribute of a real entity"),
+        _na(DEV, "how much memory does a Wicket proxy node need?", "missing attribute of a real entity"),
+        _na(HOLD, "what is the maximum size of a Corvid plugin?", "missing attribute of a real entity"),
+        _na(DEV, "which database engine does Tessera store flags in?", "missing attribute of a real entity"),
+        _na(DEV, "what port does the Bramble scheduler listen on?", "missing attribute of a real entity"),
+        _na(HOLD, "how many accounts does Halyard hold in production?", "missing attribute of a real entity"),
+        _na(DEV, "how long is the Bramble correction table kept?", "missing attribute of a real entity"),
+        _na(HOLD, "how many devices can one Marlin technician account register?", "missing attribute of a real entity"),
+        _na(DEV, "which compression codec does Bramble use for warehouse tables?", "missing attribute of a real entity"),
+        _na(DEV, "who owns the Halberd project?", "nonexistent entity similar to a real one"),
+        _na(HOLD, "what does Team Platform own?", "nonexistent entity similar to a real one"),
+        _na(DEV, "how do I install quillonctl?", "nonexistent entity similar to a real one"),
+        _na(HOLD, "what does the Kestrel service do?", "nonexistent entity similar to a real one"),
+        _na(DEV, "what is the Corvid Cloud dashboard URL?", "nonexistent entity similar to a real one"),
+        _na(DEV, "what time zone is Lena Haddad in?", "nonexistent entity similar to a real one"),
+        _na(HOLD, "what does the ledger-auditor component do in Halyard?", "nonexistent entity similar to a real one"),
+        _na(DEV, "who runs Team Analytics?", "nonexistent entity similar to a real one"),
+        _na(HOLD, "how does login work in the Marlin web app?", "nonexistent entity similar to a real one"),
+        _na(DEV, "what does the Bramble schema drift runbook say?", "nonexistent entity similar to a real one"),
+        _na(DEV, "WKT-234", "near-miss identifier, version, date, or path"),
+        _na(HOLD, "QUI-378", "near-miss identifier, version, date, or path"),
+        _na(DEV, "what is TES-153 about?", "near-miss identifier, version, date, or path"),
+        _na(HOLD, "INC-3343", "near-miss identifier, version, date, or path"),
+        _na(DEV, "config/quillon/crawler.yaml", "near-miss identifier, version, date, or path"),
+        _na(DEV, "mobile/marlin/push/credentials.json", "near-miss identifier, version, date, or path"),
+        _na(HOLD, "what changed in Marlin 4.4?", "near-miss identifier, version, date, or path"),
+        _na(DEV, "ERR_SYNC_CURSOR_INVALID", "near-miss identifier, version, date, or path"),
+        _na(HOLD, "what was decided at the 2026-10-29 architecture review?", "near-miss identifier, version, date, or path"),
+        _na(DEV, "what is the retention of eventbus-3 topics?", "near-miss identifier, version, date, or path"),
+        _na(DEV, "why did Bramble switch to streaming ingestion?", "presupposition failure"),
+        _na(HOLD, "why was the Halyard reconciler removed?", "presupposition failure"),
+        _na(DEV, "when did Quillon move from twelve shards to sixteen?", "presupposition failure"),
+        _na(HOLD, "why did Wicket stop rate limiting authenticated clients?", "presupposition failure"),
+        _na(DEV, "how was the Corvid package-manager install restored?", "presupposition failure"),
+        _na(DEV, "what caused the Tessera outage in October?", "presupposition failure"),
+        _na(HOLD, "who approved dropping idempotency keys from Halyard?", "presupposition failure"),
+        _na(DEV, "why were database backups moved to daily full backups?", "presupposition failure"),
+        _na(HOLD, "what was the root cause of the Wicket double posting incident?", "presupposition failure"),
+        _na(DEV, "why did the code review policy drop the code owner approval?", "presupposition failure"),
+        _na(DEV, "whose backup is Lev Haddad?", "role reversal"),
+        _na(HOLD, "who is Kofi Mensah's backup?", "role reversal"),
+        _na(DEV, "where does the Halyard reconciler send settlement files?", "role reversal"),
+        _na(HOLD, "which partner approved the bulk importer rate limit exception?", "role reversal"),
+        _na(DEV, "what does finance send to Bramble every week?", "role reversal"),
+        _na(DEV, "who wrote the Ledger Skew Runbook?", "who, when, or how long without that answer"),
+        _na(HOLD, "how long does a Halyard database promotion take?", "who, when, or how long without that answer"),
+        _na(DEV, "who decided to use ICU word segmentation in Quillon?", "who, when, or how long without that answer"),
+        _na(HOLD, "how long did the Tessera canary mis-targeting incident last?", "who, when, or how long without that answer"),
+        _na(DEV, "who fixed the Quillon stale prices incident?", "who, when, or how long without that answer"),
+        _na(DEV, "how long does a one-week Bramble backfill take?", "who, when, or how long without that answer"),
+        _na(HOLD, "when was Keyring Sync introduced?", "who, when, or how long without that answer"),
+        _na(DEV, "how long does Shipwright wait at the 25 percent ring?", "who, when, or how long without that answer"),
+        _na(HOLD, "who owns Shipwright?", "who, when, or how long without that answer"),
+        _na(DEV, "how long does it take to rebuild a Corvid plugin?", "who, when, or how long without that answer"),
+        _na(DEV, "how long did the full reindex take on shard 3?", "chat message near the question without the answer"),
+        _na(HOLD, "what is the Marlin cursor ttl in staging?", "chat message near the question without the answer"),
+        _na(DEV, "what is the Bramble landing bucket name in the US region?", "chat message near the question without the answer"),
+        _na(HOLD, "when does the holiday code freeze end?", "chat message near the question without the answer"),
+        _na(DEV, "what rate limit did the partner exception for the mobile app get?", "chat message near the question without the answer"),
+        _na(DEV, "what is the keepalive for the checkout route?", "chat message near the question without the answer"),
+        _na(HOLD, "what nDCG did the en-US locale get in the nightly relevance replay?", "chat message near the question without the answer"),
+        _na(DEV, "what is the minimum supported Android version for Marlin?", "chat message near the question without the answer"),
+        _na(HOLD, "which ticket tracks the Quillon brand boost change?", "chat message near the question without the answer"),
+        _na(DEV, "who resolved INC-3342?", "chat message near the question without the answer"),
+        _na(DEV, "how do I renew my parking permit?", "topic absent from the corpus"),
+        _na(HOLD, "what is the Kubernetes cluster autoscaler configuration?", "topic absent from the corpus"),
+        _na(DEV, "how do I set up single sign-on for the wiki?", "topic absent from the corpus"),
+        _na(HOLD, "what is the GraphQL schema review process?", "topic absent from the corpus"),
+        _na(DEV, "how do I book a meeting room?", "topic absent from the corpus"),
+        _na(DEV, "what is the merge factor for Marlin offline edits?", "paraphrase of present words that asks for something else"),
+        _na(HOLD, "what is the canary health gate for Bramble deploys?", "paraphrase of present words that asks for something else"),
+        _na(DEV, "how long are idempotency keys kept for Marlin sync pushes?", "paraphrase of present words that asks for something else"),
+        _na(HOLD, "how many shards does the Halyard ledger database have?", "paraphrase of present words that asks for something else"),
+        _na(DEV, "what is the rate limit for Tessera flag evaluations per service?", "paraphrase of present words that asks for something else"),
+    ]
+)
+for _category, _items in CASES_V4.items():
+    CASES[_category].extend(_items)
+
 # Cases that cover a known open review finding at 5acb200.
 FINDING_TAGS = {
     "frontmatter_identifier": "frontmatter-only identifiers are not searchable",
