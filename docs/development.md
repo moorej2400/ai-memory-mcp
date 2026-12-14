@@ -45,7 +45,7 @@ The benchmark lock detects a contract change.
 ## Run the retrieval evaluation gate
 
 The graded retrieval evaluation is the regression gate for ranking work.
-It has 388 graded queries with a fixed dev and holdout split.
+It has 568 graded queries with a fixed dev and holdout split.
 It compares the production recall pipeline with a plain BM25 baseline.
 
 Run the gate:

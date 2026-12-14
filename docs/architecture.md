@@ -497,12 +497,25 @@ Each response version 2 recall result contains `execution`, `result_kind`, `inte
 ## Answer status
 
 The answer status applies to the first result.
-Version 1 of the status means that the first result alone answers the question.
-An answer that needs facts from two or more notes gives `no_answer`, also in a narrow scope.
+Outside a narrow scope, the first result alone must answer the question.
+An answer that needs facts from two or more notes then gives `no_answer`.
 The results still contain those notes as leads.
-A later version can combine the IDF coverage of the first two or three notes in a narrow scope.
+In a narrow scope, the first two or three notes can answer together.
+The section [Scoped union answers](#scoped-union-answers) describes this rule.
 
-An exact identifier match or an exact phrase match in the first result gives `answered`.
+An exact identifier match or an exact phrase match in the first result keeps the first position.
+For a lookup query, this match also gives `answered`.
+For a question, the answer score of the first result sets the status.
+A query is a question when it contains a question word or a `?` at the end of a word.
+The question words are `how`, `what`, `when`, `where`, `which`, `who`, `whom`, `whose`, and `why`.
+The rule does not read the text in double quotes, and a `?` in a URL does not count.
+A query that is not a question is a lookup, for example `HAL-204` or `HAL-204 retry budget`.
+The function `is_exact_lookup` in `src/ai_memory_mcp/retrieval.py` applies this rule.
+
+The lookup rule changes only the status, and the order of the results does not change.
+Before this rule, three dev no-answer questions with an exact match gave a false answer.
+Each question asked for a fact that the matched note or message does not contain.
+
 A formal identifier in the query that the first result does not contain gives `no_answer`.
 This identifier rule applies to a note and to a raw message.
 For a raw message, the rule also reads the artifact ID, the artifact URI, and the external ID.
@@ -514,7 +527,7 @@ Examples are `CI/CD`, `read/write`, `24/7`, `UTF-8`, `tier-1`, `3rd`, `30s`, `2G
 A version matches with or without the `v` prefix.
 A PR number also matches `PR 42`, `PR#42`, `pull request 42`, and `#42`.
 
-For other queries, an answer score of the first result sets the status.
+For other queries and for questions, an answer score of the first result sets the status.
 The score has three parts:
 
 - `idf_coverage`: the share of the query term weight that the first note contains. The weight of a term is its BM25+ IDF over the active indexed notes.
@@ -522,16 +535,12 @@ The score has three parts:
 - `margin`: the score lead of the first result over the first result from a different note. Its weight in the score is 1.0. A negative lead counts as 0.
 
 The status is `answered` when the score is more than `ANSWER_SCORE_THRESHOLD` in `src/ai_memory_mcp/retrieval.py`.
-The threshold is the score of the dev `no_answer` case at rank 79 of 80, from low to high.
+The threshold is the score of the dev no-answer case at rank 219 of 220, from low to high.
+The section [Threshold calibration](#threshold-calibration) gives the reason for rank 219.
+The 220 dev no-answer cases are the `no_answer` and `scoped_no_answer` cases of evaluation contract version 5.
 The calibration uses the evaluation contract with the hashed provider and no reranker.
 The weights and the threshold do not use word lists, so the rule does not depend on one language.
 A change to the score, the cases, or the ranking needs a new calibration of the threshold.
-
-The rank 79 of 80 is a split-conformal threshold with alpha 2/81.
-With this threshold, the holdout no-answer accuracy is less than 0.95 in approximately 10% of the possible case sets.
-With the earlier rank 77, that chance was approximately 32%.
-The strict threshold decreases the answered rate.
-Compared with rank 77, the dev answered rate decreases by 0.03 without a reranker, 0.06 with `gte`, and 0.11 with `qwen`.
 
 A common word has a small IDF, so it adds little to the score.
 A query word that no active note contains has the weight 0.
@@ -548,30 +557,86 @@ The threshold comes from the evaluation fixture corpus.
 The IDF of a rare word increases with the number of notes, but the IDF of a common word does not.
 Thus, the threshold does not transfer exactly to a vault of a different size.
 Without a reranker, the answer status is a conservative fallback.
-A reranker configuration gives a higher answered rate at the same no-answer accuracy.
+In the current calibration, the reranker configurations give a higher answered rate on the dev split and on the holdout split.
+Without a reranker, the answered rate is 0.200 on dev and 0.218 on holdout.
+With `gte`, it is 0.292 and 0.291, and with `qwen`, it is 0.358 and 0.285.
+This result can change with a new calibration.
+In the earlier calibration, the holdout answered rate with `gte` was less than the rate without a reranker.
 
 The answer score does not move a raw message before a note.
 The order of notes and raw messages uses a separate ranking status from the older word-overlap rule.
-When the answer status is `no_answer`, the raw messages stay in the list as leads after the notes.
-Without a reranker, a raw message at rank 1 gives `answered` only for an exact identifier match or an exact phrase match.
+When the first note does not answer alone, the raw messages stay in the list as leads after the notes.
+For this order, an exact match of the first note counts as an answer, also for a question.
+A scoped union answer does not count as an answer for this order.
+The diagnostics field `first_note_answered` shows the value that the order uses.
+Without a reranker, a raw message at rank 1 gives `answered` only for an exact match and a lookup query.
 A note at a lower rank does not change the status of a raw message at rank 1.
 
 The engine diagnostics show the score and its parts in `answerability`.
-The `decision` field tells which rule set the status: `exact`, `identifier_veto`, `score`, `raw_lead`, or `empty`.
+The `decision` field tells which rule set the status: `exact`, `identifier_veto`, `score`, `scoped_union`, `raw_lead`, or `empty`.
 With a reranker, the values `first_stage` and `first_stage_changed` are also possible.
 The `first_result` field tells if the first result is a note (`markdown`) or a raw message (`raw`).
 The signals of the first hit also contain the score and its parts.
-An exact match sets the status without the score, so the score parts are then `null`.
+An exact match of a lookup sets the status without the score, so the score parts are then `null`.
+The field `exact` tells if the first result has an exact match.
+The field `exact_lookup` tells if that match set the status.
 
 The value of `answer_basis` in `answerability` tells why the status is `answered`.
-The values are `exact`, `answer_score`, `rerank`, and `raw_artifact`.
+The values are `exact`, `answer_score`, `rerank`, `raw_artifact`, and `scoped_union`.
 The value is `null` when the status is `no_answer`.
 The `answer_basis` value is in the diagnostics only.
 The recall response schema does not change.
 
-The digest-only `retrieval.jsonl` log does not contain query words.
-In this log, the lists `unmatched_identifiers` and `unmatched_query_concepts` change to counts with the suffix `_count`.
-The opt-in query log keeps the full lists.
+The digest-only `retrieval.jsonl` log does not contain query words or memory IDs.
+In this log, the lists `unmatched_identifiers`, `unmatched_query_concepts`, and `first_note_unmatched_identifiers` change to counts with the suffix `_count`.
+Each `memory_id` field in the diagnostics changes to an `identity_sha256` field with the SHA-256 digest of the ID.
+The audit evidence of the log uses the same digest.
+The opt-in query log keeps the full values.
+
+### Threshold calibration
+
+Each answer threshold is a split-conformal threshold: the score at rank k of the n dev no-answer cases.
+The n = 220 dev no-answer cases are 200 `no_answer` cases and 20 `scoped_no_answer` cases.
+The rule selects the smallest k that keeps one risk at 10% or less.
+This risk is the chance of three or more false answers in the 50 holdout no-answer cases.
+Three false answers give a holdout no-answer accuracy less than 0.95.
+If all no-answer cases are exchangeable, the number of false answers has a Beta-Binomial distribution.
+The parameters of this distribution are 50, n - k + 1, and k.
+For n = 220, k = 217 gives a risk of 7.9%, and k = 216 gives 12.1%.
+
+The holdout has a larger share of `scoped_no_answer` cases than the dev split.
+The holdout has 10 of 50, and the dev split has 20 of 220.
+Thus, the rule also calculates a stratified risk.
+For this risk, the cases are exchangeable only in the same category.
+Each category has its own Beta-Binomial count, and the risk adds the two counts.
+If the stratified risk at k is more than 20%, the rule uses the smallest larger k with a stratified risk of 20% or less.
+
+| Configuration | Rule k | Rule risk, all cases exchangeable | Rule stratified risk | Used k | Threshold |
+|---|---|---|---|---|---|
+| No reranker | 217 | 7.9% | 15.3% | 219 | 1.2316 |
+| `gte` | 217 | 7.9% | 15.3% | 217 | 3.3495 |
+| `qwen` | 217 | 7.9% | 7.9% | 217 | 7.0626 |
+
+Without a reranker, the threshold uses rank 219 and not rank 217.
+At rank 219, the risk is 2.1%, and the stratified risk is 7.9%.
+A frozen test case outside the evaluation contract gets a false answer at rank 217 and at rank 218.
+This case is `missing-secret` in `benchmarks/cases.json`, and its score is 1.160.
+Rank 219 is the smallest rank that gives `no_answer` for this case.
+On the dev split, rank 219 decreases the answered rate from 0.250 to 0.200.
+
+Both risks are estimates.
+They are correct only when the holdout cases are exchangeable with the dev cases of the same kind.
+
+An exact match of a lookup sets the score of a case to plus infinity.
+The identifier rule sets the score of a case to minus infinity.
+These cases stay in the calibration set, because they are real errors or certain rejections.
+With the lookup rule, no dev no-answer case has the score plus infinity.
+Before this rule, three dev no-answer questions with an exact match had that score.
+They set the threshold to the largest finite dev no-answer score.
+
+The `qwen` scores are coarse, so equal scores occur.
+Four dev no-answer cases have the score 7.0625 at rank 217.
+The stored threshold is 7.0626, so a score equal to rank 217 does not give `answered`.
 
 ### Answer status with a reranker
 
@@ -588,17 +653,22 @@ The `qwen` model gives probabilities very near 1, such as 0.998 and 0.9999.
 A probability with four decimals cannot keep these values apart, but the log-odds can.
 The log-odds has the same order as the probability, so the calibration result is the same.
 
-The reranker scores each result in its window that is not pinned.
+The reranker scores each result in its window.
 A pinned result has an exact identifier match or an exact phrase match.
-A pinned first result gives `answered`, as without a reranker.
+A pinned result keeps its first-stage position at the top, and its score does not change the order.
+The reranker scores the pinned results in a separate call, so they do not change the scores of the other results.
+The text of a pinned note also contains each matched identifier that the note text does not show.
+Thus, an identifier that only the frontmatter contains is in the scored text.
+For a lookup query, a pinned first result gives `answered`, as without a reranker.
+For a question, the reranker score of a pinned first result sets the status.
 The formal identifier rule also applies to a pinned note and to a pinned raw message.
 A superseded-note redirect and a multi-hop bridge result get a score at their first-stage position.
-The reranker scores a single result also, so the first result always has a score or a pin.
+The reranker scores a single result also, so the first result always has a score.
 
 The status is `answered` when the log-odds is more than the threshold of the backend.
 A formal identifier in the query that the first result does not contain gives `no_answer`.
 The thresholds are in `RERANK_ANSWER_THRESHOLDS` in `src/ai_memory_mcp/retrieval.py`.
-Each threshold uses the same rank 79 of 80 rule on the dev `no_answer` cases.
+Each threshold uses the same rule on the dev no-answer cases, and the rule gives rank 217 of 220.
 The calibration uses the default model of each backend.
 
 A different model in `AI_MEMORY_RERANKER_MODEL` does not use the calibrated threshold.
@@ -612,10 +682,72 @@ Thus, a raw message can give `answered` when the reranker gives it a high score.
 The result then keeps the evidence class `raw` and the raw artifact warning.
 The value of `answer_basis` is then `raw_artifact`.
 
-When the reranker is not available or fails, the answer score without a reranker sets the status.
+When the reranker is not available or fails, the answer status without a reranker applies.
 A runtime error of the model and a wrong number of scores have the same effect.
 The `answerability` diagnostics show the reranker part in `rerank`.
 This part has the backend, the threshold and its source, the probability, the log-odds, and the first-stage status.
+
+### Scoped union answers
+
+A recall has a narrow scope when it has a `repository`, `project`, `ticket`, or `path_prefix` argument.
+Only explicit scope arguments narrow a recall.
+A source, a domain, a record type, a collection, or a status alone does not narrow it.
+A blank value does not narrow a recall.
+A `path_prefix` of only slashes selects the full vault, so it does not narrow a recall.
+A `path_prefix` that is only a source ID selects the full source, so it also does not narrow a recall.
+A narrow scope selects a small set of related notes, so one question can need facts from two or three of them.
+
+In a narrow scope, the union rule examines the first three distinct notes of the result list.
+A raw message does not use one of the three places.
+The first note always counts.
+A lower note counts only when it contains a query content term that no higher counted note contains.
+A stopword or a question word is not a content term, so a word such as `when` does not add a note.
+A term with the IDF weight 0 does not count.
+The union applies only when two or more notes count and the first result is a note.
+
+Without a reranker, the union score has the same form and the same weights as the single-note score:
+
+- `idf_coverage`: the share of the query term weight that the counted notes contain together.
+- `title_idf_coverage`: the same share for the titles of the counted notes.
+- `margin`: the lowest fusion score of a counted note minus the score of the first other note.
+
+With a reranker, the union score combines the reranker log-odds of the counted notes.
+Each note has the reranker score of its first result.
+The combination is different for each backend:
+
+| Backend | Combination | Reason |
+|---|---|---|
+| `gte` | Maximum | `gte` gives related notes that do not answer logits of approximately 1.5 to 3.0. The noisy-OR adds these values and increases the threshold. |
+| `qwen` | Noisy-OR | `qwen` gives related notes that do not answer logits near 0 or less. The noisy-OR stays bounded. |
+
+The noisy-OR is the probability that one or more counted notes answer, when the notes are independent.
+Another backend uses the maximum.
+The constant `RERANK_UNION_COMBINATION` in `src/ai_memory_mcp/retrieval.py` holds the combinations.
+Each log-odds value has a limit of plus or minus 50, so the diagnostics contain only finite numbers.
+
+The formal identifier rule reads the text of all counted notes.
+A union can replace a `score` decision of the first note.
+A union can replace an `identifier_veto` decision only when the first note contains one or more formal identifiers of the query.
+Thus, a query with one formal identifier that the first note does not contain stays `no_answer`.
+A union answer is possible when two or more formal identifiers are in different notes.
+This rule is the same for a pinned first note and for other first notes.
+After a union answer, `unmatched_identifiers` shows the identifiers that the union does not contain.
+The field `first_note_unmatched_identifiers` then shows the identifiers that the first note does not contain.
+
+The status is `answered` when the single-note score or the union score is more than the threshold.
+One threshold applies to the larger of the two scores, so the union rule has no separate threshold.
+The union changes only the status, and the order of the results does not change.
+
+A union answer needs each counted note in the returned results.
+A small `limit` or a reranker fallback can remove a counted note from the results.
+The status is then `no_answer`, and the value of `decision` is `scoped_union_truncated`.
+
+The `answerability` diagnostics show the union parts in `union`.
+With a reranker, `rerank.union` shows the counted notes, the log-odds of each counted note, the combination, and the combined log-odds.
+The reranked union does not show the first-stage union score.
+The first-stage union is then in `first_stage_union`.
+The value of `decision` and `answer_basis` is `scoped_union` only when the union rule changes the status to `answered`.
+When the first note answers alone, the diagnostics can contain a union, but `decision` does not change.
 
 ## Research sources
 

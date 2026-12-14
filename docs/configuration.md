@@ -249,9 +249,19 @@ For such a model, the answer status without a reranker applies, also after the r
 `AI_MEMORY_RERANK_ANSWER_THRESHOLD` sets a threshold for any model, also for the default model.
 The value is in log-odds: 0 is the probability 0.5, and 4.6 is the probability 0.99.
 
+The calibrated thresholds are 3.3495 for `gte` and 7.0626 for `qwen`.
+Each threshold is the dev no-answer score at rank 217 of 220 in the retrieval evaluation.
+The chance of a holdout no-answer accuracy less than 0.95 is an estimate.
+If all no-answer cases are exchangeable, this chance is approximately 8%.
+The holdout has a larger share of `scoped_no_answer` cases than the dev split.
+If the cases are exchangeable only in the same category, the chance is approximately 15% for `gte` and 8% for `qwen`.
+The same threshold applies to the scoped union rule.
+In a recall with a `repository`, `project`, `ticket`, or `path_prefix` argument, two or three notes can answer together.
+The section [Scoped union answers](architecture.md#scoped-union-answers) describes this rule.
+
 An 8-bit conversion gives scores that are different from the bf16 scores.
 Thus, an 8-bit conversion of the `qwen` model also uses the answer status without a reranker.
-The dev `no_answer` cases of the retrieval evaluation can give a calibrated threshold for a different model.
+The dev no-answer cases of the retrieval evaluation can give a calibrated threshold for a different model.
 The [retrieval evaluation guide](../benchmarks/eval/README.md) describes these cases.
 A change to `AI_MEMORY_RERANK_ANSWER_THRESHOLD` does not restart the model host.
 
