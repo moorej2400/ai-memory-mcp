@@ -99,7 +99,9 @@ def test_exact_reasons_stay_on_top_in_original_order() -> None:
         "mem-b", "mem-d", "mem-raw", "mem-c", "mem-a",
     ]
     assert outcome.pinned == 3
-    assert outcome.scored == 2
+    # The model scores the pinned hits too, but they keep their positions.
+    assert outcome.scored == 5
+    assert all("rerank" in hit.signals for hit in outcome.hits)
 
 
 def test_metadata_hits_keep_their_first_stage_position() -> None:
@@ -273,12 +275,13 @@ def test_pinned_hit_leads_and_a_single_free_hit_is_scored() -> None:
     ]
     outcome = rerank_hits("q", hits, KeywordReranker("kiwi"), depth=20, limit=2)
     assert [hit.memory_id for hit in outcome.hits] == ["mem-exact", "mem-a"]
-    # One free hit is scored, so that a first result always has a score.
+    # The free hit and the pinned hit are scored, so that a first result
+    # always has a score. The score does not move the pinned hit.
     assert outcome.applied is True
-    assert outcome.scored == 1
+    assert outcome.scored == 2
     assert outcome.pinned == 1
     assert outcome.hits[1].signals["rerank"] == 1.0
-    assert "rerank" not in outcome.hits[0].signals
+    assert outcome.hits[0].signals["rerank"] == 0.0
 
 
 def test_pinned_hit_leads_when_only_anchored_hits_remain() -> None:

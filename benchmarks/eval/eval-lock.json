@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "frozen_at": "2026-12-14T13:01:51Z",
-  "sha256": "0670c2aac7e830a9b3e888610c5783ad5ccd392c0f24c7aefb636d288d6e2a7d",
+  "frozen_at": "2026-12-14T15:43:31Z",
+  "sha256": "dfb6e82862908b46060692b2e33c7d8b8b6e8b003fe5015522609a752bfc7958",
   "files": [
     "cases.json",
     "fixtures/artifacts.json",

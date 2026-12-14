@@ -2513,6 +2513,295 @@ CASES_V4["no_answer"].extend(
 for _category, _items in CASES_V4.items():
     CASES[_category].extend(_items)
 
+# Contract v5, first part: 120 blind near-miss no-answer questions on the dev
+# split only, so the 40 holdout no-answer cases stay comparable with earlier
+# runs. They use the nine patterns of the v4 second batch. The authors wrote
+# all v5 cases in one batch from the corpus text, before any run of v5.
+_MISSING = "missing attribute of a real entity"
+_SIMILAR = "nonexistent entity similar to a real one"
+_NEAR_ID = "near-miss identifier, version, date, or path"
+_PRESUP = "presupposition failure"
+_REVERSAL = "role reversal"
+_WHO_WHEN = "who, when, or how long without that answer"
+_CHAT = "chat message near the question without the answer"
+_ABSENT = "topic absent from the corpus"
+_PARA = "paraphrase of present words that asks for something else"
+CASES_V5: dict[str, list[dict[str, Any]]] = {
+    "no_answer": [
+        _na(DEV, "which Postgres major version does ledger_main run?", _MISSING),
+        _na(DEV, "what port does the Halyard admin UI use in production?", _MISSING),
+        _na(DEV, "which programming language is the Halyard posting API written in?", _MISSING),
+        _na(DEV, "how many CPU cores does a Quillon shard writer get?", _MISSING),
+        _na(DEV, "what is the query timeout of a Quillon query node?", _MISSING),
+        _na(DEV, "what heap size do the Quillon query nodes use?", _MISSING),
+        _na(DEV, "how many records can one Marlin sync pull return?", _MISSING),
+        _na(DEV, "what is the maximum photo size that the Marlin app uploads?", _MISSING),
+        _na(DEV, "which encryption protects the Marlin on-device SQLite database?", _MISSING),
+        _na(DEV, "how many feature flags does Tessera hold today?", _MISSING),
+        _na(DEV, "what is the latency target for a Tessera flag evaluation?", _MISSING),
+        _na(DEV, "which warehouse product does Bramble load its tables into?", _MISSING),
+        _na(DEV, "how many source systems does the Bramble extract stage read?", _MISSING),
+        _na(DEV, "what is the oldest operating system version that Corvid supports?", _MISSING),
+        _na(DEV, "how big is the Corvid static binary?", _MISSING),
+        _na(DEV, "what is the request body size limit in Wicket?", _MISSING),
+        _na(DEV, "what does the Halyard Lite ledger do?", _SIMILAR),
+        _na(DEV, "who owns the Quillon recommendations service?", _SIMILAR),
+        _na(DEV, "how do I deploy Marlin Desktop?", _SIMILAR),
+        _na(DEV, "what is the URL of the Tessera Studio web console?", _SIMILAR),
+        _na(DEV, "what does the Bramblewood export job produce?", _SIMILAR),
+        _na(DEV, "how do I install the Corvid editor extension?", _SIMILAR),
+        _na(DEV, "how do I configure Wicket Mesh sidecars?", _SIMILAR),
+        _na(DEV, "what is the on-call rota of Team Checkout?", _SIMILAR),
+        _na(DEV, "who is on Team Pipeline?", _SIMILAR),
+        _na(DEV, "what is the pager alias of Kofi Okafor?", _SIMILAR),
+        _na(DEV, "who does Mina Calder report to?", _SIMILAR),
+        _na(DEV, "how do I use the shipwright-lite command?", _SIMILAR),
+        _na(DEV, "what does the bramblectl tool do?", _SIMILAR),
+        _na(DEV, "what are the subcommands of tesseractl?", _SIMILAR),
+        _na(DEV, "what does the Keyring Vault tool rotate?", _SIMILAR),
+        _na(DEV, "what did the Queue Backend 2027 decision choose?", _SIMILAR),
+        _na(DEV, "HAL-205", _NEAR_ID),
+        _na(DEV, "what is QUI-89 about?", _NEAR_ID),
+        _na(DEV, "MAR-518 status", _NEAR_ID),
+        _na(DEV, "TES-62", _NEAR_ID),
+        _na(DEV, "BRM-931 backfill progress", _NEAR_ID),
+        _na(DEV, "COR-78 plugin rules", _NEAR_ID),
+        _na(DEV, "WKT-143", _NEAR_ID),
+        _na(DEV, "services/halyard/config/ledger.yaml", _NEAR_ID),
+        _na(DEV, "config/quillon/indexer.toml", _NEAR_ID),
+        _na(DEV, "scripts/marlin/seed-server.sh", _NEAR_ID),
+        _na(DEV, "pipelines/bramble/contracts/payments.avsc", _NEAR_ID),
+        _na(DEV, "E_LEDGER_DRIFT", _NEAR_ID),
+        _na(DEV, "QX-4411", _NEAR_ID),
+        _na(DEV, "which fixes are in wicket v1.15.0?", _NEAR_ID),
+        _na(DEV, "REL-7753", _NEAR_ID),
+        _na(DEV, "BLD-55822", _NEAR_ID),
+        _na(DEV, "why did Halyard move posting storage off Postgres?", _PRESUP),
+        _na(DEV, "when did Halyard start to allow manual balance edits?", _PRESUP),
+        _na(DEV, "why did Quillon drop ICU segmentation for Thai titles?", _PRESUP),
+        _na(DEV, "why did Quillon go back to whitespace splitting?", _PRESUP),
+        _na(DEV, "why did Marlin drop the external beta ring?", _PRESUP),
+        _na(DEV, "why did Marlin stop push-triggered sync?", _PRESUP),
+        _na(DEV, "why did Tessera stop the monthly stale flag cleanup?", _PRESUP),
+        _na(DEV, "why did Tessera deprecate the JavaScript SDK?", _PRESUP),
+        _na(DEV, "why does Bramble fall back to cached schemas when the registry is down?", _PRESUP),
+        _na(DEV, "why did the Bramble nightly run move to 05:00 UTC?", _PRESUP),
+        _na(DEV, "why did Corvid bring back the pipx install?", _PRESUP),
+        _na(DEV, "why did Wicket remove the Retry-After header from 429 responses?", _PRESUP),
+        _na(DEV, "why did Wicket raise the anonymous limit to 600 requests per minute?", _PRESUP),
+        _na(DEV, "why did Shipwright drop the 25 percent ring?", _PRESUP),
+        _na(DEV, "why did application log retention go back to 30 days?", _PRESUP),
+        _na(DEV, "why did the API versioning decision move the version into a header?", _PRESUP),
+        _na(DEV, "which team does Omar Feld lead?", _REVERSAL),
+        _na(DEV, "which project does Kofi Mensah own?", _REVERSAL),
+        _na(DEV, "what does Halyard send to checkout?", _REVERSAL),
+        _na(DEV, "what does Quillon publish to the catalog?", _REVERSAL),
+        _na(DEV, "what does the Halyard reconciler send to the payment processor?", _REVERSAL),
+        _na(DEV, "what does Keyring Sync receive from Marlin?", _REVERSAL),
+        _na(DEV, "which flags does the Tessera SDK write back to the server?", _REVERSAL),
+        _na(DEV, "what does the warehouse send back to Bramble?", _REVERSAL),
+        _na(DEV, "who wrote the Currency Rounding note?", _WHO_WHEN),
+        _na(DEV, "who tuned the Quillon BM25 parameters?", _WHO_WHEN),
+        _na(DEV, "how long does the Quillon offline relevance replay take?", _WHO_WHEN),
+        _na(DEV, "who approved the Marlin per-field merge decision?", _WHO_WHEN),
+        _na(DEV, "how long does a Marlin full resync take?", _WHO_WHEN),
+        _na(DEV, "who owns the Tessera Go SDK?", _WHO_WHEN),
+        _na(DEV, "how long does a Tessera percentage rollout take to reach everyone?", _WHO_WHEN),
+        _na(DEV, "who wrote the Bramble data contracts?", _WHO_WHEN),
+        _na(DEV, "how long does the Bramble dedupe stage run?", _WHO_WHEN),
+        _na(DEV, "who restarted time sync during the last ledger skew event?", _WHO_WHEN),
+        _na(DEV, "who built the first Corvid plugin?", _WHO_WHEN),
+        _na(DEV, "how long does the Corvid install script take?", _WHO_WHEN),
+        _na(DEV, "who decided to strip X-Internal headers in Wicket?", _WHO_WHEN),
+        _na(DEV, "how long does a wicketctl reload take?", _WHO_WHEN),
+        _na(DEV, "who ran the 2026-11-10 incident review?", _WHO_WHEN),
+        _na(DEV, "how long does a quarterly restore drill take?", _WHO_WHEN),
+        _na(DEV, "which host runs ledger staging?", _CHAT),
+        _na(DEV, "what time do Halyard payout batches close on weekends?", _CHAT),
+        _na(DEV, "which bank cutover delayed the processor settlement files?", _CHAT),
+        _na(DEV, "what caused the stuck vacuum on ledger_main?", _CHAT),
+        _na(DEV, "how many points did the relevance replay regress on the fr-FR locale?", _CHAT),
+        _na(DEV, "what merge factor did QUI-412 finally ship with?", _CHAT),
+        _na(DEV, "how many users hit crash signature MAR-CR-7782?", _CHAT),
+        _na(DEV, "what is the photo upload limit over cellular in Marlin 4.3?", _CHAT),
+        _na(DEV, "which build fixed the marlin-sync checksum mismatch?", _CHAT),
+        _na(DEV, "which tickets were approved for merge during the holiday freeze?", _CHAT),
+        _na(DEV, "why did the release train cut-off move to Tuesday 18:00 UTC?", _CHAT),
+        _na(DEV, "how long did the Bramble enrich stage take on December 9?", _CHAT),
+        _na(DEV, "when does the Bramble region move finish?", _CHAT),
+        _na(DEV, "what is the URL of the Corvid telemetry endpoint?", _CHAT),
+        _na(DEV, "what rate does the bulk importer get after March 31?", _CHAT),
+        _na(DEV, "which edge canary pool did Wicket use before wk-canary-3?", _CHAT),
+        _na(DEV, "what is the travel reimbursement limit?", _ABSENT),
+        _na(DEV, "how do I get a replacement office badge?", _ABSENT),
+        _na(DEV, "what are the company holidays in 2027?", _ABSENT),
+        _na(DEV, "how do I enroll in the pension plan?", _ABSENT),
+        _na(DEV, "what are the office opening hours on Fridays?", _ABSENT),
+        _na(DEV, "how do I reset my VPN token?", _ABSENT),
+        _na(DEV, "what conference budget does each engineer get?", _ABSENT),
+        _na(DEV, "what is the dress code for customer visits?", _ABSENT),
+        _na(DEV, "how long are Halyard postings retained in the ledger?", _PARA),
+        _na(DEV, "how often are the Quillon field boosts recalculated automatically?", _PARA),
+        _na(DEV, "how many segments does a Quillon query node keep in memory?", _PARA),
+        _na(DEV, "how long does a Tessera kill state last before it resets?", _PARA),
+        _na(DEV, "how many days of overlap do internal APIs get for a breaking change?", _PARA),
+        _na(DEV, "how often do the Bramble internal certificates rotate?", _PARA),
+        _na(DEV, "how long does Bramble keep raw extracts in the landing bucket?", _PARA),
+        _na(DEV, "what is the retry budget for Wicket upstream calls?", _PARA),
+    ],
+}
+
+
+def _scoped(
+    split: str,
+    scope: dict[str, str],
+    query: str,
+    pattern: str,
+    relevant: list[dict[str, Any]] | None = None,
+    forbidden: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    case: dict[str, Any] = {
+        "split": split,
+        "scope": scope,
+        "query": query,
+        "note": f"scoped pattern: {pattern}",
+    }
+    if relevant is not None:
+        case["relevant"] = relevant
+    if forbidden:
+        case["forbidden"] = list(forbidden)
+    return case
+
+
+# Contract v5, second part: narrow-scope multi-note cases. Each case has a
+# scope, such as one project or one folder. In `scoped_multi_note`, two or
+# three notes in the scope each hold a different part of the answer, and
+# each needed note is a grade 2 target. In `scoped_no_answer`, the notes of
+# the scope together still do not answer. The split rule was fixed before
+# the cases were written: in each pattern, positions 1 and 2 of each group of
+# three go to dev, and position 3 goes to holdout.
+_HAL_S = {"project": "halyard"}
+_QUI_S = {"project": "quillon"}
+_MAR_S = {"project": "marlin"}
+_TES_S = {"project": "tessera"}
+_BRM_S = {"project": "bramble"}
+_COR_S = {"project": "corvid"}
+_WKT_S = {"project": "wicket"}
+_PEOPLE_S = {"path_prefix": "People"}
+_TEAMS_S = {"path_prefix": "Teams"}
+_PROC = "procedure plus a setting from another note"
+_RULE = "error or incident plus the rule that it relates to"
+_CONTACT = "owner or team facts from two notes of one folder"
+_THREE = "three notes in one scope"
+_TWO_VALUES = "two values from two notes"
+CASES_V5["scoped_multi_note"] = [
+    _scoped(DEV, _HAL_S, "LedgerSkewHigh is firing: what are the mitigation steps and what is the configured skew tolerance?", _PROC,
+            [R("hal-runbook-skew"), R("proj-halyard-readme", 2, "Configuration")], ("qui-runbook-shard-lag", "wkt-runbook-resets")),
+    _scoped(DEV, _MAR_S, "devices loop on ERR_SYNC_CURSOR_EXPIRED: how do I handle it and how long does a cursor stay valid?", _PROC,
+            [R("mar-runbook-cursor"), R("proj-marlin-readme", 2, "Sync Protocol")], ("glossary",)),
+    _scoped(HOLD, _QUI_S, "one shard lags behind: what are the runbook steps and what does QUILLON_MERGE_FACTOR default to?", _PROC,
+            [R("qui-runbook-shard-lag"), R("proj-quillon-readme", 2, "Configuration")], ("hal-runbook-skew",)),
+    _scoped(DEV, _TES_S, "to retire stale flags, which prune command do I run and how soon must release toggles leave the code?", _PROC,
+            [R("tes-runbook-cleanup"), R("proj-tessera-readme", 2, "Flag Lifecycle")], ("status-2026-w30",)),
+    _scoped(DEV, _WKT_S, "clients get WKT_E_UPSTREAM_RESET on a route without an explicit timeout: what is the default route timeout and how do I stop the resets?", _PROC,
+            [R("wkt-runbook-resets"), R("proj-wicket-readme", 2, "Routing")], ("tool-wicketctl",)),
+    _scoped(HOLD, _BRM_S, "I need to backfill the enrich stage: what is the backfill command and when does the nightly run start that pauses it?", _PROC,
+            [R("brm-backfill"), R("proj-bramble-readme", 2, "Schedule")], ("hal-pg-failover",)),
+    _scoped(DEV, _HAL_S, "what caused the duplicate ledger entries, and what does the idempotency decision store with each key?", _RULE,
+            [R("hal-inc-double-posting"), R("hal-dec-idempotency")], ("meeting-2026-11-10",)),
+    _scoped(DEV, _TES_S, "why did the canary rollout reach too many users, and how do rule groups work in flag schema v2?", _RULE,
+            [R("tes-inc-mistarget"), R("tes-dec-schema-v2")], ("tool-shipwright",)),
+    _scoped(HOLD, _QUI_S, "why did search show stale prices, and what does the merge factor setting control?", _RULE,
+            [R("qui-inc-stale"), R("proj-quillon-readme", 2, "Configuration")], ("meeting-2026-11-10",)),
+    _scoped(DEV, _WKT_S, "after the certificate expiry incident, when does CertExpirySoon fire and how often do the internal upstream certificates rotate?", _RULE,
+            [R("wkt-inc-cert"), R("wkt-dec-tls")], ("meeting-2026-12-08",)),
+    _scoped(DEV, _MAR_S, "a hotfix build hit MIGRATION_GAP: what does the error mean and where must a hotfix branch start?", _RULE,
+            [R("mar-storage"), R("mar-release-guide", 2, "Hotfix Builds")], ("proj-halyard-readme",)),
+    _scoped(HOLD, _COR_S, "a plugin fails with CORVID_E_PLUGIN_ABI after I installed Corvid with the install script: how do I fix the plugin and how does the script check the binary?", _RULE,
+            [R("cor-plugins"), R("cor-handbook")], ("tool-dashboards",)),
+    _scoped(DEV, _PEOPLE_S, "what are the pager aliases of the owners of Halyard and Quillon?", _CONTACT,
+            [R("person-dana-okafor"), R("person-lev-haddad")], ("proj-halyard-readme", "proj-quillon-readme")),
+    _scoped(DEV, _TEAMS_S, "who runs Wicket, and how long does a page wait before it goes to the secondary?", _CONTACT,
+            [R("team-edge"), R("oncall-handbook", 2, "Paging")], ("proj-wicket-readme",)),
+    _scoped(HOLD, _PEOPLE_S, "which time zones are the owners of Marlin and Tessera in?", _CONTACT,
+            [R("person-mina-sato"), R("person-ruth-calder")], ("proj-marlin-readme", "proj-tessera-readme")),
+    _scoped(DEV, _TEAMS_S, "when does the ledger primary rota change and when does the edge rota hand over?", _CONTACT,
+            [R("team-ledger"), R("team-edge")], ("proj-halyard-readme",)),
+    _scoped(DEV, _PEOPLE_S, "who are the backups for the owners of Bramble and Corvid?", _CONTACT,
+            [R("person-tomas-ibarra"), R("person-ines-wolde")], ("proj-bramble-readme", "cor-handbook")),
+    _scoped(HOLD, _TEAMS_S, "who are the members of Team Mobile and Team Discovery?", _CONTACT,
+            [R("team-mobile"), R("team-discovery")], ("proj-marlin-readme",)),
+    _scoped(DEV, _QUI_S, "QX-4410 keeps firing: what are the runbook steps, what does the merge factor default to, and what happened when it was lowered?", _THREE,
+            [R("qui-runbook-shard-lag"), R("proj-quillon-readme", 2, "Configuration"), R("qui-inc-stale")], ("hal-runbook-skew",)),
+    _scoped(DEV, _HAL_S, "for the duplicate ledger entries: what caused them, how long are idempotency keys kept, and which release reused keys across retries?", _THREE,
+            [R("hal-inc-double-posting"), R("hal-dec-idempotency"), R("hal-changelog")], ("mar-changelog",)),
+    _scoped(HOLD, _MAR_S, "what did Marlin 4.2 add, how many bytes does per-field merging add per edited field, and how long does a build stay in the internal ring before beta?", _THREE,
+            [R("mar-changelog"), R("mar-dec-conflicts"), R("mar-release-guide", 2, "Beta ring")], ("meeting-2026-11-17",)),
+    _scoped(DEV, _WKT_S, "for TLS at the edge: where does TLS end, when do public certificates renew, and when does CertExpirySoon fire?", _THREE,
+            [R("wkt-dec-tls"), R("proj-wicket-readme", 2, "TLS Certificates"), R("wkt-inc-cert")], ("meeting-2026-12-08",)),
+    _scoped(DEV, _BRM_S, "for late records in Bramble: how late can a record arrive, how do I reprocess a date range, and when must the nightly run finish?", _THREE,
+            [R("brm-dec-late-data"), R("brm-backfill"), R("proj-bramble-readme", 2, "Schedule")], ("hal-changelog",)),
+    _scoped(HOLD, _TES_S, "for a mis-targeted rollout: what caused TES-140, how do I kill the flag, and how often do SDKs refresh their cached rules?", _THREE,
+            [R("tes-inc-mistarget"), R("tes-killswitch"), R("proj-tessera-readme", 2, "Evaluation SDK")], ("tool-shipwright",)),
+    _scoped(DEV, _HAL_S, "which is longer: the idempotency key lifetime or the time ledger skew may persist before escalation?", _TWO_VALUES,
+            [R("hal-dec-idempotency"), R("hal-runbook-skew"), R("proj-halyard-readme", 1)], ("mar-runbook-cursor",)),
+    _scoped(DEV, _WKT_S, "where do I ask for a partner rate limit exception, and when does an exception expire?", _TWO_VALUES,
+            [R("team-edge"), R("proj-wicket-readme", 2, "Exceptions")], ("tool-wicketctl",)),
+    _scoped(HOLD, _MAR_S, "how often does the app poll after the battery drain fix, and how long does a sync cursor stay valid?", _TWO_VALUES,
+            [R("mar-inc-battery"), R("proj-marlin-readme", 2, "Sync Protocol")], ("tes-killswitch",)),
+    _scoped(DEV, _QUI_S, "how much extra CPU does ICU segmentation cost at index time, and which k1 and b values does Quillon rank with?", _TWO_VALUES,
+            [R("qui-dec-tokenizer"), R("qui-relevance")], ("glossary",)),
+    _scoped(DEV, _COR_S, "how do I install Corvid now, and how do I turn off its telemetry?", _TWO_VALUES,
+            [R("cor-handbook"), R("cor-telemetry")], ("tool-shipwright",)),
+    _scoped(HOLD, _BRM_S, "what is the path of the orders schema, and at what time does the pipeline start each night?", _TWO_VALUES,
+            [R("brm-contracts"), R("proj-bramble-readme", 2, "Schedule")], ("proj-halyard-readme",)),
+]
+_PART = "each scope note holds a part, the asked part is absent"
+_ELSEWHERE = "attribute that only another scope states"
+_LINK = "link between two in-scope facts that no note states"
+_SCOPE_PRESUP = "presupposition failure inside the scope"
+_SCOPE_WHO = "who, when, or how long inside the scope without that answer"
+CASES_V5["scoped_no_answer"] = [
+    _scoped(DEV, _HAL_S, "what is the Halyard skew tolerance and how many nodes are in the writer pool?", _PART),
+    _scoped(DEV, _QUI_S, "how many shards does Quillon have and how much disk does each shard use?", _PART),
+    _scoped(HOLD, _MAR_S, "how long does a cursor stay valid and how many parked cursors can the server hold?", _PART),
+    _scoped(DEV, _TES_S, "which SDK languages does Tessera have and which SDK version is the oldest supported one?", _PART),
+    _scoped(DEV, _WKT_S, "what are the default Wicket rate limits and how many proxy nodes run in the fleet?", _PART),
+    _scoped(HOLD, _BRM_S, "when does the Bramble pipeline start and how many rows does a nightly run load?", _PART),
+    _scoped(DEV, _TES_S, "what are the alert names for Tessera?", _ELSEWHERE,
+            forbidden=("proj-halyard-readme", "proj-wicket-readme")),
+    _scoped(DEV, _BRM_S, "what is the URL of the Bramble overview dashboard?", _ELSEWHERE,
+            forbidden=("proj-halyard-readme", "proj-quillon-readme")),
+    _scoped(HOLD, _COR_S, "how do I roll back a Corvid release?", _ELSEWHERE,
+            forbidden=("proj-halyard-readme", "tool-shipwright")),
+    _scoped(DEV, _MAR_S, "which local port does the Marlin admin UI listen on?", _ELSEWHERE,
+            forbidden=("proj-halyard-readme", "proj-wicket-readme")),
+    _scoped(DEV, _QUI_S, "how long does Quillon remember idempotency keys?", _ELSEWHERE,
+            forbidden=("hal-dec-idempotency", "proj-halyard-readme")),
+    _scoped(HOLD, _WKT_S, "how do I promote a Wicket replica database?", _ELSEWHERE,
+            forbidden=("hal-pg-failover", "tool-halyardctl")),
+    _scoped(DEV, _HAL_S, "does the reconciler pause while the writer commits a batch of 500 postings?", _LINK),
+    _scoped(DEV, _QUI_S, "which Quillon shard holds the Japanese catalog titles?", _LINK),
+    _scoped(HOLD, _MAR_S, "which Marlin storage migration number added the per-field vector clocks?", _LINK),
+    _scoped(DEV, _TES_S, "which rule group priority does a killed Tessera flag use?", _LINK),
+    _scoped(DEV, _WKT_S, "which entry in routes.yaml serves the bulk import host?", _LINK),
+    _scoped(HOLD, _BRM_S, "which Bramble source sends the most late records for the orders schema?", _LINK),
+    _scoped(DEV, _HAL_S, "why did Halyard raise skew_tolerance_ms to 2000?", _SCOPE_PRESUP),
+    _scoped(DEV, _MAR_S, "why did Marlin 4.2 bring back last writer wins?", _SCOPE_PRESUP),
+    _scoped(HOLD, _QUI_S, "why did Quillon replace BM25 with a learned ranker?", _SCOPE_PRESUP),
+    _scoped(DEV, _WKT_S, "why did Wicket stop adding the X-Request-Id header?", _SCOPE_PRESUP),
+    _scoped(DEV, _COR_S, "why did the Corvid install script stop verifying the checksum?", _SCOPE_PRESUP),
+    _scoped(HOLD, _TES_S, "why did Tessera stop requiring a targeting key on rule groups?", _SCOPE_PRESUP),
+    _scoped(DEV, _HAL_S, "who decided the half-even rounding rule for Halyard?", _SCOPE_WHO),
+    _scoped(DEV, _BRM_S, "who decided that Bramble does not fall back to cached schemas?", _SCOPE_WHO),
+    _scoped(HOLD, _WKT_S, "who wrote the Wicket header normalization decision?", _SCOPE_WHO),
+    _scoped(DEV, _QUI_S, "who added the per-locale synonym files in QUI-205?", _SCOPE_WHO),
+    _scoped(DEV, _TES_S, "when was the Tessera kill switch procedure last tested?", _SCOPE_WHO),
+    _scoped(HOLD, _MAR_S, "how long does a Marlin storage migration take on a device?", _SCOPE_WHO),
+]
+for _category, _items in CASES_V5.items():
+    CASES.setdefault(_category, []).extend(_items)
+
 # Cases that cover a known open review finding at 5acb200.
 FINDING_TAGS = {
     "frontmatter_identifier": "frontmatter-only identifiers are not searchable",
@@ -2521,6 +2810,9 @@ FINDING_TAGS = {
     "short_message": "short informative messages are dropped",
     "restricted": "restricted folders must never leak",
 }
+
+# Categories whose cases the corpus cannot answer.
+NO_ANSWER_CATEGORIES = ("no_answer", "scoped_no_answer")
 
 # Contract v1 cases have no split field. The five-position pattern gives them
 # a fixed 60/40 dev/holdout split per category. Contract v2 cases set the
@@ -2540,7 +2832,7 @@ def _cases() -> dict[str, Any]:
             }
             if "scope" in item:
                 case["scope"] = item["scope"]
-            if category == "no_answer":
+            if category in NO_ANSWER_CATEGORIES:
                 case["no_answer"] = True
             elif category == "restricted":
                 case["restricted"] = True

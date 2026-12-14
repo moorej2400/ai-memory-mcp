@@ -189,8 +189,15 @@ def test_pinned_raw_message_with_an_absent_identifier_is_vetoed() -> None:
     assert details["decision"] == "identifier_veto"
     assert details["unmatched_identifiers"] == ["v9.1"]
     raw.external_id = "HAL-204 v9.1"
+    # A question with an exact match answers through the reranker score.
     status, details = rerank_answer_status(
         "what changed for HAL-204 in v9.1?", [raw], "gte",
+        first_stage_status="answered", first_stage_top=raw,
+    )
+    assert (status, details["decision"]) == ("answered", "score")
+    # A lookup with an exact match answers without the score.
+    status, details = rerank_answer_status(
+        "HAL-204 v9.1 change", [raw], "gte",
         first_stage_status="answered", first_stage_top=raw,
     )
     assert (status, details["decision"]) == ("answered", "exact")
@@ -559,3 +566,102 @@ def test_the_answer_threshold_does_not_restart_the_model_host(tmp_path: Path) ->
     changed = replace(settings, rerank_answer_threshold=4.0)
     assert "rerank_answer_threshold" not in model_spec(changed)
     assert model_spec(changed) == model_spec(settings)
+
+
+# ---------------------------------------------------------------------------
+# Exact matches: the lookup rule
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("query", "lookup"),
+    [
+        ("HAL-204", True),
+        ("HAL-204 retry budget", True),
+        ('"connection reset by peer"', True),
+        ('"why did the build fail?"', True),
+        ("https://example.test/build?id=42", True),
+        ("who resolved HAL-9?", False),
+        ("what merge factor did HAL-12 ship with", False),
+        ("HAL-204 status?", False),
+        ("Whose change is HAL-204", False),
+        ("which entry in hosts.yaml serves the import host", False),
+    ],
+)
+def test_a_question_is_not_an_exact_lookup(query: str, lookup: bool) -> None:
+    assert retrieval_module.is_exact_lookup(query) is lookup
+
+
+def test_the_question_words_come_from_the_coverage_stopwords() -> None:
+    words = retrieval_module.QUESTION_WORDS - {"whom", "whose"}
+    assert words <= retrieval_module._COVERAGE_STOPWORDS
+
+
+@pytest.mark.parametrize(
+    ("score", "status"), [(HIGH, "answered"), (LOW, "no_answer")]
+)
+def test_a_pinned_first_result_of_a_question_uses_the_reranker_score(
+    score: float, status: str
+) -> None:
+    pinned = _hit("a", "Notes for HAL-100.", reasons=["exact identifier: hal-100"],
+                  rerank=score)
+    result, details = rerank_answer_status(
+        "who closed HAL-100?", [pinned], "gte",
+        first_stage_status="answered", first_stage_top=pinned,
+    )
+    assert result == status
+    assert details["decision"] == "score"
+    assert details["answer_basis"] == ("rerank" if status == "answered" else None)
+
+
+def test_the_model_scores_pinned_hits_in_place_with_frontmatter_identifiers() -> None:
+    reranker = ProbabilityReranker("kiwi")
+    hits = [
+        _hit("free", "kiwi kiwi"),
+        # The identifier is only in the frontmatter, so the text lacks it.
+        _hit("pinned", "Rollout notes.", reasons=["exact identifier: hal-7"]),
+    ]
+    outcome = rerank_hits("who owns HAL-7?", hits, reranker, depth=20, limit=2)
+    assert [hit.memory_id for hit in outcome.hits] == ["mem-pinned", "mem-free"]
+    assert outcome.hits[0].signals["rerank"] == LOW
+    # One call for the other hits and one call for the pinned hits.
+    assert len(reranker.calls) == 2
+    assert reranker.calls[1][0].endswith("Identifiers: hal-7")
+    assert "Identifiers" not in reranker.calls[0][0]
+
+
+def test_a_question_with_an_exact_note_keeps_the_order_and_uses_the_score(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    for name, body in (
+        ("Rollout", "HAL-7 moved the rollout to the blue cluster."),
+        ("Cluster", "The blue cluster has four nodes."),
+        ("Kitchen", "The kitchen opens at noon."),
+    ):
+        (vault / f"{name}.md").write_text(
+            f"---\nmemory_id: mem-{name.casefold()}\ntitle: {name}\nstatus: active\n---\n\n"
+            f"# {name}\n\n{body}\n",
+            encoding="utf-8",
+        )
+    settings = Settings(
+        memory_root=vault, state_dir=tmp_path / "state", graph_path=tmp_path / "graph.json",
+        embedding_provider="hashed", audit_logging_enabled=False, log_dir=tmp_path / "logs",
+        artifact_db=tmp_path / "artifacts.sqlite3", artifact_objects_dir=tmp_path / "objects",
+        artifact_backup_dir=tmp_path / "backups",
+    )
+    migrate_artifact_db(settings)
+    service = MemoryService(settings)
+    assert service.sync().ok
+    lookup = service.recall("HAL-7 rollout", limit=3)
+    question = service.recall("who approved HAL-7 for the rollout?", limit=3)
+    assert lookup.evidence[0].memory_id == question.evidence[0].memory_id == "mem-rollout"
+    looked_up = lookup._diagnostics["answerability"]
+    asked = question._diagnostics["answerability"]
+    assert looked_up["decision"] == "exact"
+    assert lookup.status == "answered"
+    assert asked["exact"] is True
+    assert asked["exact_lookup"] is False
+    assert asked["decision"] == "score"
+    assert asked["score"] is not None
+    # The order uses the first-note status with the exact match.
+    assert asked["first_note_answered"] is True

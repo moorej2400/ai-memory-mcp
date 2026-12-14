@@ -106,6 +106,8 @@ CATEGORIES = (
     "bot_exact_id",
     "no_answer",
     "restricted",
+    "scoped_multi_note",
+    "scoped_no_answer",
 )
 _STOPWORDS = frozenset(
     """a about after all am an and any anything are as at be been before being

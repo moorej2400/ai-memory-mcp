@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import stat
@@ -139,6 +140,57 @@ def test_digest_log_holds_no_unmatched_query_identifier(benchmark_settings, tmp_
     # The opt-in query trace keeps the full details.
     end = next(event for event in records(settings) if event["event"] == "query_completed")
     assert "v9.87" in end["diagnostics"]["answerability"]["unmatched_identifiers"]
+
+
+def test_digest_log_holds_no_plain_memory_id_of_a_scoped_union(tmp_path):
+    # A narrow-scope recall puts union notes in the answer details. The
+    # digest-only retrieval log keeps only the SHA-256 digest of each ID.
+    from ai_memory_mcp.artifacts.schema import migrate_artifact_db
+    from ai_memory_mcp.config import Settings
+    from ai_memory_mcp.service import _digest_safe_diagnostics
+
+    vault = tmp_path / "vault"
+    for folder, name, body in (
+        ("Harbor", "Cranes", "The crane maintenance window is every Tuesday at dawn."),
+        ("Harbor", "Berths", "The berth tariff is forty credits per hour."),
+        ("Other", "Kitchen", "The kitchen opens at noon."),
+    ):
+        path = vault / folder / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nmemory_id: mem-{name.casefold()}\ntitle: {name}\nstatus: active\n---\n\n"
+            f"# {name}\n\n{body}\n",
+            encoding="utf-8",
+        )
+    settings = Settings(
+        memory_root=vault, state_dir=tmp_path / "state", graph_path=tmp_path / "graph.json",
+        embedding_provider="hashed", log_dir=tmp_path / "logs",
+        artifact_db=tmp_path / "artifacts.sqlite3", artifact_objects_dir=tmp_path / "objects",
+        artifact_backup_dir=tmp_path / "backups",
+    )
+    migrate_artifact_db(settings)
+    assert MemoryService(settings).sync().ok
+    response = MemoryService(settings).recall(
+        "when is the crane maintenance window and what is the berth tariff?",
+        limit=5, path_prefix="Harbor",
+    )
+    union = response._diagnostics["answerability"]["union"]
+    assert {note["memory_id"] for note in union["notes"]} >= {"mem-cranes", "mem-berths"}
+    log_text = (settings.resolved_log_dir / "retrieval.jsonl").read_text()
+    for memory_id in ("mem-cranes", "mem-berths", "mem-kitchen"):
+        assert memory_id not in log_text
+    event = [
+        json.loads(line) for line in log_text.splitlines()
+        if json.loads(line).get("event") == "retrieval_completed"
+    ][-1]
+    logged = event["payload"]["diagnostics"] if "payload" in event else event["diagnostics"]
+    notes = logged["answerability"]["union"]["notes"]
+    digest = hashlib.sha256(b"mem-cranes").hexdigest()
+    assert notes[0]["identity_sha256"] == digest
+    assert all("memory_id" not in note for note in notes)
+    # The scrub applies at any depth.
+    nested = _digest_safe_diagnostics({"a": [{"b": {"memory_id": "mem-x"}}]})
+    assert nested == {"a": [{"b": {"identity_sha256": hashlib.sha256(b"mem-x").hexdigest()}}]}
 
 
 def test_rotation_preserves_complete_records(artifact_settings):

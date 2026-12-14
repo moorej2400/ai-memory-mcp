@@ -430,8 +430,16 @@ def test_an_exact_raw_lead_without_a_query_identifier_is_not_answered(
     assert answerability["first_result"] == "raw"
     assert answerability["decision"] == "identifier_veto"
     assert answerability["unmatched_identifiers"] == ["v9.1"]
+    # A question with an exact raw match stays a lead.
     merged = _merge(
         tmp_path, query, notes, [_message("msg-hal", "HAL-204 is fixed in v9.1.")]
+    )
+    assert merged.answer_status == "no_answer"
+    assert merged.diagnostics["answerability"]["decision"] == "raw_lead"
+    # A lookup with an exact raw match answers.
+    lookup = "HAL-204 v9.1 fix"
+    merged = _merge(
+        tmp_path, lookup, notes, [_message("msg-hal", "HAL-204 is fixed in v9.1.")]
     )
     assert merged.answer_status == "answered"
     assert merged.diagnostics["answerability"]["decision"] == "exact"

@@ -530,7 +530,15 @@ def test_frontmatter_identifier_is_exact_evidence(tmp_path: Path) -> None:
     top = packet.results[0]
     assert top.memory_id == "cor-handbook"
     assert any(reason.startswith("exact identifier") for reason in top.reasons)
-    assert packet.answer_status == "answered"
+    # A question keeps the exact match at rank 1, but the answer score sets
+    # its status. A lookup with the same identifier answers without it.
+    answerability = packet.diagnostics["answerability"]
+    assert answerability["exact"] is True
+    assert answerability["decision"] in {"score", "scoped_union"}
+    lookup = RetrievalEngine(settings).search("COR-120 tracking", limit=5)
+    assert lookup.results[0].memory_id == "cor-handbook"
+    assert lookup.answer_status == "answered"
+    assert lookup.diagnostics["answerability"]["decision"] == "exact"
 
 
 # ---------------------------------------------------------------------------

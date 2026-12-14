@@ -41,16 +41,26 @@ def _regressions(gate: dict[str, Any]) -> list[str]:
 # ---------------------------------------------------------------------------
 # Contract
 # ---------------------------------------------------------------------------
-# Each checked-in baseline was recorded by a passing CLI run on the current
-# contract. When the contract changes, the CLI writes no baseline until the
-# gate of that configuration passes again.
+# Each checked-in baseline was recorded by a passing CLI run on contract v5
+# (none, gte, and qwen). When a contract change makes the baselines stale,
+# set the flag: the stale baseline is then a known gate failure (see
+# KNOWN_GATE_FAILURES), and the mutation tests below compare with an
+# in-memory baseline of the current fixture run until a passing CLI run
+# records a new baseline.
+BASELINE_IS_STALE = False
+STALE_BASELINE_FAILURE = "baseline: the baseline was recorded for a different contract"
+
+
 @pytest.mark.parametrize("reranker", E.RERANKERS)
 def test_contract_lock_matches_the_checked_in_files(reranker: str) -> None:
     digest = E.verify_contract(ROOT)
     path = ROOT / E.baseline_name(reranker)
     assert path.is_file(), path.name
     baseline = json.loads(path.read_text(encoding="utf-8"))
-    assert baseline["contract_sha256"] == digest
+    if BASELINE_IS_STALE:
+        assert baseline["contract_sha256"] != digest
+    else:
+        assert baseline["contract_sha256"] == digest
     assert (baseline.get("reranker") or "none") == reranker
 
 
@@ -82,11 +92,15 @@ def _fixture_memory_ids() -> tuple[set[str], set[str]]:
 def test_cases_are_valid_graded_and_stratified() -> None:
     payload = E.load_cases(ROOT / "cases.json")
     cases = payload["cases"]
-    assert 350 <= len(cases) <= 420
+    assert 550 <= len(cases) <= 620
     by_category = Counter(case["category"] for case in cases)
     assert set(by_category) == set(E.CATEGORIES)
     assert all(count >= 6 for count in by_category.values())
     for category in E.CATEGORIES:
+        if category == "no_answer":
+            # Contract v5 added no_answer cases to dev only, so the holdout
+            # no_answer set stays comparable with contract v4.
+            continue
         members = [case for case in cases if case["category"] == category]
         dev_share = sum(case["split"] == "dev" for case in members) / len(members)
         assert 0.25 <= dev_share <= 0.75, category
@@ -99,9 +113,22 @@ def test_cases_are_valid_graded_and_stratified() -> None:
     ]
     assert len(graded_holdout) >= E.GENERALIZATION_GAP_FAIL_MIN_HOLDOUT
     # Contract v4 grew the no-answer sets for a calibrated answer gate.
+    # Contract v5 grew only the dev no_answer set and added scoped cases.
     no_answer = Counter(case["split"] for case in cases if case.get("no_answer"))
-    assert no_answer["holdout"] >= 40
-    assert no_answer["dev"] >= 75
+    assert no_answer["holdout"] >= 50
+    assert no_answer["dev"] >= 200
+    # The no_answer category skips the share check above, so bound each
+    # split directly: dev grew in contract v5, holdout did not change.
+    plain = Counter(case["split"] for case in cases if case["category"] == "no_answer")
+    assert plain["dev"] >= 200
+    assert plain["holdout"] == 40
+    for case in cases:
+        if case["category"].startswith("scoped_"):
+            assert case.get("scope"), case["id"]
+        if case["category"] == "scoped_multi_note":
+            assert sum(int(t["grade"]) >= 2 for t in case["relevant"]) >= 2, case["id"]
+        if case["category"] == "scoped_no_answer":
+            assert case.get("no_answer") is True, case["id"]
 
     public, restricted = _fixture_memory_ids()
     assert 80 <= len(public) + len(restricted) <= 150
@@ -552,11 +579,27 @@ def test_a_reranker_run_without_its_baseline_only_warns(
 # ---------------------------------------------------------------------------
 # End-to-end runs and mutation sanity checks
 # ---------------------------------------------------------------------------
-# The hashed configuration without a reranker passes the gate on contract
-# v4. Any failure fails the test. A change that causes a known failure must
+# The record runs of contract v5 pass the gate in each configuration, so the
+# list is empty while the baselines are current (see BASELINE_IS_STALE). Any
+# other failure fails the test. A change that causes a known failure must
 # add it to this list, and a fix must remove it and record the baseline
 # through the CLI.
-KNOWN_GATE_FAILURES: list[str] = []
+KNOWN_GATE_FAILURES: list[str] = [*([STALE_BASELINE_FAILURE] if BASELINE_IS_STALE else [])]
+
+
+def _current_baseline(report: dict[str, Any]) -> dict[str, Any]:
+    """Return the reference for the regression tier.
+
+    A stale baseline turns off the regression comparison, so the mutation
+    tests then use an in-memory baseline of the unchanged fixture run.
+    """
+    if not BASELINE_IS_STALE:
+        return _baseline()
+    return {
+        "contract_sha256": report["contract_sha256"],
+        "reranker": report.get("reranker") or "none",
+        "providers": {report["embedding_provider"]: E.baseline_entry(report)},
+    }
 
 
 def test_fixture_run_has_no_regression_against_the_baseline() -> None:
@@ -573,9 +616,9 @@ def test_fixture_run_has_no_regression_against_the_baseline() -> None:
 
 
 def test_gate_fails_when_the_lexical_channel_is_disabled(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fixture_report: dict[str, Any]
 ) -> None:
-    reference = _baseline()
+    reference = _current_baseline(fixture_report)
     monkeypatch.setattr(RetrievalEngine, "_lexical", lambda self, query, scope, limit: [])
     monkeypatch.setattr(ArtifactSearch, "search", lambda self, *args, **kwargs: [])
     gate = E.evaluate_gate(_fixture_report(), reference, require_baseline=True)
@@ -620,7 +663,7 @@ def test_gate_fails_for_a_scope_leak(fixture_report: dict[str, Any]) -> None:
         if row["id"] == target:
             row["production"]["scope_leaks"] = ["out-of-scope-note"]
 
-    gate = E.evaluate_gate(_mutated(fixture_report, leak), _baseline(), require_baseline=True)
+    gate = E.evaluate_gate(_mutated(fixture_report, leak), _current_baseline(fixture_report), require_baseline=True)
     assert any(f.startswith("scope-leak") for f in gate["failures"])
 
 
@@ -631,7 +674,7 @@ def test_gate_fails_for_a_restricted_leak(fixture_report: dict[str, Any]) -> Non
         if row["id"] == target:
             row["production"]["restricted_leaks"] = ["restricted-note"]
 
-    gate = E.evaluate_gate(_mutated(fixture_report, leak), _baseline(), require_baseline=True)
+    gate = E.evaluate_gate(_mutated(fixture_report, leak), _current_baseline(fixture_report), require_baseline=True)
     assert any(f.startswith("restricted-leak") for f in gate["failures"])
 
 
@@ -641,7 +684,7 @@ def test_gate_fails_for_a_big_holdout_drop(fixture_report: dict[str, Any]) -> No
             row["production"].update(rr=0.0, recall_at_5=0.0, ndcg_at_10=0.0, answer_rank=None)
 
     gate = E.evaluate_gate(
-        _mutated(fixture_report, drop), _baseline(), require_baseline=True
+        _mutated(fixture_report, drop), _current_baseline(fixture_report), require_baseline=True
     )
     assert not gate["passed"]
     assert gate["tiers"]["bm25"] == "reported"
@@ -660,7 +703,7 @@ def test_dev_near_miss_no_answer_cases_are_not_answered(
     # floor of the gate covers them.
     dev = [
         row for row in fixture_report["cases"]
-        if row["split"] == "dev" and row["kind"] == "no_answer"
+        if row["split"] == "dev" and row["category"] == "no_answer"
         and int(row["id"].rsplit("-", 1)[1]) <= 25
     ]
     assert len(dev) == 15
@@ -668,12 +711,13 @@ def test_dev_near_miss_no_answer_cases_are_not_answered(
     assert answered == []
 
 
-@pytest.mark.parametrize(("split", "flips"), [("dev", 5), ("holdout", 3)])
+@pytest.mark.parametrize(("split", "flips"), [("dev", 12), ("holdout", 3)])
 def test_gate_fails_for_low_no_answer_accuracy(
     fixture_report: dict[str, Any], split: str, flips: int
 ) -> None:
-    # Five more dev errors (of 80) or three more holdout errors (of 40) put
-    # the split below the floor of 0.95, also from a perfect run. The test
+    # Twelve more dev errors (of 220) or three more holdout errors (of 50)
+    # put the split below the floor of 0.95, also from a perfect run. The
+    # counts include the scoped_no_answer cases of contract v5. The test
     # reads only the row status, not the case content.
     targets = [
         r["id"] for r in fixture_report["cases"]
@@ -686,7 +730,8 @@ def test_gate_fails_for_low_no_answer_accuracy(
         if row["id"] in targets:
             row["production"]["no_answer_ok"] = False
 
-    gate = E.evaluate_gate(_mutated(fixture_report, answer), _baseline(), require_baseline=True)
+    gate = E.evaluate_gate(_mutated(fixture_report, answer), _current_baseline(fixture_report),
+        require_baseline=True)
     assert any(
         f.startswith("no-answer") and split in f for f in gate["failures"]
     ), [f.split(":", 1)[0] for f in gate["failures"]]

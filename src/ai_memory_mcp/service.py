@@ -32,6 +32,7 @@ from .rerank import (
     Reranker,
     RerankerUnavailable,
     create_reranker,
+    is_pinned,
     rerank_hits,
 )
 from .config import Settings
@@ -50,6 +51,7 @@ from .index import MemoryIndex, current_index_path, index_schema_matches
 from .freshness import markdown_freshness, publish_markdown_freshness, reconcile_markdown
 from .models import (
     ArtifactIndexResult,
+    EvidencePacket,
     CanonicalMemoryStatus,
     ArtifactDatabaseStatus,
     ArtifactVectorStatus,
@@ -74,8 +76,10 @@ from .retrieval import (
     RAW_ARTIFACT_WARNING,
     RetrievalEngine,
     _first_stage_basis,
+    is_exact_lookup,
     merge_artifact_evidence,
     rerank_answer_status,
+    union_notes_returned,
 )
 from .text import tokenize
 
@@ -108,20 +112,33 @@ _SLICE_FIELDS = (
 
 # Diagnostics keys that hold query words. The digest-only retrieval log keeps
 # only their counts. The opt-in query trace keeps the full values.
-_QUERY_TEXT_DIAGNOSTICS = ("unmatched_identifiers", "unmatched_query_concepts")
+_QUERY_TEXT_DIAGNOSTICS = (
+    "unmatched_identifiers",
+    "unmatched_query_concepts",
+    "first_note_unmatched_identifiers",
+)
+
+
+def _identity_digest(value: Any) -> str:
+    """Return the SHA-256 digest of a memory ID, as the audit evidence uses."""
+    return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
 
 
 def _digest_safe_diagnostics(value: Any) -> Any:
-    """Return a copy of recall diagnostics without query words.
+    """Return a copy of recall diagnostics without query words or memory IDs.
 
     Each list under a key of ``_QUERY_TEXT_DIAGNOSTICS`` becomes a count
-    under the key ``<name>_count``, at every depth.
+    under the key ``<name>_count``, at every depth. Each ``memory_id`` value
+    becomes its SHA-256 digest under the key ``identity_sha256``, at every
+    depth, as in the evidence of ``_audit_recall_payload``.
     """
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         for key, item in value.items():
             if key in _QUERY_TEXT_DIAGNOSTICS and isinstance(item, (list, tuple)):
                 result[f"{key}_count"] = len(item)
+            elif key == "memory_id":
+                result["identity_sha256"] = _identity_digest(item)
             else:
                 result[key] = _digest_safe_diagnostics(item)
         return result
@@ -1169,8 +1186,13 @@ class MemoryService:
         rerank_diagnostics: dict[str, Any] | None = None
         reranker_warning: str | None = None
         first_stage_top = packet.results[0] if packet.results else None
+        first_stage_decision = (packet.diagnostics.get("answerability") or {}).get(
+            "decision"
+        )
         answer_details: dict[str, Any] = {
-            "answer_basis": _first_stage_basis(packet.answer_status, first_stage_top)
+            "answer_basis": _first_stage_basis(
+                packet.answer_status, first_stage_top, first_stage_decision
+            )
         }
         if not isinstance(reranker, NullReranker):
             # The reranker reorders the list. The answer status then uses the
@@ -1203,6 +1225,21 @@ class MemoryService:
             else:
                 packet.results = outcome.hits
                 first_stage_status = packet.answer_status
+                # In a narrow scope, the first distinct notes of the
+                # reranked list can answer together. A lookup with an exact
+                # first result answers without them.
+                reranked_top = packet.results[0] if packet.results else None
+                union = (
+                    self.engine.scoped_union(query, packet.results)
+                    if markdown_packet is not None
+                    and self.engine.is_narrow_scope(scope)
+                    and not (
+                        reranked_top is not None
+                        and is_pinned(reranked_top)
+                        and is_exact_lookup(query)
+                    )
+                    else None
+                )
                 packet.answer_status, rerank_details = rerank_answer_status(
                     query,
                     packet.results,
@@ -1214,6 +1251,8 @@ class MemoryService:
                     ),
                     model=self.settings.reranker_model,
                     threshold_override=self.settings.rerank_answer_threshold,
+                    union=union,
+                    first_stage_decision=first_stage_decision,
                 )
                 rerank_details["first_stage_status"] = first_stage_status
                 # The top-level details describe the new first result.
@@ -1239,7 +1278,12 @@ class MemoryService:
                 }
                 artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
         answerability = dict(packet.diagnostics.get("answerability") or {})
+        if "rerank" in answer_details and "union" in answerability:
+            # The first-stage union describes the list before the reranker.
+            # The reranked union is in answerability["rerank"]["union"].
+            answerability["first_stage_union"] = answerability.pop("union")
         answerability.update(answer_details)
+        self._check_union_evidence(packet, answerability)
         packet.diagnostics = {**packet.diagnostics, "answerability": answerability}
         response, diagnostics = self._packet_response(
             query,
@@ -1269,6 +1313,33 @@ class MemoryService:
                 artifact_semantic_details
             )
         return response, diagnostics
+
+    @staticmethod
+    def _check_union_evidence(
+        packet: EvidencePacket, answerability: dict[str, Any]
+    ) -> None:
+        """Remove a union answer whose counted notes are not all returned.
+
+        A first-stage union can count notes that the limit or the reranked
+        order then removes from the results, for example with limit=1 or
+        when the reranker is not available. The answer then has no
+        evidence for each of its notes, so the status is ``no_answer``.
+        """
+        if packet.answer_status != "answered":
+            return
+        if answerability.get("answer_basis") != "scoped_union":
+            return
+        rerank = answerability.get("rerank") or {}
+        union = (
+            rerank.get("union")
+            if rerank.get("decision") == "scoped_union"
+            else answerability.get("first_stage_union", answerability.get("union"))
+        )
+        if union_notes_returned(union, packet.results):
+            return
+        packet.answer_status = "no_answer"
+        answerability["answer_basis"] = None
+        answerability["decision"] = "scoped_union_truncated"
 
     @staticmethod
     def _postprocess_recall_response(
@@ -1574,13 +1645,9 @@ class MemoryService:
                         evidence.text.encode("utf-8")
                     ).hexdigest(),
                     "text_characters": len(evidence.text),
-                    "identity_sha256": hashlib.sha256(
-                        str(
-                            evidence.artifact_uri
-                            or evidence.memory_id
-                            or ""
-                        ).encode("utf-8")
-                    ).hexdigest(),
+                    "identity_sha256": _identity_digest(
+                        evidence.artifact_uri or evidence.memory_id
+                    ),
                 }
             )
         payload["evidence"] = sanitized

@@ -8,7 +8,7 @@ Use it to measure each ranking fix and each model choice, such as a reranker or 
 
 These files form the frozen contract:
 
-- `cases.json` contains 388 graded queries.
+- `cases.json` contains 568 graded queries.
 - `fixtures/vault/` contains 107 synthetic Markdown notes.
 - `fixtures/artifacts.json` contains synthetic chat messages and meeting transcript cues.
 
@@ -59,29 +59,37 @@ The categories are:
 | `bot_exact_id` | Bot messages that contain an exact identifier |
 | `no_answer` | Questions that the corpus cannot answer |
 | `restricted` | Questions about restricted notes |
+| `scoped_multi_note` | Scoped questions whose answer needs two or three notes of the scope |
+| `scoped_no_answer` | Scoped questions that the notes of the scope cannot answer together |
 
 Use only the `dev` split to tune ranking.
 Use the `holdout` split only to confirm a change.
 
 ### Split assignment
 
-The cases come from four contract versions.
+The cases come from five contract versions.
 `generate_fixtures.py` writes all versions into `cases.json`.
 
 - Version 1 cases have no `split` field in `generate_fixtures.py`. A fixed five-position pattern gives each category a 60/40 dev/holdout split.
 - Version 2 cases are in the `CASES_V2` table. Each version 2 case sets its split explicitly.
 - Version 3 cases are in the `CASES_V3` table. Each version 3 case sets its split explicitly.
 - Version 4 cases are in the `CASES_V4` table. Each version 4 case sets its split explicitly.
+- Version 5 cases are in the `CASES_V5` table. Each version 5 case sets its split explicitly.
 - Each version comes after the earlier versions in each category. Therefore, the case ids and the splits of earlier versions do not change.
 
 The table gives the counts.
-An answerable case is a case that is not a `no_answer` case and not a `restricted` case.
+An answerable case is a case that is not a no-answer case and not a `restricted` case.
+The no-answer cases are the `no_answer` cases and the `scoped_no_answer` cases.
 
 | Split | Answerable | No answer | Restricted | Total |
 |---|---:|---:|---:|---:|
-| `dev` | 100 | 80 | 5 | 185 |
-| `holdout` | 155 | 40 | 8 | 203 |
-| All | 255 | 120 | 13 | 388 |
+| `dev` | 120 | 220 | 5 | 345 |
+| `holdout` | 165 | 50 | 8 | 223 |
+| All | 285 | 270 | 13 | 568 |
+
+The answerable column includes the `scoped_multi_note` cases.
+The no-answer column includes the `scoped_no_answer` cases.
+The `no_answer` category alone has 200 dev cases and 40 holdout cases.
 
 Version 2 added 108 answerable holdout cases in all 13 answerable categories.
 It also added 25 dev cases in the six weakest categories.
@@ -110,10 +118,58 @@ The `note` field of a second-batch case names its pattern.
 | Topic that the corpus does not have | 3 | 2 |
 | Paraphrase of corpus words that asks for a different item | 3 | 2 |
 
+Version 5 has two parts.
+The authors wrote all version 5 cases in one batch, before a run of version 5.
+Version 5 did not change the vault or the raw artifacts.
+
+The first part adds 120 near-miss `no_answer` cases to the dev split only.
+The holdout `no_answer` set stays at 40 cases, so holdout results stay comparable with version 4.
+The cases use the nine patterns of version 4.
+The `note` field of each case names its pattern.
+
+| Pattern | Dev |
+|---|---:|
+| Missing attribute of a real entity | 16 |
+| Entity that does not exist but is similar to a real entity | 16 |
+| Near-miss identifier, version, date, or path | 16 |
+| False presupposition | 16 |
+| Reversed roles | 8 |
+| Who, when, or how long, without that type of answer | 16 |
+| Chat message near the question, without the answer | 16 |
+| Topic that the corpus does not have | 8 |
+| Paraphrase of corpus words that asks for a different item | 8 |
+
+The second part adds 60 narrow-scope cases in two new categories.
+Each case has a `scope`: one project, or one folder through `path_prefix`.
+A scoped recall searches only the Markdown notes of the scope, and not the raw artifacts.
+
+- In a `scoped_multi_note` case, two or three notes of the scope each hold a different part of the answer. Each of these notes is a grade 2 target.
+- In a `scoped_no_answer` case, the notes of the scope together do not answer the question.
+- Most scoped cases also have `forbidden` notes outside the scope. These notes count as scope leaks.
+
+The authors set the split rule before they wrote the cases.
+In each pattern, positions 1 and 2 of each group of three go to dev.
+Position 3 goes to holdout.
+The `note` field of each case names its pattern.
+
+| Category | Pattern | Dev | Holdout |
+|---|---|---:|---:|
+| `scoped_multi_note` | A procedure, and a setting from another note | 4 | 2 |
+| `scoped_multi_note` | An error or incident, and the rule that it relates to | 4 | 2 |
+| `scoped_multi_note` | Owner or team facts from two notes of one folder | 4 | 2 |
+| `scoped_multi_note` | Three notes in one scope | 4 | 2 |
+| `scoped_multi_note` | Two values from two notes | 4 | 2 |
+| `scoped_no_answer` | Each note holds a part, but the requested part is missing | 4 | 2 |
+| `scoped_no_answer` | An attribute that only another scope gives | 4 | 2 |
+| `scoped_no_answer` | A link between two facts of the scope that no note gives | 4 | 2 |
+| `scoped_no_answer` | False presupposition in the scope | 4 | 2 |
+| `scoped_no_answer` | Who, when, or how long, without that type of answer in the scope | 4 | 2 |
+
 ### Blind authoring procedure
 
 The authors wrote the version 2 and version 3 cases and fixtures blind.
 The second batch of version 4, with 75 cases on both splits, is also blind.
+All version 5 cases are also blind.
 Use the same procedure for a future contract change:
 
 1. Write the new notes, messages, transcripts, and cases from the corpus text and from realistic user questions.
@@ -266,19 +322,8 @@ Do not open the holdout cases to find the failures.
 
 ## Known gate failures
 
-At this time, the gate has no known failures.
-The gate passes for each configuration: `none`, `gte`, and `qwen`.
-
-Contract version 4 added 95 near-miss `no_answer` cases.
-The answer status keeps the no-answer accuracy at 0.95 or more on each split.
-Each configuration has a split-conformal threshold from the dev `no_answer` cases, at rank 79 of 80.
-Without a reranker, the threshold applies to the answer score of the first note.
-With a reranker, the threshold applies to the reranker score of the first result.
-A raw message at rank 1 can then give `answered`.
-The answer status section in [Architecture](../../docs/architecture.md#answer-status) gives the rules.
-
-The strict threshold decreases the answered rate, and the regression guard of each baseline includes that rate.
-Each configuration has a baseline that a passing CLI run recorded:
+At this time, no configuration has a known gate failure.
+A passing CLI run on contract version 5 recorded the baseline of each configuration:
 
 | Configuration | Baseline file |
 |---|---|
@@ -286,9 +331,94 @@ Each configuration has a baseline that a passing CLI run recorded:
 | `--reranker gte` | `baseline-gte.json` |
 | `--reranker qwen` | `baseline-qwen.json` |
 
+Contract version 4 added 95 near-miss `no_answer` cases.
+Contract version 5 added 120 dev `no_answer` cases and the scoped categories.
+The answer status keeps the no-answer accuracy at 0.95 or more on each split.
+The answer status section in [Architecture](../../docs/architecture.md#answer-status) gives the rules.
+
+### Answer threshold calibration
+
+Each configuration has a split-conformal threshold from the 220 dev no-answer cases of version 5.
+The dev no-answer cases are 200 `no_answer` cases and 20 `scoped_no_answer` cases.
+The rule gives rank 217 of 220, from low to high.
+Without a reranker, the threshold uses rank 219, for the reason below.
+Without a reranker, the score is the answer score of the first note.
+With a reranker, the score is the log-odds of the reranker score of the first result.
+In a narrow scope, the score is the larger of that score and the scoped union score.
+
+The rank 217 is the smallest rank that keeps one risk at 10% or less.
+This risk is the chance of three or more false answers in the 50 holdout no-answer cases.
+Three false answers give a holdout no-answer accuracy less than 0.95.
+If all no-answer cases are exchangeable, the number of false answers has a Beta-Binomial distribution.
+Rank 217 gives a risk of 7.9%, and rank 216 gives 12.1%.
+
+The holdout has a larger share of `scoped_no_answer` cases than the dev split: 10 of 50, and 20 of 220.
+Thus, the rule also calculates a stratified risk.
+For this risk, the cases are exchangeable only in the same category, and each category has its own Beta-Binomial count.
+If the stratified risk is more than 20%, the rule uses a larger rank.
+The stratified risk at rank 217 is 15.3% without a reranker, 15.3% with `gte`, and 7.9% with `qwen`.
+Thus, the rule keeps rank 217 for each configuration.
+At rank 217 without a reranker, the frozen case `missing-secret` in `benchmarks/cases.json` gets a false answer.
+Rank 219 is the smallest rank that gives `no_answer` for this case, so the threshold without a reranker uses rank 219.
+At rank 219, the risk is 2.1%, and the stratified risk is 7.9%.
+The thresholds are 1.2316 without a reranker, 3.3495 with `gte`, and 7.0626 with `qwen`.
+
+An exact match of a lookup query gives a score of plus infinity, and the identifier rule gives minus infinity.
+These cases stay in the calibration set.
+A question with an exact match uses the answer score, so no dev no-answer case has the score plus infinity.
+The dev no-answer cases with the score minus infinity are 54 without a reranker, 35 with `gte`, and 34 with `qwen`.
+
+The scoped union rule applies to a recall with a `repository`, `project`, `ticket`, or `path_prefix` argument.
+The first two or three distinct notes can then answer together.
+With `gte`, the union score is the maximum of the note log-odds.
+With `qwen`, the union score is the noisy-OR of the reranker probabilities of the counted notes.
+The dev cross-validation of the earlier calibration compared three combinations of the note scores.
+The next table shows the out-of-fold dev results, leave-one-out and five folds with five repeats:
+
+| Configuration | Combination | No-answer | Answered | `scoped_multi_note` answered |
+|---|---|---|---|---|
+| `gte` | Maximum | 0.982, 0.982 | 0.283, 0.170 | 0.05, 0.03 |
+| `gte` | Noisy-OR | 0.982, 0.982 | 0.258, 0.165 | 0.20, 0.20 |
+| `gte` | Sum of log-odds | 0.982, 0.982 | 0.258, 0.167 | 0.20, 0.20 |
+| `qwen` | Maximum | 0.982, 0.984 | 0.317, 0.180 | 0.15, 0.10 |
+| `qwen` | Noisy-OR | 0.982, 0.984 | 0.425, 0.233 | 0.80, 0.42 |
+| `qwen` | Sum of log-odds | 0.982, 0.984 | 0.408, 0.227 | 0.70, 0.38 |
+
+With `gte`, the noisy-OR adds the high logits of related notes that do not answer.
+This sum increases the threshold, so the total answered rate decreases.
+Thus, `gte` uses the maximum, and `qwen` uses the noisy-OR.
+The answered precision was 1.00 in all rows.
+
+The next table compares the current rules with the earlier rules on the dev split.
+Each cell shows leave-one-out, then five folds with five repeats.
+The folds keep the share of each kind and category.
+For rank 219, each fold uses the rank of the rule plus 2.
+
+| Configuration | Rules | No-answer | Answered | Precision | `scoped_multi_note` answered |
+|---|---|---|---|---|---|
+| No reranker | Earlier | 0.982, 0.984 | 0.250, 0.120 | 1.00, 1.00 | 0.10, 0.03 |
+| No reranker | Current, rank 217 | 0.982, 0.983 | 0.250, 0.248 | 1.00, 1.00 | 0.15, 0.15 |
+| No reranker | Current, rank 219 | 0.991, 0.995 | 0.200, 0.200 | 1.00, 1.00 | 0.05, 0.05 |
+| `gte` | Earlier | 0.982, 0.985 | 0.258, 0.137 | 1.00, 1.00 | 0.20, 0.16 |
+| `gte` | Current | 0.982, 0.985 | 0.292, 0.293 | 1.00, 1.00 | 0.00, 0.00 |
+| `qwen` | Earlier | 0.982, 0.985 | 0.425, 0.205 | 1.00, 1.00 | 0.80, 0.40 |
+| `qwen` | Current | 0.995, 0.994 | 0.358, 0.358 | 1.00, 1.00 | 0.70, 0.70 |
+
+The earlier five-fold answered rate is low because of the three dev cases with the score plus infinity.
+In each fold with all three cases in the calibration part, the threshold was plus infinity.
+With `gte`, the maximum gives no `scoped_multi_note` answers, but the total answered rate increases.
+With `qwen`, questions with an exact match now need a reranker score more than the threshold.
+Thus, some exact-match questions that have an answer now give `no_answer`.
+
+The regression guard of each baseline includes the answered rate.
 The fixture test `test_fixture_run_has_no_regression_against_the_baseline` runs the configuration without a reranker.
-It expects the failures in `KNOWN_GATE_FAILURES` in `tests/test_retrieval_eval.py`, and that list is empty.
+It expects the failures in `KNOWN_GATE_FAILURES` in `tests/test_retrieval_eval.py`.
+At this time, that list is empty.
 The reranker configurations need a model, so the pytest suite does not run them.
+
+A contract change that makes the baselines stale needs the `BASELINE_IS_STALE` flag in the same file.
+With this flag, the list contains the stale baseline failure.
+The mutation tests then compare with a baseline of the current fixture run in memory.
 
 If a change causes a gate failure, do these steps:
 

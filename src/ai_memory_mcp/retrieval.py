@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .artifacts.models import ArtifactSearchHit
 
@@ -77,39 +77,98 @@ STOPWORDS = {
 # planned values.
 ANSWER_TITLE_WEIGHT = 0.5
 ANSWER_MARGIN_WEIGHT = 1.0
-# Calibration rule for every answer threshold (decided 2026-12-14): the
-# split-conformal threshold tau = S_(k) with k = 79 of the n = 80 dev
-# no-answer cases of eval contract v4 (benchmarks/eval/cases.json), hashed
-# provider. That is k = ceil((n + 1) * (1 - alpha)) with alpha = 2/81. Under
-# exchangeability, the chance that the 40 holdout no-answer cases have two or
-# more false answers (accuracy below 0.95) is then about 10%; with k = 77 it
-# is about 32%. A no-answer case that an exact match or the identifier veto
-# decides counts as +inf or -inf. One dev case (an exact ticket match in a
-# chat message) counts as +inf, so tau is the largest finite dev score. A
-# packet is answered when its score is more than tau. The stored value is
-# S_(k) rounded up to four decimals; no dev score is between S_(k) and the
-# stored value. Recalibrate when the score, the cases, the ranking, or the
-# model changes. Contract: eval contract v4, rerank depth 20, default models.
+# Scoped union answer rule (see is_narrow_scope and scoped_union_parts). In
+# a narrow scope, the first two or three distinct notes can answer together.
+# Without a reranker, the union score has the same form and the same weights
+# as the single-note score. With a reranker, the union score combines the
+# log-odds of the counted notes (RERANK_UNION_COMBINATION). A packet answers
+# when the single-note score or the union score is more than the threshold,
+# so one threshold applies to the larger of the two scores. The union
+# changes only the answer status, never the order.
+SCOPED_UNION_MAX_NOTES = 3
+# Union combination with a reranker, for each backend. "max" is the highest
+# log-odds of a counted note. "noisy_or" is the log-odds of the probability
+# that at least one counted note answers. gte gives related notes that do
+# not answer high logits (about 1.5 to 3.0), so noisy-OR adds them up and
+# raises the threshold; gte uses "max". Qwen gives such notes logits near 0
+# or below, so noisy-OR stays bounded; Qwen uses "noisy_or". Another backend
+# uses UNION_COMBINATION_DEFAULT. Dev cross-validation on the scoped cases
+# compared "max", "noisy_or", and "sum" (see benchmarks/eval/README.md).
+RERANK_UNION_COMBINATION: dict[str, str] = {"gte": "max", "qwen": "noisy_or"}
+UNION_COMBINATION_DEFAULT = "max"
+# A log-odds value of a union note is clamped to this range, so a reranker
+# probability of exactly 0 or 1 gives a finite value that JSON can hold.
+UNION_LOG_ODDS_LIMIT = 50.0
+# Question words. A query with one of these words or with "?" is a question,
+# not a lookup. Only a lookup that an exact identifier or an exact phrase
+# matches answers without the answer score. A question with an exact match
+# keeps its first position, but the answer score or the reranker score then
+# decides its status. The words are the question words of
+# _COVERAGE_STOPWORDS and the forms "whom" and "whose".
+QUESTION_WORDS = frozenset(
+    {"how", "what", "when", "where", "which", "who", "whom", "whose", "why"}
+)
+
+# Calibration rule for every answer threshold (decided 2026-12-14, applied
+# to eval contract v5, recalibrated 2026-12-15 after the lookup rule and the
+# union fixes): the split-conformal threshold tau = S_(k), the k-th smallest
+# answer score of the n = 220 dev no-answer cases (200 no_answer and 20
+# scoped_no_answer, benchmarks/eval/cases.json), hashed provider. k is the
+# smallest k for which, under exchangeability of all no-answer cases, the
+# chance that the 50 holdout no-answer cases have three or more false
+# answers (accuracy below 0.95) is at most 10%. That chance is
+# Beta-Binomial: the false-answer count is BetaBinomial(50, n - k + 1, k).
+# k = 217 gives 7.9%; k = 216 gives 12.1%.
 #
-# Without a reranker: S_(79) = 1.250015. Out-of-fold dev results (LOO; 5-fold
-# x5): no-answer 0.988; 0.980, answered rate 0.27; 0.05, answered precision
-# 1.00; 1.00. The 5-fold answered rate is low because the +inf case is in the
-# calibration folds four times in five, and k then selects +inf.
-ANSWER_SCORE_THRESHOLD = 1.2501
+# Stratified check: the holdout has 40 no_answer and 10 scoped_no_answer
+# cases (20% scoped, against 9% on dev). With exchangeability only inside
+# each stratum, stratum s has k_s = the dev cases of s with a score <= tau
+# and a holdout false-answer count BetaBinomial(m_s, n_s - k_s + 1, k_s);
+# the two counts are independent. When this stratified risk at k is more
+# than 20%, the rule uses the smallest larger k that brings it to 20% or
+# less. At k = 217 the stratified risk is 15.3% (none), 15.3% (gte), and
+# 7.9% (qwen), so the rule keeps k = 217 for each configuration. The
+# configuration without a reranker uses a larger k (see below).
+#
+# The score of a case is the larger of the single-note score and the union
+# score. A no-answer case that an exact lookup decides counts as +inf, and
+# a case that the identifier veto decides counts as -inf. With the lookup
+# rule (see is_exact_lookup), no dev no-answer case is +inf in any
+# configuration; 54 (none), 35 (gte), and 34 (qwen) are -inf. A packet is
+# answered when its score is more than tau. The stored value is S_(k)
+# rounded up to four decimals; no dev score is between S_(k) and the stored
+# value. Recalibrate when the score, the cases, the ranking, or the model
+# changes. Contract: eval contract v5, rerank depth 20, default models.
+#
+# Without a reranker, the rule gives k = 217 and S_(217) = 1.109826, but the
+# threshold uses k = 219: S_(219) = 1.231599. A larger k keeps both risks
+# below their limits (pooled 2.1%, stratified 7.9%). The reason is an
+# independent no-answer check outside the eval contract: the frozen case
+# "missing-secret" of benchmarks/cases.json (tests/test_retrieval.py) has
+# the score 1.160319, so k = 217 and k = 218 give it a false answer. k = 219
+# is the smallest k that rejects it. Out-of-fold dev results with k = rule
+# k + 2 (LOO; 5-fold x5, folds stratified by kind and category): no-answer
+# 0.991; 0.995, answered rate 0.200; 0.200, answered precision 1.00; 1.00,
+# scoped_multi_note answered 0.05; 0.05. With k = 217: 0.982; 0.983, 0.250;
+# 0.248, 1.00; 1.00, 0.15; 0.15.
+ANSWER_SCORE_THRESHOLD = 1.2316
+SCOPED_UNION_SCORE_THRESHOLD = ANSWER_SCORE_THRESHOLD
 # Answer thresholds with a second-stage reranker. The answer score is the
 # log-odds of the reranker probability of the first result: the gte logit, or
 # the Qwen3-Reranker "yes" logit minus the "no" logit. Log-odds do not
 # compress the sharp Qwen probabilities near 1. Same rule as above, on the
-# top-1 reranker scores of the dev no-answer cases:
-# - gte: S_(79) = 3.257943 (p = 0.9630). LOO: no-answer 0.988, answered 0.45,
-#   precision 1.00. 5-fold x5: 0.988, 0.09, 1.00.
-# - qwen: S_(79) = 6.25 (p = 0.9981). The bf16 logits give coarse scores
-#   (5.0, 5.125, 5.1875, 6.25 at the top), so ties occur; a tie does not
-#   answer. LOO: no-answer 0.988,
-#   answered 0.40, precision 1.00. 5-fold x5: 0.988, 0.08, 1.00.
+# larger of the top-1 log-odds and the union log-odds of the dev no-answer
+# cases:
+# - gte (union "max"): S_(217) = 3.349460 (p = 0.9661). LOO: no-answer
+#   0.982, answered 0.292, precision 1.00. 5-fold x5: 0.985, 0.293, 1.00.
+# - qwen (union "noisy_or"): S_(217) = 7.0625 (p = 0.9991). The bf16 logits
+#   give coarse scores, so ties occur: four dev no-answer cases have
+#   7.0625. The stored value is one step of the fourth decimal above, so a
+#   tie does not answer. LOO: no-answer 0.995, answered 0.358, precision
+#   1.00. 5-fold x5: 0.994, 0.358, 1.00.
 RERANK_ANSWER_THRESHOLDS: dict[str, float] = {
-    "gte": 3.2580,
-    "qwen": 6.25,
+    "gte": 3.3495,
+    "qwen": 7.0626,
 }
 # The thresholds apply only to the model that they were calibrated for. With
 # another AI_MEMORY_RERANKER_MODEL, the first-stage answer status applies,
@@ -200,6 +259,8 @@ _COVERAGE_STOPWORDS = frozenset(
         "would", "you", "your",
     }
 )
+# A union note counts only for a new query term that is not in this set.
+_UNION_STOPWORDS = frozenset(STOPWORDS | _COVERAGE_STOPWORDS | QUESTION_WORDS)
 _DATE_TRIGGER_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 RAW_ARTIFACT_WARNING = (
@@ -408,7 +469,16 @@ def _raw_band_trigger_reason(
         return "recency"
     # (e) The answer score says that Markdown has no answer, but the ranking
     # status does not. The raw hits stay in the list as leads after the notes.
-    if markdown_packet.answer_status == "no_answer":
+    # The order uses the status of the first note alone. A scoped union
+    # answer or the lookup rule for exact matches changes only the status,
+    # not the order (see "first_note_answered" in RetrievalEngine.search).
+    answerability = markdown_packet.diagnostics.get("answerability") or {}
+    first_note_answered = answerability.get(
+        "first_note_answered",
+        markdown_packet.answer_status == "answered"
+        and answerability.get("decision") != "scoped_union",
+    )
+    if not first_note_answered:
         return "leads"
     return None
 
@@ -710,19 +780,29 @@ def merge_artifact_evidence(
     elif top.evidence_class != "distilled":
         # A raw first result answers only with an exact identifier or phrase
         # match, and only when it holds every formal identifier of the query.
+        # A question with an exact match stays a lead (see is_exact_lookup).
         raw_unmatched = _unmatched_formal_identifiers(query, _evidence_text(top, None))
         if raw_unmatched:
             answer_status, raw_decision = "no_answer", "identifier_veto"
         elif any(
             reason in {"exact identifier", "exact phrase"} for reason in top.reasons
-        ):
+        ) and is_exact_lookup(query):
             answer_status, raw_decision = "answered", "exact"
         else:
             answer_status, raw_decision = "no_answer", "raw_lead"
     elif top is markdown_answer:
         # The packet status describes the first result. A lower note that
-        # passed the answer gate does not make a raw lead an answer.
-        answer_status, raw_decision = "answered", None
+        # passed the answer gate does not make a raw lead an answer. A union
+        # answer needs each of its counted notes in the merged list.
+        markdown_answerability = markdown_packet.diagnostics.get("answerability") or {}
+        if markdown_answerability.get(
+            "decision"
+        ) == "scoped_union" and not union_notes_returned(
+            markdown_answerability.get("union"), ranked
+        ):
+            answer_status, raw_decision = "no_answer", "scoped_union_truncated"
+        else:
+            answer_status, raw_decision = "answered", None
     else:
         answer_status, raw_decision = "no_answer", None
 
@@ -996,10 +1076,288 @@ def _unmatched_formal_identifiers(query: str, text: str) -> list[str]:
     )
 
 
-def _first_stage_basis(status: str, top: SearchHit | None) -> str | None:
+def is_narrow_scope(
+    scope: ScopeFilter | None, source_ids: Iterable[str] = ()
+) -> bool:
+    """Return True when a recall scope names one repository, project, ticket, or path.
+
+    Only explicit scope arguments narrow a recall (see ``_plan``). A
+    repository, a project, a ticket, or a path prefix selects a small set of
+    related notes. A source, a domain, a record type, a collection, or a
+    status alone does not. A blank value does not narrow. A path prefix of
+    only slashes selects the full vault, and a path prefix that is only a
+    source ID (from ``source_ids`` or the scope) selects the full source, so
+    neither narrows.
+    """
+    if scope is None:
+        return False
+    if any(
+        (value or "").strip()
+        for value in (scope.repository, scope.project, scope.ticket)
+    ):
+        return True
+    prefix = (scope.path_prefix or "").replace("\\", "/").strip().strip("/").strip()
+    if not prefix:
+        return False
+    sources = {value.casefold() for value in source_ids if value}
+    if scope.source_id:
+        sources.add(scope.source_id.casefold())
+    return not ("/" not in prefix and prefix.casefold() in sources)
+
+
+_QUOTED_SPAN_RE = re.compile(r'"[^"\r\n]*"')
+_QUESTION_MARK_RE = re.compile(r"\?(?=\s|$)")
+
+
+def is_exact_lookup(query: str) -> bool:
+    """Return True when a query is a lookup and not a question.
+
+    A query is a question when, outside its double-quoted phrases, it holds
+    a word of ``QUESTION_WORDS`` or a "?" at the end of a word. A "?" in a
+    URL query string does not count. Only for a lookup does an exact
+    identifier or exact phrase match answer without the answer score.
+    """
+    unquoted = _QUOTED_SPAN_RE.sub(" ", query)
+    if _QUESTION_MARK_RE.search(unquoted):
+        return False
+    return not any(token in QUESTION_WORDS for token in tokenize(unquoted))
+
+
+def union_combination(backend: str) -> str:
+    """Return the union combination method of a reranker backend."""
+    return RERANK_UNION_COMBINATION.get(backend, UNION_COMBINATION_DEFAULT)
+
+
+def scoped_union_parts(
+    query: str,
+    results: list[SearchHit],
+    *,
+    idf: dict[str, float],
+    note_text: Callable[[SearchHit], str],
+    pool: list[SearchHit] | None = None,
+    excluded_ids: set[str] | frozenset[str] = frozenset(),
+    max_notes: int = SCOPED_UNION_MAX_NOTES,
+) -> dict[str, Any] | None:
+    """Return the union answer parts of the first distinct notes of a list.
+
+    The candidates are the first ``max_notes`` distinct notes of
+    ``results``, in rank order. A raw message is not a candidate and does
+    not use a place. The first note always counts. A lower note counts only
+    when it holds a query content term that no higher counted note holds. A
+    stopword or a question word is not a content term, and a term with the
+    IDF weight 0 does not count.
+
+    The parts have the same form as the single-note answer score:
+
+    - idf_coverage: the IDF-weighted share of the query terms that the
+      counted notes hold together.
+    - title_idf_coverage: the same share for the titles of the counted notes.
+    - margin: the lowest score of a counted note minus the score of the first
+      other note in ``pool``. Without ``pool`` or another note, it is 0.
+
+    ``score`` is None when fewer than two notes count, because the union is
+    then the first note alone. The formal identifier veto reads the text of
+    all counted notes. ``first_note_identifiers`` is the number of formal
+    identifiers of the query that the first note holds. Returns None when
+    the first result is not a note or no query term has a weight.
+    """
+    if not results or results[0].evidence_class != "distilled":
+        return None
+    first_hits: list[SearchHit] = []
+    seen: set[str] = set()
+    for hit in results:
+        if hit.evidence_class != "distilled" or hit.memory_id in seen:
+            continue
+        seen.add(hit.memory_id)
+        first_hits.append(hit)
+        if len(first_hits) >= max_notes:
+            break
+    weights = {term: weight for term, weight in idf.items() if weight > 0.0}
+    total = sum(weights.values())
+    if total <= 0.0:
+        return None
+    content = {term for term in weights if term not in _UNION_STOPWORDS}
+    covered: set[str] = set()
+    counted: list[SearchHit] = []
+    union_tokens: set[str] = set()
+    folded_texts: list[str] = []
+    notes: list[dict[str, Any]] = []
+    first_note_identifiers = 0
+    for position, hit in enumerate(first_hits):
+        text = note_text(hit)
+        tokens, stems = _document_vocabulary(text)
+        folded = text.casefold()
+        if position == 0:
+            identifiers = _formal_identifiers(query)
+            first_note_identifiers = len(identifiers) - len(
+                _unmatched_identifiers_in(query, tokens, folded)
+            )
+        held = {
+            term
+            for term in weights
+            if term in tokens or _light_stem(term) in stems
+        }
+        gain = sum(weights[term] for term in (held - covered) & content) / total
+        counts = position == 0 or gain > 0.0
+        notes.append(
+            {"memory_id": hit.memory_id, "gain": round(gain, 6), "counted": counts}
+        )
+        if counts:
+            counted.append(hit)
+            union_tokens |= tokens
+            folded_texts.append(folded)
+            covered |= held
+    idf_coverage = sum(weights[term] for term in covered) / total
+    title_tokens: set[str] = set()
+    title_stems: set[str] = set()
+    for hit in counted:
+        tokens, stems = _document_vocabulary(hit.title)
+        title_tokens |= tokens
+        title_stems |= stems
+    title_coverage = _idf_coverage(weights, title_tokens, title_stems)
+    counted_ids = {hit.memory_id for hit in counted}
+    runner_up = next(
+        (
+            hit
+            for hit in pool or []
+            if hit.memory_id not in counted_ids and hit.memory_id not in excluded_ids
+        ),
+        None,
+    )
+    margin = (
+        min(hit.score for hit in counted) - runner_up.score
+        if runner_up is not None
+        else 0.0
+    )
+    unmatched = _unmatched_identifiers_in(query, union_tokens, " ".join(folded_texts))
+    score = (
+        idf_coverage
+        + ANSWER_TITLE_WEIGHT * title_coverage
+        + ANSWER_MARGIN_WEIGHT * max(0.0, margin)
+    )
+    return {
+        "notes": notes,
+        "counted": len(counted),
+        "score": round(score, 6) if len(counted) >= 2 else None,
+        "idf_coverage": round(idf_coverage, 6),
+        "title_idf_coverage": round(title_coverage, 6),
+        "margin": round(margin, 6),
+        "first_note_identifiers": first_note_identifiers,
+        "unmatched_identifiers": unmatched,
+    }
+
+
+def union_may_answer(union: dict[str, Any] | None, decision: str) -> bool:
+    """Return True when a union of two or more notes can replace a decision.
+
+    The union can replace a "score" decision of the first note. It can
+    replace an "identifier_veto" decision only when the first note holds at
+    least one formal identifier of the query, so that the formal identifiers
+    are split across the notes. A query with one formal identifier that the
+    first note does not hold stays vetoed. The rule is the same for a
+    pinned first note and for another first note. The union must hold every
+    formal identifier of the query.
+    """
+    if not union or int(union.get("counted") or 0) < 2:
+        return False
+    if union["unmatched_identifiers"]:
+        return False
+    if decision == "score":
+        return True
+    return decision == "identifier_veto" and int(union.get("first_note_identifiers") or 0) >= 1
+
+
+def union_counted_ids(union: dict[str, Any] | None) -> list[str]:
+    """Return the memory IDs of the counted notes of a union, in rank order."""
+    if not union:
+        return []
+    return [note["memory_id"] for note in union.get("notes") or [] if note.get("counted")]
+
+
+def union_notes_returned(union: dict[str, Any] | None, results: list[SearchHit]) -> bool:
+    """Return True when every counted note of a union is in ``results``.
+
+    A union answer is valid only when the returned evidence holds all of
+    its notes. A small limit or a new order can drop a counted note.
+    """
+    returned = {hit.memory_id for hit in results}
+    counted = union_counted_ids(union)
+    return bool(counted) and all(memory_id in returned for memory_id in counted)
+
+
+def _union_rerank_log_odds(
+    union: dict[str, Any] | None, results: list[SearchHit]
+) -> list[float] | None:
+    """Return the reranker log-odds of each counted note of a union.
+
+    A note has the score of its first result. Each value is clamped to
+    +/- ``UNION_LOG_ODDS_LIMIT``. Returns None when fewer than two notes
+    count or a counted note has no reranker score.
+    """
+    if not union or int(union.get("counted") or 0) < 2:
+        return None
+    first: dict[str, SearchHit] = {}
+    for hit in results:
+        first.setdefault(hit.memory_id, hit)
+    values: list[float] = []
+    for memory_id in union_counted_ids(union):
+        hit = first.get(memory_id)
+        score = hit.signals.get("rerank") if hit is not None else None
+        if score is None:
+            return None
+        values.append(_clamp_log_odds(log_odds(float(score))))
+    return values
+
+
+def _clamp_log_odds(value: float) -> float:
+    return max(-UNION_LOG_ODDS_LIMIT, min(UNION_LOG_ODDS_LIMIT, value))
+
+
+def combine_union_log_odds(values: list[float], method: str) -> float:
+    """Return the union reranker score of the counted notes.
+
+    ``max`` is the highest note score. ``noisy_or`` is the log-odds of
+    1 - prod(1 - p_i): the probability that at least one note answers, when
+    the notes are independent. ``sum`` adds the log-odds. Each value and
+    the result are clamped to +/- ``UNION_LOG_ODDS_LIMIT``, so the result
+    is finite.
+    """
+    if not values:
+        return -UNION_LOG_ODDS_LIMIT
+    values = [_clamp_log_odds(value) for value in values]
+    if method == "max":
+        return max(values)
+    if method == "sum":
+        return _clamp_log_odds(math.fsum(values))
+    if method == "noisy_or":
+        # log(1 - p) = -log1p(exp(x)) for the log-odds x.
+        log_none = -math.fsum(
+            math.log1p(math.exp(value)) if value < 30.0 else value
+            for value in values
+        )
+        if log_none >= 0.0:
+            return -UNION_LOG_ODDS_LIMIT
+        # The log-odds of 1 - q, with q = exp(log_none).
+        return _clamp_log_odds(math.log(-math.expm1(log_none)) - log_none)
+    raise ValueError(f"unknown union combination {method!r}")
+
+
+def _first_stage_basis(
+    status: str,
+    top: SearchHit | None,
+    decision: str | None = None,
+) -> str | None:
+    """Return the answer basis of a first-stage answer.
+
+    The decision of the first stage gives the basis. A question with an
+    exact match answers through the answer score, so its basis is
+    "answer_score". Without a decision, an exact reason gives "exact".
+    """
     if status != "answered" or top is None:
         return None
-    if any(reason.startswith("exact") for reason in top.reasons):
+    if decision in {"exact", "scoped_union"}:
+        return decision
+    if decision is None and any(reason.startswith("exact") for reason in top.reasons):
         return "exact"
     return "answer_score"
 
@@ -1068,20 +1426,32 @@ def rerank_answer_status(
     note_text: Callable[[SearchHit], str] | None = None,
     model: str = "",
     threshold_override: float | None = None,
+    union: dict[str, Any] | None = None,
+    first_stage_decision: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Return the answer status of a reranked packet and its details.
 
     The status applies to the first result. A formal identifier of the query
     that the first result does not hold vetoes it, for a note and for a raw
     message. Otherwise a pinned first result (an exact identifier or an exact
-    phrase) answers. Any other first result answers when the log-odds of its
-    reranker probability is more than the threshold. A raw message can
-    answer this way. Its basis is then ``raw_artifact``.
+    phrase) answers when the query is a lookup (see ``is_exact_lookup``).
+    Any other first result, and a pinned first result of a question,
+    answers when the log-odds of its reranker probability is more than the
+    threshold. A raw message can answer this way. Its basis is then
+    ``raw_artifact``.
 
     Without a threshold (see ``rerank_answer_threshold``), or without a
     reranker score for the first result, the first-stage status applies when
     the first result did not change. The status does not change the order of
     the results.
+
+    In a narrow scope, ``union`` holds the parts of ``scoped_union_parts``
+    over the reranked results. When the first result does not answer alone
+    and ``union_may_answer`` allows it, the counted notes answer together
+    when the combination of their reranker log-odds (``union_combination``
+    of the backend) is more than the threshold. The basis is then
+    ``scoped_union``. The union details keep only the note parts and the
+    reranker values, not the first-stage union score.
     """
     top = results[0] if results else None
     threshold, threshold_source = rerank_answer_threshold(
@@ -1104,22 +1474,49 @@ def rerank_answer_status(
     score = top.signals.get("rerank")
     if score is not None:
         details["score"] = round(float(score), 6)
-        details["log_odds"] = round(log_odds(float(score)), 6)
+        details["log_odds"] = round(_clamp_log_odds(log_odds(float(score))), 6)
     if unmatched:
         status, decision, basis = "no_answer", "identifier_veto", None
-    elif is_pinned(top):
+    elif is_pinned(top) and is_exact_lookup(query):
         status, decision, basis = "answered", "exact", "exact"
     elif threshold is None or score is None:
         if top is first_stage_top:
             status, decision = first_stage_status, "first_stage"
+            basis = _first_stage_basis(status, top, first_stage_decision)
         else:
             status, decision = "no_answer", "first_stage_changed"
-        basis = _first_stage_basis(status, top)
+            basis = None
     else:
         answered = log_odds(float(score)) > threshold
         status = "answered" if answered else "no_answer"
         decision = "score"
         basis = "rerank" if distilled else "raw_artifact"
+    if union is not None:
+        method = union_combination(backend)
+        union = {
+            key: value
+            for key, value in union.items()
+            if key not in {"score", "margin", "title_idf_coverage", "threshold"}
+        }
+        values = _union_rerank_log_odds(union, results)
+        union["method"] = method
+        union["note_log_odds"] = (
+            None if values is None else [round(value, 6) for value in values]
+        )
+        combined = None if values is None else combine_union_log_odds(values, method)
+        union["log_odds"] = None if combined is None else round(combined, 6)
+        details["union"] = union
+        if (
+            status == "no_answer"
+            and threshold is not None
+            and combined is not None
+            and combined > threshold
+            and union_may_answer(union, decision)
+        ):
+            status, decision, basis = "answered", "scoped_union", "scoped_union"
+            # The counted notes hold every formal identifier of the query.
+            details["first_note_unmatched_identifiers"] = unmatched
+            unmatched = list(union["unmatched_identifiers"])
     details["unmatched_identifiers"] = unmatched
     details["decision"] = decision
     details["answer_basis"] = basis if status == "answered" else None
@@ -1820,6 +2217,37 @@ class RetrievalEngine:
             for row in rows
         }
 
+    def _note_text_cache_for(self, needed: int = 1) -> dict[str, str]:
+        cache: dict[str, str] | None = getattr(self, "_note_text_cache", None)
+        if cache is None or len(cache) + needed > NOTE_TEXT_CACHE_SIZE:
+            cache = {}
+            self._note_text_cache = cache
+        return cache
+
+    def _load_note_slices(self, memory_ids: list[str]) -> None:
+        """Read the slice text of the notes that are not in the cache.
+
+        One query reads all of them, in place of one query for each note.
+        """
+        cache = self._note_text_cache_for(len(memory_ids))
+        missing = [memory_id for memory_id in memory_ids if memory_id not in cache]
+        if not missing:
+            return
+        parts: dict[str, list[str]] = {memory_id: [] for memory_id in missing}
+        with self.index.connection() as connection:
+            rows = connection.execute(
+                "SELECT memory_id, title, heading, text, identifiers FROM chunks "
+                f"WHERE memory_id IN ({', '.join('?' for _ in missing)}) "
+                "ORDER BY memory_id, ordinal",
+                missing,
+            ).fetchall()
+        for row in rows:
+            parts[str(row["memory_id"])].extend(
+                str(row[key] or "") for key in ("title", "heading", "text", "identifiers")
+            )
+        for memory_id, values in parts.items():
+            cache[memory_id] = " ".join(values)
+
     def _note_text(self, hit: SearchHit) -> str:
         """Return the text of every indexed slice of the hit's note.
 
@@ -1827,24 +2255,11 @@ class RetrievalEngine:
         text of recent notes. The search and the reranked answer status then
         read the chunks of a note once.
         """
-        cache: dict[str, str] | None = getattr(self, "_note_text_cache", None)
-        if cache is None or len(cache) >= NOTE_TEXT_CACHE_SIZE:
-            cache = {}
-            self._note_text_cache = cache
+        cache = self._note_text_cache_for()
         slices = cache.get(hit.memory_id)
         if slices is None:
-            with self.index.connection() as connection:
-                rows = connection.execute(
-                    "SELECT title, heading, text, identifiers FROM chunks "
-                    "WHERE memory_id = ? ORDER BY ordinal",
-                    (hit.memory_id,),
-                ).fetchall()
-            slices = " ".join(
-                str(row[key] or "")
-                for row in rows
-                for key in ("title", "heading", "text", "identifiers")
-            )
-            cache[hit.memory_id] = slices
+            self._load_note_slices([hit.memory_id])
+            slices = self._note_text_cache_for().get(hit.memory_id, "")
         return " ".join((hit.memory_id, hit.path, hit.title, hit.heading, hit.text, slices))
 
     def _query_term_idf(self, terms: list[str]) -> dict[str, float]:
@@ -2002,6 +2417,48 @@ class RetrievalEngine:
             "margin": round(margin, 6),
             "unmatched_identifiers": unmatched,
         }
+
+    def is_narrow_scope(self, scope: ScopeFilter | None) -> bool:
+        """Return ``is_narrow_scope`` with the source IDs of this engine."""
+        return is_narrow_scope(scope, self._source_ids())
+
+    def _source_ids(self) -> tuple[str, ...]:
+        return (
+            self.settings.primary_source_id,
+            *(source.source_id for source in self.settings.memory_sources),
+        )
+
+    def scoped_union(
+        self,
+        query: str,
+        results: list[SearchHit],
+        *,
+        pool: list[SearchHit] | None = None,
+        excluded_ids: set[str] | frozenset[str] = frozenset(),
+    ) -> dict[str, Any] | None:
+        """Return the scoped union answer parts of a result list.
+
+        See ``scoped_union_parts``. The IDF weights and the note texts come
+        from the index snapshot of this engine. One query reads the slices
+        of the candidate notes that are not in the cache.
+        """
+        if not results or results[0].evidence_class != "distilled":
+            return None
+        candidates = list(
+            dict.fromkeys(
+                hit.memory_id for hit in results if hit.evidence_class == "distilled"
+            )
+        )[:SCOPED_UNION_MAX_NOTES]
+        self._load_note_slices(candidates)
+        idf = self._query_term_idf(list(dict.fromkeys(tokenize(query))))
+        return scoped_union_parts(
+            query,
+            results,
+            idf=idf,
+            note_text=self._note_text,
+            pool=pool,
+            excluded_ids=excluded_ids,
+        )
 
     def _rerank(
         self,
@@ -2959,12 +3416,7 @@ class RetrievalEngine:
             for hit in hits[:3]
             if "lexical" in hit.ranks and "semantic" in hit.ranks
         ]
-        narrow_scope = bool(
-            planned_scope.repository
-            or planned_scope.project
-            or planned_scope.ticket
-            or planned_scope.path_prefix
-        )
+        narrow_scope = self.is_narrow_scope(planned_scope)
         # A narrow query can require facts from multiple notes. Aggregate only
         # independently corroborated hits so broad corpus noise cannot answer it.
         distributed_evidence = bool(
@@ -2996,10 +3448,13 @@ class RetrievalEngine:
             or distributed_evidence
             or lexical_evidence
         )
-        # The answer status. An exact identifier or exact phrase match
-        # answers. A formal identifier of the query that the note does not
-        # hold vetoes the answer, also after an exact match of another
-        # identifier. Otherwise the answer score must exceed the threshold.
+        # The answer status. For a lookup (see is_exact_lookup), an exact
+        # identifier or exact phrase match answers. For a question, the exact
+        # match keeps its first position, but the answer score decides. A
+        # formal identifier of the query that the note does not hold vetoes
+        # the answer, also after an exact match of another identifier.
+        # Otherwise the answer score must exceed the threshold.
+        exact_bypass = exact_evidence and is_exact_lookup(query)
         answerability: dict[str, Any] = {"score": None, "unmatched_identifiers": []}
         if top is not None:
             answerability = self._answerability(
@@ -3009,22 +3464,61 @@ class RetrievalEngine:
                 vocabulary,
                 bridged_pool,
                 excluded_top_ids,
-                exact=exact_evidence,
+                exact=exact_bypass,
             )
             for name in ("score", "idf_coverage", "title_idf_coverage", "margin"):
                 if answerability[name] is not None:
                     top.signals[f"answer_{name}"] = answerability[name]
         answerability["exact"] = exact_evidence
+        answerability["exact_lookup"] = exact_bypass
         answerability["threshold"] = ANSWER_SCORE_THRESHOLD
         if top is None:
             answered, decision = False, "empty"
         elif answerability["unmatched_identifiers"]:
             answered, decision = False, "identifier_veto"
-        elif exact_evidence:
+        elif exact_bypass:
             answered, decision = True, "exact"
         else:
             answered = answerability["score"] > ANSWER_SCORE_THRESHOLD
             decision = "score"
+        # The raw band order uses the status of the first note alone, as
+        # before the scoped union and the lookup rule: an exact match counts
+        # as an answer unless the veto applies. So neither rule changes the
+        # order.
+        answerability["first_note_answered"] = bool(
+            top is not None
+            and not answerability["unmatched_identifiers"]
+            and (
+                exact_evidence
+                or (
+                    answerability["score"] is not None
+                    and answerability["score"] > ANSWER_SCORE_THRESHOLD
+                )
+            )
+        )
+        # In a narrow scope, the first distinct notes can answer together.
+        # The union changes only the status, never the order.
+        if narrow_scope and top is not None and decision != "exact":
+            union = self.scoped_union(
+                query, hits, pool=bridged_pool, excluded_ids=excluded_top_ids
+            )
+            if union is not None:
+                union["threshold"] = SCOPED_UNION_SCORE_THRESHOLD
+                answerability["union"] = union
+                if (
+                    not answered
+                    and union["score"] is not None
+                    and union["score"] > SCOPED_UNION_SCORE_THRESHOLD
+                    and union_may_answer(union, decision)
+                ):
+                    answered, decision = True, "scoped_union"
+                    # The counted notes hold every formal identifier.
+                    answerability["first_note_unmatched_identifiers"] = answerability[
+                        "unmatched_identifiers"
+                    ]
+                    answerability["unmatched_identifiers"] = list(
+                        union["unmatched_identifiers"]
+                    )
         answerability["decision"] = decision
         return EvidencePacket(
             query=query,

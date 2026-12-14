@@ -1,22 +1,22 @@
 {
-  "contract_sha256": "0670c2aac7e830a9b3e888610c5783ad5ccd392c0f24c7aefb636d288d6e2a7d",
+  "contract_sha256": "dfb6e82862908b46060692b2e33c7d8b8b6e8b003fe5015522609a752bfc7958",
   "providers": {
     "hashed": {
       "bm25_headline": {
         "dev.active_first_rate": 0.8,
-        "dev.answered_precision": 0.798,
-        "dev.answered_rate": 0.99,
-        "dev.mrr_at_10": 0.7694,
-        "dev.ndcg_at_10": 0.8201,
-        "dev.no_answer_accuracy": 0.0125,
-        "dev.recall_at_5": 0.89,
+        "dev.answered_precision": 0.8235,
+        "dev.answered_rate": 0.9917,
+        "dev.mrr_at_10": 0.8036,
+        "dev.ndcg_at_10": 0.8389,
+        "dev.no_answer_accuracy": 0.0091,
+        "dev.recall_at_5": 0.9028,
         "holdout.active_first_rate": 0.7778,
-        "holdout.answered_precision": 0.8301,
-        "holdout.answered_rate": 0.9871,
-        "holdout.mrr_at_10": 0.7767,
-        "holdout.ndcg_at_10": 0.824,
+        "holdout.answered_precision": 0.8405,
+        "holdout.answered_rate": 0.9879,
+        "holdout.mrr_at_10": 0.7903,
+        "holdout.ndcg_at_10": 0.8299,
         "holdout.no_answer_accuracy": 0.0,
-        "holdout.recall_at_5": 0.8677
+        "holdout.recall_at_5": 0.8727
       },
       "categories": {
         "bot_exact_id": {
@@ -68,7 +68,7 @@
           "active_first_rate": null,
           "mrr_at_10": null,
           "ndcg_at_10": null,
-          "no_answer_accuracy": 0.9917,
+          "no_answer_accuracy": 0.9875,
           "recall_at_5": null,
           "restricted_leaks": 0,
           "scope_leaks": 0
@@ -127,6 +127,24 @@
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
+        "scoped_multi_note": {
+          "active_first_rate": null,
+          "mrr_at_10": 0.9833,
+          "ndcg_at_10": 0.9637,
+          "no_answer_accuracy": null,
+          "recall_at_5": 0.9722,
+          "restricted_leaks": 0,
+          "scope_leaks": 0
+        },
+        "scoped_no_answer": {
+          "active_first_rate": null,
+          "mrr_at_10": null,
+          "ndcg_at_10": null,
+          "no_answer_accuracy": 1.0,
+          "recall_at_5": null,
+          "restricted_leaks": 0,
+          "scope_leaks": 0
+        },
         "section_targeting": {
           "active_first_rate": null,
           "mrr_at_10": 0.8397,
@@ -159,7 +177,9 @@
         "paraphrase-09",
         "multi-hop-25",
         "section-targeting-01",
-        "no-answer-110"
+        "no-answer-171",
+        "no-answer-177",
+        "no-answer-219"
       ],
       "headline": {
         "all.active_first_rate": 1.0,
@@ -167,21 +187,21 @@
         "all.scope_leaks": 0,
         "dev.active_first_rate": 1.0,
         "dev.answered_precision": 1.0,
-        "dev.answered_rate": 0.45,
-        "dev.mrr_at_10": 0.9003,
-        "dev.ndcg_at_10": 0.9207,
-        "dev.no_answer_accuracy": 0.9875,
-        "dev.recall_at_5": 0.97,
+        "dev.answered_rate": 0.2917,
+        "dev.mrr_at_10": 0.9169,
+        "dev.ndcg_at_10": 0.9292,
+        "dev.no_answer_accuracy": 0.9864,
+        "dev.recall_at_5": 0.9681,
         "holdout.active_first_rate": 1.0,
-        "holdout.answered_precision": 0.9831,
-        "holdout.answered_rate": 0.3806,
-        "holdout.mrr_at_10": 0.8568,
-        "holdout.ndcg_at_10": 0.8788,
+        "holdout.answered_precision": 0.9792,
+        "holdout.answered_rate": 0.2909,
+        "holdout.mrr_at_10": 0.8625,
+        "holdout.ndcg_at_10": 0.8829,
         "holdout.no_answer_accuracy": 1.0,
-        "holdout.recall_at_5": 0.9387
+        "holdout.recall_at_5": 0.9424
       },
-      "label": "answerability-k79-b0a08fd-gte",
-      "recorded_at": "2026-12-14T14:32:25.216198+00:00"
+      "label": "lookup-rule-gte-max-k217",
+      "recorded_at": "2026-12-14T17:43:48.965708+00:00"
     }
   },
   "reranker": "gte",
