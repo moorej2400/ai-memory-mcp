@@ -485,9 +485,6 @@ Response version 2 reports execution and result kind separately.
 The result kind is `exact`, `ranked`, or `empty`.
 Execution is `complete`, `partial`, or `failed`.
 Coverage reports source availability, semantic lag, processing counts, and observed date bounds.
-In response version 1, a paraphrase answer needs a lexical anchor and a semantic margin above the other results.
-The two conditions together keep an absent answer at `no_answer`.
-
 A `no_answer` status still returns ranked best-effort evidence.
 A warning marks that evidence as leads that require verification.
 
@@ -496,6 +493,129 @@ Each `memory_sync` rebuilds the complete note graph.
 The note graph does not need a separate maintenance rebuild.
 
 Each response version 2 recall result contains `execution`, `result_kind`, `intent`, `query`, `evidence`, `citations`, `relationships`, `reason_codes`, `coverage`, and `warnings`.
+
+## Answer status
+
+The answer status applies to the first result.
+Version 1 of the status means that the first result alone answers the question.
+An answer that needs facts from two or more notes gives `no_answer`, also in a narrow scope.
+The results still contain those notes as leads.
+A later version can combine the IDF coverage of the first two or three notes in a narrow scope.
+
+An exact identifier match or an exact phrase match in the first result gives `answered`.
+A formal identifier in the query that the first result does not contain gives `no_answer`.
+This identifier rule applies to a note and to a raw message.
+For a raw message, the rule also reads the artifact ID, the artifact URI, and the external ID.
+The identifier rule also applies after an exact match of a different identifier.
+
+A formal identifier is a ticket ID, a PR number, a path, a version, an ISO date, an error code, or a `#` number.
+Words that only look like identifiers are not formal identifiers.
+Examples are `CI/CD`, `read/write`, `24/7`, `UTF-8`, `tier-1`, `3rd`, `30s`, `2GB`, `3pm`, `Q3`, `09:00`, and `p99`.
+A version matches with or without the `v` prefix.
+A PR number also matches `PR 42`, `PR#42`, `pull request 42`, and `#42`.
+
+For other queries, an answer score of the first result sets the status.
+The score has three parts:
+
+- `idf_coverage`: the share of the query term weight that the first note contains. The weight of a term is its BM25+ IDF over the active indexed notes.
+- `title_idf_coverage`: the same share for the title of the first note. Its weight in the score is 0.5.
+- `margin`: the score lead of the first result over the first result from a different note. Its weight in the score is 1.0. A negative lead counts as 0.
+
+The status is `answered` when the score is more than `ANSWER_SCORE_THRESHOLD` in `src/ai_memory_mcp/retrieval.py`.
+The threshold is the score of the dev `no_answer` case at rank 79 of 80, from low to high.
+The calibration uses the evaluation contract with the hashed provider and no reranker.
+The weights and the threshold do not use word lists, so the rule does not depend on one language.
+A change to the score, the cases, or the ranking needs a new calibration of the threshold.
+
+The rank 79 of 80 is a split-conformal threshold with alpha 2/81.
+With this threshold, the holdout no-answer accuracy is less than 0.95 in approximately 10% of the possible case sets.
+With the earlier rank 77, that chance was approximately 32%.
+The strict threshold decreases the answered rate.
+Compared with rank 77, the dev answered rate decreases by 0.03 without a reranker, 0.06 with `gte`, and 0.11 with `qwen`.
+
+A common word has a small IDF, so it adds little to the score.
+A query word that no active note contains has the weight 0.
+No note can contain such a word, so the word cannot separate an answer from a near miss.
+A word counts as contained when the note has the word or a word with the same light stem.
+The document frequency uses the same light stem rule.
+Only active notes count, and notes in the archive sources do not count.
+
+When no result from a different note exists, the margin is 0.
+Thus, a scope with one note or a query with one result does not get the full fusion score as a margin.
+In such a scope, a note needs almost full word coverage and a title that matches part of the query.
+
+The threshold comes from the evaluation fixture corpus.
+The IDF of a rare word increases with the number of notes, but the IDF of a common word does not.
+Thus, the threshold does not transfer exactly to a vault of a different size.
+Without a reranker, the answer status is a conservative fallback.
+A reranker configuration gives a higher answered rate at the same no-answer accuracy.
+
+The answer score does not move a raw message before a note.
+The order of notes and raw messages uses a separate ranking status from the older word-overlap rule.
+When the answer status is `no_answer`, the raw messages stay in the list as leads after the notes.
+Without a reranker, a raw message at rank 1 gives `answered` only for an exact identifier match or an exact phrase match.
+A note at a lower rank does not change the status of a raw message at rank 1.
+
+The engine diagnostics show the score and its parts in `answerability`.
+The `decision` field tells which rule set the status: `exact`, `identifier_veto`, `score`, `raw_lead`, or `empty`.
+With a reranker, the values `first_stage` and `first_stage_changed` are also possible.
+The `first_result` field tells if the first result is a note (`markdown`) or a raw message (`raw`).
+The signals of the first hit also contain the score and its parts.
+An exact match sets the status without the score, so the score parts are then `null`.
+
+The value of `answer_basis` in `answerability` tells why the status is `answered`.
+The values are `exact`, `answer_score`, `rerank`, and `raw_artifact`.
+The value is `null` when the status is `no_answer`.
+The `answer_basis` value is in the diagnostics only.
+The recall response schema does not change.
+
+The digest-only `retrieval.jsonl` log does not contain query words.
+In this log, the lists `unmatched_identifiers` and `unmatched_query_concepts` change to counts with the suffix `_count`.
+The opt-in query log keeps the full lists.
+
+### Answer status with a reranker
+
+With the `gte` or `qwen` reranker, the reranker score of the first result sets the status.
+The service sets the status after the reranker changes the order.
+The reranker gives a probability from 0 to 1 for each result.
+For `gte`, a sigmoid function changes the model logit to a probability.
+For `qwen`, the probability is the probability of the answer `yes`.
+
+The answer threshold uses the log-odds of the probability, log(p / (1 - p)).
+For `gte`, the log-odds is the model logit.
+For `qwen`, the log-odds is the logit of `yes` minus the logit of `no`.
+The `qwen` model gives probabilities very near 1, such as 0.998 and 0.9999.
+A probability with four decimals cannot keep these values apart, but the log-odds can.
+The log-odds has the same order as the probability, so the calibration result is the same.
+
+The reranker scores each result in its window that is not pinned.
+A pinned result has an exact identifier match or an exact phrase match.
+A pinned first result gives `answered`, as without a reranker.
+The formal identifier rule also applies to a pinned note and to a pinned raw message.
+A superseded-note redirect and a multi-hop bridge result get a score at their first-stage position.
+The reranker scores a single result also, so the first result always has a score or a pin.
+
+The status is `answered` when the log-odds is more than the threshold of the backend.
+A formal identifier in the query that the first result does not contain gives `no_answer`.
+The thresholds are in `RERANK_ANSWER_THRESHOLDS` in `src/ai_memory_mcp/retrieval.py`.
+Each threshold uses the same rank 79 of 80 rule on the dev `no_answer` cases.
+The calibration uses the default model of each backend.
+
+A different model in `AI_MEMORY_RERANKER_MODEL` does not use the calibrated threshold.
+For such a model, the first-stage answer status applies when the first result did not change.
+When the reranker changes the first result, the status is then `no_answer`.
+`AI_MEMORY_RERANK_ANSWER_THRESHOLD` sets a threshold in log-odds for any model.
+The [configuration guide](configuration.md) describes this setting.
+
+The same threshold applies to a raw message at rank 1.
+Thus, a raw message can give `answered` when the reranker gives it a high score.
+The result then keeps the evidence class `raw` and the raw artifact warning.
+The value of `answer_basis` is then `raw_artifact`.
+
+When the reranker is not available or fails, the answer score without a reranker sets the status.
+A runtime error of the model and a wrong number of scores have the same effect.
+The `answerability` diagnostics show the reranker part in `rerank`.
+This part has the backend, the threshold and its source, the probability, the log-odds, and the first-stage status.
 
 ## Research sources
 

@@ -145,6 +145,7 @@ Only the independent Graphify Codebase skill uses this runtime.
 | `AI_MEMORY_RERANKER_MODEL` | Empty | Sets a different model identifier or local model path for the selected reranker. |
 | `AI_MEMORY_MLX_MEMORY_LIMIT_MB` | `4096` | Sets the MLX memory limit in MB for the `qwen` reranker. The range is 512 through 65536. |
 | `AI_MEMORY_RERANK_DEPTH` | `20` | Sets the number of first-stage results that the reranker reorders. The range is 2 through 25. |
+| `AI_MEMORY_RERANK_ANSWER_THRESHOLD` | Empty | Sets the answer threshold of the reranker in log-odds. The range is -50 through 50. |
 | `AI_MEMORY_MODEL_HOST` | `auto` | Selects where the reranker model runs: `auto` or `off`. |
 | `AI_MEMORY_MODEL_HOST_IDLE_SECONDS` | `900` | Sets the idle time before the model host stops. The range is 10 through 86400. |
 | `AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS` | `20` | Sets the time limit of one model host request, including the host start. The range is 1 through 300. |
@@ -176,8 +177,11 @@ See [Query Logging](query-logging.md) for setup, record fields, and failure limi
 
 The default reranker value `none` keeps the first-stage order.
 The other values score notes and raw messages together with a local model.
-The reranker only changes the order of results.
-It does not change `answer_status` or the relevance gates.
+The reranker changes the order of results.
+The reranker score of the first result also sets `answer_status`.
+Each backend has a calibrated answer threshold.
+With a reranker, a raw message at rank 1 can give `answered`.
+See [Answer status with a reranker](architecture.md#answer-status-with-a-reranker).
 Results with an exact identifier or an exact phrase match stay at the top.
 Superseded-note redirects and multi-hop bridge results keep their first-stage positions.
 
@@ -237,6 +241,19 @@ The value limits the MLX memory, the MLX buffer cache, and the wired memory.
 The reranker scores in small batches, so that one request stays in the limit.
 Do not increase the value unless a larger model needs more memory.
 A change to the value restarts the model host at the next recall.
+
+The answer status with a reranker uses a threshold for the reranker score of the first result.
+The project calibrated one threshold for the default model of each backend.
+A different model in `AI_MEMORY_RERANKER_MODEL` does not use that threshold.
+For such a model, the answer status without a reranker applies, also after the reranker changes the order.
+`AI_MEMORY_RERANK_ANSWER_THRESHOLD` sets a threshold for any model, also for the default model.
+The value is in log-odds: 0 is the probability 0.5, and 4.6 is the probability 0.99.
+
+An 8-bit conversion gives scores that are different from the bf16 scores.
+Thus, an 8-bit conversion of the `qwen` model also uses the answer status without a reranker.
+The dev `no_answer` cases of the retrieval evaluation can give a calibrated threshold for a different model.
+The [retrieval evaluation guide](../benchmarks/eval/README.md) describes these cases.
+A change to `AI_MEMORY_RERANK_ANSWER_THRESHOLD` does not restart the model host.
 
 A relative path in `AI_MEMORY_RERANKER_MODEL` or `AI_MEMORY_MCP_STATE_DIR` starts from the working directory of the server.
 The server changes a relative path to an absolute path when it starts.

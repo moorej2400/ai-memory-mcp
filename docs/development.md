@@ -45,7 +45,7 @@ The benchmark lock detects a contract change.
 ## Run the retrieval evaluation gate
 
 The graded retrieval evaluation is the regression gate for ranking work.
-It has 293 graded queries with a fixed dev and holdout split.
+It has 388 graded queries with a fixed dev and holdout split.
 It compares the production recall pipeline with a plain BM25 baseline.
 
 Run the gate:
@@ -63,10 +63,10 @@ On Windows, run this command:
 The command exits with 1 when the gate fails.
 The gate fails when restricted content or out-of-scope content leaks.
 The gate also fails when the no-answer accuracy is less than 0.95 on the dev split, the holdout split, or all cases.
-At this time, one holdout no-answer case fails, so the gate fails.
-The retrieval evaluation guide describes this open item.
 A headline metric that falls more than 0.02 below the baseline also fails the gate.
 These rules apply to each configuration.
+
+The retrieval evaluation guide lists the current gate result of each configuration.
 
 With `--reranker gte` or `--reranker qwen`, the gate also compares production with the BM25 baseline.
 Without a reranker, the report shows the BM25 comparison, but the comparison does not fail the gate.
