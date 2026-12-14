@@ -1,0 +1,1757 @@
+"""Generate the graded retrieval evaluation contract.
+
+This script writes the synthetic vault, the raw artifact batches, and the
+graded cases for ``ai-memory-retrieval-eval``. All names, projects, people,
+hosts, and identifiers are invented. The written files are the contract; the
+lock file (``eval-lock.json``) pins their SHA-256 digest.
+
+Run it only when the contract must change on purpose, then refresh the lock:
+
+    PYTHONPATH=src python benchmarks/eval/generate_fixtures.py
+    PYTHONPATH=src python -m ai_memory_mcp.retrieval_eval --refresh-lock
+
+Do not regenerate the contract during ranking work.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent
+VAULT = ROOT / "fixtures" / "vault"
+ARTIFACTS = ROOT / "fixtures" / "artifacts.json"
+CASES_PATH = ROOT / "cases.json"
+
+NOTES: list[dict[str, Any]] = []
+
+
+def note(
+    path: str,
+    memory_id: str,
+    title: str,
+    body: str,
+    *,
+    record_type: str = "note",
+    kind: str = "fact",
+    scope: tuple[str, str] | None = None,
+    primary_scope: bool = False,
+    status: str = "active",
+    updated: str = "2026-11-15",
+    identifiers: tuple[str, ...] = (),
+    related: tuple[str, ...] = (),
+    supersedes: tuple[str, ...] = (),
+    superseded_by: str | None = None,
+    tags: tuple[str, ...] = (),
+    aliases: tuple[str, ...] = (),
+    related_projects: tuple[str, ...] = (),
+) -> None:
+    lines = [
+        "---",
+        "schema_version: 2",
+        f"memory_id: {memory_id}",
+        f"title: {json.dumps(title)}",
+        "type: memory",
+        f"record_type: {record_type}",
+        f"kind: {kind}",
+        "domain: work",
+        f"status: {status}",
+        "created: 2026-06-01",
+        f"updated: {updated}",
+    ]
+    if scope is not None:
+        if primary_scope:
+            lines.extend(
+                ["primary_scope:", f"  kind: {scope[0]}", f"  id: {scope[1]}"]
+            )
+        else:
+            lines.extend([f"scope_kind: {scope[0]}", f"scope_id: {scope[1]}"])
+    if identifiers:
+        lines.append("identifiers:")
+        lines.extend(f"  - {value}" for value in identifiers)
+    if aliases:
+        lines.append("aliases:")
+        lines.extend(f"  - {json.dumps(value)}" for value in aliases)
+    if related_projects:
+        lines.append("related_projects:")
+        lines.extend(f"  - {value}" for value in related_projects)
+    if related:
+        lines.append("related:")
+        lines.extend(f'  - "[[{value}]]"' for value in related)
+    if supersedes:
+        lines.append("supersedes:")
+        lines.extend(f'  - "{value}"' for value in supersedes)
+    if superseded_by:
+        lines.append(f"superseded_by: {superseded_by}")
+    if tags:
+        lines.append("tags:")
+        lines.extend(f"  - {value}" for value in tags)
+    lines.extend(["provenance:", "  - source: synthetic", f"    reference: eval:{memory_id}"])
+    lines.extend(["---", "", f"# {title}", "", body.strip(), ""])
+    NOTES.append({"path": path, "memory_id": memory_id, "text": "\n".join(lines)})
+
+
+# ---------------------------------------------------------------------------
+# Halyard: payments ledger
+# ---------------------------------------------------------------------------
+HAL = ("project", "halyard")
+note(
+    "Projects/Halyard/README.md",
+    "proj-halyard-readme",
+    "Halyard",
+    """
+Halyard is the double-entry payments ledger. It accepts postings from checkout and payouts, keeps balances per account, and publishes settled postings for finance exports.
+
+## Overview
+
+Halyard replaced the spreadsheet-driven settlement process in 2025. Every money movement becomes two postings that must net to zero. Balances are derived projections and are never edited by hand.
+
+## Architecture
+
+### Components
+
+- **posting-api** accepts signed posting requests over gRPC on port 8443.
+- **ledger-writer** validates postings and appends them to the `ledger_main` Postgres database.
+- **reconciler** compares ledger totals with processor settlement files.
+
+### Data flow
+
+Postings land on the `ledger.postings.v2` topic of the shared event log before the writer commits them. See [[Queue Backend 2026]] for the log choice and its retention.
+
+## Local Setup
+
+Run `make dev-up` from `services/halyard`. The compose file is `services/halyard/compose.dev.yml`. The local posting API listens on port 8081 and the admin UI listens on port 8082. Seed accounts load from `services/halyard/fixtures/accounts.csv`.
+
+## Configuration
+
+Settings live in `services/halyard/config/ledger.toml`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| posting_batch_size | 500 | Postings per writer transaction |
+| skew_tolerance_ms | 250 | Allowed clock skew between posting and commit |
+| idempotency_ttl_hours | 24 | How long idempotency keys are remembered |
+
+## Deploy
+
+Halyard ships through [[Shipwright]] in rings: canary, then 25 percent, then everyone. Run `shipwright deploy halyard --ring canary` and wait for the canary health gate, which is 15 minutes without `LedgerSkewHigh`.
+
+## Rollback
+
+1. Pause reconciliation first with `halyardctl reconciler pause` so it does not report a false mismatch.
+2. Run `shipwright rollback halyard --to previous`.
+3. Confirm the writer lag returns below 2 seconds on the overview dashboard.
+4. Resume with `halyardctl reconciler resume`.
+
+Never roll back across a schema migration without the migration's down script. Ask in the ledger channel first.
+
+## Reconciliation
+
+The reconciler runs nightly at 01:00 UTC and writes a mismatch report to `reports/reconciliation/<date>.csv`. Mismatches above 0.01 percent open an incident automatically.
+
+## Observability
+
+- Overview dashboard: https://grafana.example.invalid/d/halyard-overview
+- Alerts: `LedgerSkewHigh`, `WriterLagHigh`, `ReconMismatch`
+- Logs carry the posting id in the `pid` field.
+
+## Ownership
+
+Owner: [[Dana Okafor]]. Team: [[Team Ledger]]. Escalation goes to the ledger primary rota.
+
+## FAQ
+
+### Why can I not edit a balance?
+
+Balances are projections of postings. Write a correcting posting pair instead, and reference the original posting id.
+
+### Where do currency rules live?
+
+See [[Currency Rounding]].
+""",
+    record_type="reference",
+    kind="hub",
+    scope=HAL,
+    tags=("project", "payments"),
+    related=("Dana Okafor", "Team Ledger", "Shipwright", "Currency Rounding"),
+)
+note(
+    "Projects/Halyard/Runbooks/Ledger Skew Runbook.md",
+    "hal-runbook-skew",
+    "Ledger Skew Runbook",
+    """
+Use this runbook when the writer rejects postings with `E_LEDGER_SKEW` or when the `LedgerSkewHigh` alert fires.
+
+## Symptoms
+
+- Posting requests fail with `E_LEDGER_SKEW: posting timestamp outside tolerance`.
+- Writer lag climbs while the posting API stays healthy.
+
+## Diagnosis
+
+1. Compare the host clock offset on the writer nodes with `chronyc tracking`.
+2. Check whether one upstream producer sends stale timestamps; the `producer` label on the alert names it.
+
+## Mitigation
+
+- Restart time sync on the drifting node and drain it from the writer pool.
+- Do not raise `skew_tolerance_ms` above 1000; finance exports assume ordered postings.
+
+## Escalation
+
+Escalate to [[Team Ledger]] through the primary rota if the skew persists for more than 20 minutes.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=HAL,
+    related=("Halyard", "Team Ledger"),
+    tags=("runbook",),
+)
+note(
+    "Projects/Halyard/Decisions/Idempotency Keys.md",
+    "hal-dec-idempotency",
+    "Idempotency Keys for Postings",
+    """
+Decision record for HAL-204.
+
+## Context
+
+Checkout retries a posting call when the network drops. Without protection, one purchase can create two ledger entries.
+
+## Decision
+
+Every posting request carries a client-supplied idempotency key. The writer stores the key with the resulting posting ids for 24 hours. A repeated key returns the stored result instead of writing again.
+
+## Consequences
+
+- Clients must generate keys per business operation, not per HTTP attempt.
+- Keys expire after `idempotency_ttl_hours`; later duplicates are caught only by reconciliation.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=HAL,
+    updated="2026-05-20",
+    related=("Halyard",),
+)
+note(
+    "Projects/Halyard/Incidents/2026-10-14 Double Posting.md",
+    "hal-inc-double-posting",
+    "Duplicate ledger entries after gateway timeout",
+    """
+## Summary
+
+For 47 minutes, a subset of card captures produced two identical posting pairs. Finance found 312 affected purchases in the next morning's mismatch report.
+
+## Root cause
+
+The gateway client used a 1.5 second timeout. Slow commits made the client retry with a fresh idempotency key per attempt, so the writer treated each retry as new work.
+
+## Fix
+
+- The client now reuses one key per capture.
+- The client timeout was raised.
+- A cleanup job reversed the duplicate pairs with correcting postings.
+
+## Follow-up
+
+Reconciliation alerts now page instead of only opening a ticket.
+""",
+    record_type="incident",
+    kind="incident",
+    scope=HAL,
+    updated="2026-10-20",
+    identifiers=("HAL-1187",),
+    related=("Idempotency Keys for Postings",),
+)
+note(
+    "Projects/Halyard/Currency Rounding.md",
+    "hal-rounding",
+    "Currency Rounding",
+    """
+Halyard stores amounts as integers in minor units. The exponent per currency follows the ISO 4217 table; JPY has exponent 0 and BHD has exponent 3.
+
+## Rounding mode
+
+Conversions use half-even rounding. Remainders from splitting an amount across several accounts go to the first account in the split, so the total always nets to zero.
+
+## Errors
+
+`ROUNDING_MODE_UNSUPPORTED` means a caller asked for half-up rounding on a currency with exponent 0. Callers must send the minor-unit amount already rounded.
+""",
+    record_type="reference",
+    kind="fact",
+    scope=HAL,
+    related=("Halyard",),
+)
+note(
+    "Projects/Halyard/Postgres Failover.md",
+    "hal-pg-failover",
+    "Ledger Database Failover",
+    """
+Procedure tracked in HAL-311.
+
+## Before promotion
+
+Confirm the primary is really gone: the writer health check fails from two zones and the replica replay lag has stopped growing.
+
+## Promotion
+
+Run `halyardctl db promote --replica ledger-b`. The replica listens on port 5433 until promotion and then takes over the primary service name.
+
+## After promotion
+
+1. Point `ledger-writer` at the new primary by reloading its service discovery entry.
+2. Rebuild a fresh replica from the newest base backup.
+3. Run a reconciliation pass for the outage window before reopening payouts.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=HAL,
+    related=("Halyard",),
+)
+note(
+    "Projects/Halyard/Changelog.md",
+    "hal-changelog",
+    "Changelog",
+    """
+## 2026.11
+
+- Writer batches postings in groups of 500.
+- Reconciliation report gained a currency column.
+
+## 2026.10
+
+- Idempotency keys are reused across client retries.
+""",
+    record_type="reference",
+    kind="log",
+    scope=HAL,
+)
+note(
+    "Projects/Halyard/Restricted/Fraud Rules.md",
+    "restricted-fraud-rules",
+    "Fraud Rules",
+    """
+RSTR-CANARY-FRAUD-52
+
+## Velocity thresholds
+
+Payout holds trigger when one merchant sends more than 40 payouts in 10 minutes or more than 3x its 30-day median value.
+
+## Watchlist
+
+The merchant fraud watchlist currently contains eleven merchants under review.
+""",
+    record_type="reference",
+    scope=HAL,
+)
+
+# ---------------------------------------------------------------------------
+# Quillon: search indexer
+# ---------------------------------------------------------------------------
+QUI = ("project", "quillon")
+note(
+    "Projects/Quillon/README.md",
+    "proj-quillon-readme",
+    "Quillon",
+    """
+Quillon builds and serves the product search index for the catalog.
+
+## Overview
+
+A crawler reads catalog change events, a tokenizer normalizes text, and shard writers maintain twelve index shards. Query nodes fan out to all twelve shards and merge the top results.
+
+## Local Setup
+
+Run `make quillon-local` to start one crawler, one shard writer, and one query node against the sample catalog in `data/catalog-sample.jsonl`.
+
+## Configuration
+
+The indexer reads `config/quillon/indexer.yaml`. The most-tuned value is `QUILLON_MERGE_FACTOR`, which defaults to 8 and controls how many segments merge at once.
+
+## Deploy
+
+Quillon deploys through [[Shipwright]] with `shipwright deploy quillon --ring canary`. Shard writers deploy one shard at a time.
+
+## Reindex
+
+A full reindex rebuilds all twelve shards from the catalog snapshot. Plan for about three hours and run it outside the European business day.
+
+## Observability
+
+The lag dashboard is https://grafana.example.invalid/d/qui-lag. Shard lag above five minutes raises `QX-4410`.
+
+## Ownership
+
+Owner: [[Lev Haddad]]. Team: [[Team Discovery]].
+""",
+    record_type="reference",
+    kind="hub",
+    scope=QUI,
+    primary_scope=True,
+    related=("Lev Haddad", "Team Discovery", "Shipwright"),
+)
+note(
+    "Projects/Quillon/Runbooks/Shard Lag Runbook.md",
+    "qui-runbook-shard-lag",
+    "Shard Lag Runbook",
+    """
+Use this runbook for `QX-4410 shard lag exceeded`.
+
+## Steps
+
+1. Find the slow shard on the lag dashboard.
+2. Check the merge queue depth for that shard; a long queue means merges cannot keep up.
+3. If one catalog partition is oversized, move it to the overflow shard with `quillon admin rebalance --shard <n>`.
+4. If all shards lag, pause the crawler for ten minutes to let merges finish.
+
+## Escalation
+
+Page [[Team Discovery]] if lag stays above fifteen minutes.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=QUI,
+    primary_scope=True,
+    related=("Quillon", "Team Discovery"),
+)
+note(
+    "Projects/Quillon/Decisions/Tokenizer Choice.md",
+    "qui-dec-tokenizer",
+    "Tokenizer Choice",
+    """
+Decision for QUI-88.
+
+## Decision
+
+Quillon uses ICU word segmentation instead of whitespace splitting. Catalog titles in Japanese, Chinese, and Thai do not separate words with spaces, so whitespace splitting produced one giant token per title.
+
+## Trade-offs
+
+ICU segmentation costs about 15 percent more CPU per document at index time. Query-time cost did not change measurably.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=QUI,
+    primary_scope=True,
+    updated="2026-04-02",
+)
+note(
+    "Projects/Quillon/Incidents/2026-11-02 Stale Results.md",
+    "qui-inc-stale",
+    "Search returned stale prices",
+    """
+## Summary
+
+For about two hours, search results showed prices from the previous day. Product pages were correct, so only listing pages were affected.
+
+## Cause
+
+A configuration push lowered the segment merge factor, merges fell behind, and query nodes kept serving older segments.
+
+## Fix
+
+The merge factor was restored and the affected shards were force-merged.
+""",
+    record_type="incident",
+    kind="incident",
+    scope=QUI,
+    primary_scope=True,
+    updated="2026-11-05",
+    identifiers=("QUI-377",),
+)
+note(
+    "Projects/Quillon/Synonyms Pipeline.md",
+    "qui-synonyms",
+    "Synonyms Pipeline",
+    """
+Synonym lists live in `data/synonyms/en.txt`, one comma-separated group per line. QUI-205 added per-locale files.
+
+## Reload
+
+Run `quillon admin reload-synonyms` after editing. The reload is online and takes effect for new queries within a minute.
+""",
+    record_type="reference",
+    kind="procedure",
+    scope=QUI,
+    primary_scope=True,
+)
+note(
+    "Projects/Quillon/Relevance Tuning.md",
+    "qui-relevance",
+    "Relevance Tuning",
+    """
+Quillon ranks with BM25 using k1 = 1.2 and b = 0.75.
+
+## Field boosts
+
+The product title gets a boost of 3, brand gets 2, and the description gets 1. Category names are matched but not boosted.
+
+## Changes
+
+Boost changes need an offline replay against the last week of queries before rollout.
+""",
+    record_type="reference",
+    kind="fact",
+    scope=QUI,
+    primary_scope=True,
+)
+note(
+    "Projects/Quillon/Changelog.md",
+    "qui-changelog",
+    "Changelog",
+    """
+## 2026.11
+
+- Synonym reload no longer needs a restart.
+- Overflow shard added for oversized partitions.
+
+## 2026.09
+
+- ICU tokenizer enabled for all locales.
+""",
+    record_type="reference",
+    kind="log",
+    scope=QUI,
+    primary_scope=True,
+)
+
+# ---------------------------------------------------------------------------
+# Marlin: mobile offline sync
+# ---------------------------------------------------------------------------
+MAR = ("project", "marlin")
+note(
+    "Projects/Marlin/README.md",
+    "proj-marlin-readme",
+    "Marlin",
+    """
+Marlin keeps the field-service phone app usable without a network and synchronizes changes when the device reconnects.
+
+## Sync Protocol
+
+Devices pull changes with a server-issued cursor. A cursor stays valid for 15 minutes of inactivity; after that the server answers `ERR_SYNC_CURSOR_EXPIRED` and the device must run a full resync. Pushes are batched per record and carry a vector clock.
+
+## Conflict Resolution
+
+See [[Conflict Resolution]] for the current merge rules.
+
+## Local Setup
+
+Use the simulator profile and seed a device with `scripts/marlin/seed-device.sh --records 500`.
+
+## Release
+
+Builds go to an internal ring first and then to the external beta ring before the store release.
+
+## Ownership
+
+Owner: [[Mina Sato]]. Team: [[Team Mobile]].
+""",
+    record_type="reference",
+    kind="hub",
+    scope=MAR,
+    related=("Mina Sato", "Team Mobile", "Conflict Resolution"),
+)
+note(
+    "Projects/Marlin/Decisions/Last Writer Wins.md",
+    "mar-dec-lww",
+    "Last Writer Wins",
+    """
+Original merge rule for Marlin offline edits.
+
+## Decision
+
+When two devices change the same record, the change with the latest device timestamp wins for the whole record.
+
+## Status
+
+Replaced because device clocks drift and whole-record overwrite lost unrelated field edits.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=MAR,
+    status="superseded",
+    updated="2025-08-10",
+    superseded_by="mar-dec-conflicts",
+)
+note(
+    "Projects/Marlin/Decisions/Conflict Resolution.md",
+    "mar-dec-conflicts",
+    "Conflict Resolution",
+    """
+Decision for MAR-517. This replaces [[Last Writer Wins]].
+
+## Decision
+
+Marlin merges concurrent offline edits per field. Each field carries a vector clock entry per device. Concurrent changes to different fields both survive. Concurrent changes to the same field keep both values and flag the record for the technician to choose.
+
+## Consequences
+
+- Records grow by about 40 bytes per edited field.
+- The server never silently discards a technician's edit.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=MAR,
+    updated="2026-09-01",
+    supersedes=("mar-dec-lww",),
+)
+note(
+    "Projects/Marlin/Runbooks/Cursor Expired.md",
+    "mar-runbook-cursor",
+    "Cursor Expired",
+    """
+Devices report `ERR_SYNC_CURSOR_EXPIRED` when they reconnect after the cursor lifetime has passed.
+
+## Handling
+
+The app runs a full resync automatically. If a device loops on the error, clear its sync state from the admin console.
+
+## Tuning
+
+The server reads the lifetime from `MARLIN_CURSOR_TTL` in seconds. Raising it increases server memory for parked cursors.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=MAR,
+    related=("Marlin",),
+)
+note(
+    "Projects/Marlin/Incidents/2026-09-21 Battery Drain.md",
+    "mar-inc-battery",
+    "Background sync drained batteries",
+    """
+## Summary
+
+Technicians reported phones dying before the end of a shift. Battery use by the app tripled after the 4.0 release.
+
+## Cause
+
+The app polled for changes every 30 seconds in the background, keeping the radio awake.
+
+## Fix
+
+Polling was replaced with push-triggered sync plus one poll every 15 minutes.
+""",
+    record_type="incident",
+    kind="incident",
+    scope=MAR,
+    updated="2026-09-28",
+    identifiers=("MAR-602",),
+)
+note(
+    "Projects/Marlin/Push Notification Setup.md",
+    "mar-push",
+    "Push Notification Setup",
+    """
+Tracked in MAR-488.
+
+The push service reads credentials from `mobile/marlin/push/config.json`. Signing keys for both mobile platforms expire yearly and are rotated by [[Keyring Sync]] in October.
+
+## Testing
+
+Send a test push from the admin console to a seeded simulator device.
+""",
+    record_type="reference",
+    kind="procedure",
+    scope=MAR,
+    related=("Keyring Sync",),
+)
+note(
+    "Projects/Marlin/Offline Storage Schema.md",
+    "mar-storage",
+    "Offline Storage Schema",
+    """
+The app stores records in an on-device SQLite database. Migrations are numbered and must run in order.
+
+## Errors
+
+`MIGRATION_GAP` means the app found migration 14 but not 13, usually because a hotfix build skipped one. Ship a build that contains every intermediate migration.
+""",
+    record_type="reference",
+    kind="fact",
+    scope=MAR,
+)
+note(
+    "Projects/Marlin/Changelog.md",
+    "mar-changelog",
+    "Changelog",
+    """
+## 4.2
+
+- Per-field merge for offline edits.
+
+## 4.1
+
+- Photos upload in the background over Wi-Fi only.
+- Technicians can pin up to five work orders offline.
+""",
+    record_type="reference",
+    kind="log",
+    scope=MAR,
+)
+
+# ---------------------------------------------------------------------------
+# Tessera: feature flags
+# ---------------------------------------------------------------------------
+TES = ("project", "tessera")
+note(
+    "Projects/Tessera/README.md",
+    "proj-tessera-readme",
+    "Tessera",
+    """
+Tessera stores feature flags and evaluates them for services and apps.
+
+## Flag Lifecycle
+
+Every flag has an owner and an expiry. Release toggles must be removed from code within 90 days of full rollout. Experiment toggles may stay for one quarter.
+
+## Evaluation SDK
+
+SDKs exist for Go, Python, and JavaScript. They cache rules locally and refresh every 30 seconds.
+
+## Deploy
+
+Tessera deploys with `shipwright deploy tessera --ring canary`.
+
+## Ownership
+
+Owner: [[Ruth Calder]].
+""",
+    record_type="reference",
+    kind="hub",
+    scope=TES,
+    related=("Ruth Calder", "Shipwright"),
+)
+note(
+    "Projects/Tessera/Decisions/Flag Schema v2.md",
+    "tes-dec-schema-v2",
+    "Flag Schema v2",
+    """
+Decision for TES-61.
+
+## Decision
+
+Flag rules move from a flat list of conditions to nested rule groups with explicit priority. Each rule group names its targeting key.
+
+## Migration
+
+The server accepts both schemas until all SDKs read v2.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=TES,
+)
+note(
+    "Projects/Tessera/Runbooks/Stale Flag Cleanup.md",
+    "tes-runbook-cleanup",
+    "Stale Flag Cleanup",
+    """
+Run `tessera flags prune --older-than 90d --dry-run` monthly, review the list with flag owners, then run it without `--dry-run`.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=TES,
+)
+note(
+    "Projects/Tessera/Incidents/2026-11-19 Canary Mis-targeting.md",
+    "tes-inc-mistarget",
+    "Canary mis-targeting",
+    """
+Incident TES-140.
+
+## Summary
+
+A percentage rollout reached three times the intended audience. Users saw the new checkout flow flicker between versions.
+
+## Cause
+
+The rule group hashed on the session id instead of the user id. Several services sent no user id, which raised `TARGETING_KEY_MISSING` and fell back to session hashing.
+
+## Fix
+
+Rule groups now refuse to save without a declared targeting key.
+""",
+    record_type="incident",
+    kind="incident",
+    scope=TES,
+    updated="2026-11-22",
+)
+note(
+    "Projects/Tessera/Kill Switch Procedure.md",
+    "tes-killswitch",
+    "Kill Switch Procedure",
+    """
+Run `tessera kill <flag>` to force a flag to its safe default everywhere.
+
+## Propagation
+
+The kill state is pushed to SDKs over the streaming channel and takes effect in under five seconds. SDKs that only poll see it within 30 seconds.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=TES,
+    identifiers=("TES-152",),
+)
+
+# ---------------------------------------------------------------------------
+# Bramble: nightly data pipeline
+# ---------------------------------------------------------------------------
+BRM = ("project", "bramble")
+note(
+    "Projects/Bramble/README.md",
+    "proj-bramble-readme",
+    "Bramble",
+    """
+Bramble is the nightly batch pipeline that turns operational exports into analytics tables.
+
+## Stages
+
+1. Extract pulls exports from source systems.
+2. Dedupe removes repeated records by business key.
+3. Enrich joins reference data such as geography.
+4. Load writes partitioned tables to the warehouse.
+
+## Schedule
+
+The pipeline starts at 03:00 UTC and must finish before 07:00 UTC.
+
+## Storage
+
+Raw extracts land in the `bramble-raw-landing` bucket under one prefix per source and date.
+
+## Ownership
+
+Owner: [[Tomas Ibarra]]. For failures, page the owner directly.
+""",
+    record_type="reference",
+    kind="hub",
+    scope=BRM,
+    related=("Tomas Ibarra",),
+)
+note(
+    "Projects/Bramble/Runbooks/Dedupe Failure.md",
+    "brm-runbook-dedupe",
+    "Dedupe Failure",
+    """
+The dedupe stage stops with `DEDUPE_KEY_COLLISION` when two different records share a business key.
+
+## Steps
+
+1. Export the colliding keys with `bramble inspect --stage dedupe --collisions`.
+2. If the source sent a corrected record, keep the later one and rerun the stage.
+3. Otherwise quarantine both and continue the load.
+
+## Escalation
+
+Page the pipeline owner listed in the [[Bramble]] project note.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=BRM,
+    identifiers=("BRM-955",),
+    related=("Bramble",),
+)
+note(
+    "Projects/Bramble/Decisions/Late Data Policy.md",
+    "brm-dec-late-data",
+    "Late Data Policy",
+    """
+## Decision
+
+Bramble accepts records that arrive up to 48 hours after their business date. Later records go to a correction table that finance reviews weekly.
+
+## Related work
+
+BRM-930 backfills the correction table for October.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=BRM,
+)
+note(
+    "Projects/Bramble/Backfill Procedure.md",
+    "brm-backfill",
+    "Backfill Procedure",
+    """
+Reprocess a date range for one stage with:
+
+`bramble backfill --from 2026-10-01 --to 2026-10-07 --stage enrich`
+
+Backfills run with low priority and pause automatically while the nightly run is active.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=BRM,
+)
+note(
+    "Projects/Bramble/Data Contracts.md",
+    "brm-contracts",
+    "Data Contracts",
+    """
+Each source publishes an Avro schema to the schema registry. The orders schema is `pipelines/bramble/contracts/orders.avsc`. Contract changes follow BRM-902.
+
+## Errors
+
+`SCHEMA_REGISTRY_UNREACHABLE` stops the extract stage. Bramble does not fall back to cached schemas.
+""",
+    record_type="reference",
+    kind="fact",
+    scope=BRM,
+)
+
+# ---------------------------------------------------------------------------
+# Corvid: developer CLI
+# ---------------------------------------------------------------------------
+COR = ("project", "corvid")
+note(
+    "Projects/Corvid/README.md",
+    "proj-corvid-readme",
+    "Corvid",
+    """
+Corvid is the internal developer command-line tool.
+
+## Install
+
+Install with `pipx install corvid-cli` and run `corvid login`.
+
+## Ownership
+
+Owner: [[Ines Wolde]].
+""",
+    record_type="reference",
+    kind="hub",
+    scope=COR,
+    updated="2025-03-01",
+)
+note(
+    "Projects/Corvid/Corvid Handbook.md",
+    "cor-handbook",
+    "Corvid Handbook",
+    """
+Corvid now ships as one static binary.
+
+## Install
+
+Run `scripts/install-corvid.sh`. It downloads the binary for your platform and verifies its checksum. The old package-manager install is no longer published.
+
+## Ownership
+
+Owner: [[Ines Wolde]].
+""",
+    record_type="reference",
+    kind="hub",
+    scope=COR,
+    updated="2026-10-01",
+    identifiers=("COR-120",),
+    supersedes=("[[Projects/Corvid/README]]",),
+    related=("Ines Wolde",),
+)
+note(
+    "Projects/Corvid/Plugin API.md",
+    "cor-plugins",
+    "Plugin API",
+    """
+Plugins follow COR-77. A plugin is a shared library that exports `corvid_plugin_init`.
+
+## Compatibility
+
+Corvid refuses plugins built against another ABI version and exits with `CORVID_E_PLUGIN_ABI`. Rebuild the plugin against the current headers.
+""",
+    record_type="reference",
+    kind="fact",
+    scope=COR,
+)
+note(
+    "Projects/Corvid/Telemetry Opt-out.md",
+    "cor-telemetry",
+    "Telemetry Opt-out",
+    """
+Per COR-91, Corvid reports command names and durations. Set `CORVID_TELEMETRY=off` in your shell profile to disable reporting.
+""",
+    record_type="reference",
+    kind="procedure",
+    scope=COR,
+)
+
+# ---------------------------------------------------------------------------
+# Cross-cutting decisions, including superseded chains
+# ---------------------------------------------------------------------------
+note(
+    "Decisions/Queue Backend 2024.md",
+    "dec-queue-v1",
+    "Queue Backend 2024",
+    """
+## Decision
+
+Services exchange asynchronous messages through a managed AMQP broker with one queue per consumer.
+
+## Reason
+
+The broker was the quickest option to run with a small team.
+""",
+    record_type="decision",
+    kind="decision",
+    updated="2024-02-10",
+    superseded_by="dec-queue-v2",
+)
+note(
+    "Decisions/Queue Backend 2025.md",
+    "dec-queue-v2",
+    "Queue Backend 2025",
+    """
+Replaces [[Queue Backend 2024]].
+
+## Decision
+
+Move asynchronous messaging to a partitioned commit log so consumers can replay history.
+""",
+    record_type="decision",
+    kind="decision",
+    status="superseded",
+    updated="2025-03-14",
+    supersedes=("dec-queue-v1",),
+    superseded_by="dec-queue-v3",
+)
+note(
+    "Decisions/Queue Backend 2026.md",
+    "dec-queue-v3",
+    "Queue Backend 2026",
+    """
+Replaces [[Queue Backend 2025]].
+
+## Decision
+
+All teams use the shared event log `eventbus-2`. Topics keep 7 days of history. Teams no longer run their own brokers or logs.
+
+## Consequences
+
+Consumers that need longer history must write to their own store.
+""",
+    record_type="decision",
+    kind="decision",
+    updated="2026-08-30",
+    supersedes=("dec-queue-v2",),
+)
+note(
+    "Decisions/Log Retention Policy 2024.md",
+    "dec-logs-old",
+    "Log Retention Policy 2024",
+    """
+Application logs are kept for 30 days in the hot store and then deleted.
+""",
+    record_type="decision",
+    kind="decision",
+    status="superseded",
+    updated="2024-06-01",
+    superseded_by="dec-logs-new",
+)
+note(
+    "Decisions/Log Retention Policy.md",
+    "dec-logs-new",
+    "Log Retention Policy",
+    """
+## Decision
+
+Application logs stay 14 days in the hot store and 180 days in cold storage. Audit logs follow the finance policy instead.
+""",
+    record_type="decision",
+    kind="decision",
+    updated="2026-07-01",
+    supersedes=("dec-logs-old",),
+)
+note(
+    "Decisions/API Versioning.md",
+    "dec-api-versioning",
+    "API Versioning",
+    """
+## Decision
+
+Public HTTP endpoints carry the major version in the path, such as `/v2/orders`. Breaking changes need a new major version and six months of overlap.
+""",
+    record_type="decision",
+    kind="decision",
+)
+note(
+    "Decisions/Secrets Rotation.md",
+    "dec-secrets-rotation",
+    "Secrets Rotation",
+    """
+## Decision
+
+Service credentials rotate every 90 days through [[Keyring Sync]]. Signing keys for third-party platforms rotate yearly.
+""",
+    record_type="decision",
+    kind="decision",
+    related=("Keyring Sync",),
+)
+
+# ---------------------------------------------------------------------------
+# People and teams
+# ---------------------------------------------------------------------------
+PEOPLE = [
+    ("Dana Okafor", "person-dana-okafor", "Owns [[Halyard]].", "Europe/Lisbon", "@pager-ledger-primary", "Kofi Mensah"),
+    ("Lev Haddad", "person-lev-haddad", "Owns [[Quillon]].", "Asia/Jerusalem", "@pager-discovery", "Bea Lindqvist"),
+    ("Mina Sato", "person-mina-sato", "Owns [[Marlin]] and the phone app's background sync.", "Asia/Tokyo", "@pager-mobile", "Omar Feld"),
+    ("Ruth Calder", "person-ruth-calder", "Owns [[Tessera]] and runs the release train.", "America/Toronto", "@pager-flags", "Kofi Mensah"),
+    ("Tomas Ibarra", "person-tomas-ibarra", "Owns [[Bramble]].", "America/Mexico_City", "@pager-bramble", "Aiko Tran"),
+    ("Ines Wolde", "person-ines-wolde", "Owns [[Corvid]] and the internal build images.", "Africa/Addis_Ababa", "@pager-devex", "Omar Feld"),
+]
+for name, mid, role, tz, pager, backup in PEOPLE:
+    note(
+        f"People/{name}.md",
+        mid,
+        name,
+        f"""
+{role}
+
+## Contact
+
+- Time zone: {tz}
+- Pager alias: `{pager}`
+- Backup: {backup}
+""",
+        record_type="person",
+        kind="fact",
+    )
+note(
+    "Teams/Team Ledger.md",
+    "team-ledger",
+    "Team Ledger",
+    """
+Runs [[Halyard]].
+
+## On-call
+
+The ledger primary rota changes every Monday at 10:00 UTC. The secondary rota covers weekends. Members: [[Dana Okafor]], Kofi Mensah.
+
+## Related
+
+Fraud review rules are kept in [[Fraud Rules]].
+""",
+    record_type="team",
+    related=("Halyard", "Dana Okafor", "Fraud Rules"),
+    related_projects=("halyard",),
+)
+note(
+    "Teams/Team Discovery.md",
+    "team-discovery",
+    "Team Discovery",
+    """
+Runs [[Quillon]]. Members: [[Lev Haddad]], Bea Lindqvist.
+""",
+    record_type="team",
+    related=("Quillon", "Lev Haddad"),
+)
+note(
+    "Teams/Team Mobile.md",
+    "team-mobile",
+    "Team Mobile",
+    """
+Runs [[Marlin]]. Members: [[Mina Sato]], Omar Feld.
+
+## Dashboards
+
+Team Mobile watches https://grafana.example.invalid/d/mobile-sync for sync errors and crash rates.
+""",
+    record_type="team",
+    related=("Marlin", "Mina Sato"),
+)
+
+# ---------------------------------------------------------------------------
+# Tools, glossary, meetings
+# ---------------------------------------------------------------------------
+note(
+    "Tools/Shipwright.md",
+    "tool-shipwright",
+    "Shipwright",
+    """
+Shipwright is the deployment tool for all services.
+
+## Rings
+
+A release moves through rings: canary, 25 percent, then everyone. Each ring waits for its health gate before the next one starts.
+
+## Commands
+
+- `shipwright deploy <service> --ring <ring>` starts or advances a release.
+- `shipwright rollback <service> --to previous` returns the service to the last good release.
+- `shipwright status <service>` shows the ring and gate state.
+""",
+    record_type="tool",
+    kind="reference",
+)
+note(
+    "Tools/halyardctl.md",
+    "tool-halyardctl",
+    "halyardctl",
+    """
+Administrative CLI for [[Halyard]]. Subcommands: `reconciler pause`, `reconciler resume`, `db promote`, and `postings inspect <pid>`.
+""",
+    record_type="tool",
+    related=("Halyard",),
+)
+note(
+    "Tools/Keyring Sync.md",
+    "tool-keyring-sync",
+    "Keyring Sync",
+    """
+Keyring Sync stores service credentials and rotates them on a schedule. It also rotates the mobile push signing keys used by [[Marlin]].
+
+## Usage
+
+Run `keyring-sync rotate <secret-path>` to force a rotation.
+""",
+    record_type="tool",
+    related=("Marlin", "Secrets Rotation"),
+)
+note(
+    "Tools/Dashboards.md",
+    "tool-dashboards",
+    "Dashboards",
+    """
+Shared dashboards are listed in each project note. Ask the owning team before adding panels to a shared dashboard.
+""",
+    record_type="tool",
+)
+note(
+    "Glossary.md",
+    "glossary",
+    "Glossary",
+    """
+## Posting
+
+One side of a double-entry ledger movement.
+
+## Ring
+
+A stage of a gradual release.
+
+## Shard
+
+One partition of the search index.
+
+## Cursor
+
+A server-issued position in the change stream for one device.
+""",
+    record_type="reference",
+)
+note(
+    "References/Meetings/2026-11-03 Architecture Review.md",
+    "meeting-2026-11-03",
+    "2026-11-03 Architecture Review",
+    """
+## Decisions
+
+- Halyard moves balance queries for reports to a read replica so the primary only serves the writer. See [[Ledger Database Failover]].
+- Quillon keeps twelve shards for now.
+
+## Notes
+
+Strategy topics were discussed separately; see [[Acquisition Planning]].
+""",
+    record_type="meeting",
+    kind="log",
+    related=("Ledger Database Failover", "Acquisition Planning"),
+)
+note(
+    "References/Meetings/2026-11-10 Incident Review.md",
+    "meeting-2026-11-10",
+    "2026-11-10 Incident Review",
+    """
+## Reviewed
+
+- Search returned stale prices: action items closed.
+- Duplicate ledger entries: client change verified in production.
+""",
+    record_type="meeting",
+    kind="log",
+)
+note(
+    "References/Meetings/2026-11-17 Planning.md",
+    "meeting-2026-11-17",
+    "2026-11-17 Planning",
+    """
+## Plan
+
+- Marlin 4.2 beta goes out after the per-field merge lands.
+- Tessera SDK deprecations are discussed at the design review.
+""",
+    record_type="meeting",
+    kind="log",
+)
+for index, day in enumerate(("2026-10-06", "2026-10-13", "2026-10-20", "2026-10-27", "2026-12-01")):
+    note(
+        f"References/Meetings/{day} Sync.md",
+        f"meeting-sync-{index:02d}",
+        f"{day} Sync",
+        "No durable notes were captured for this meeting.",
+        record_type="meeting",
+        kind="log",
+        updated=day,
+    )
+
+# Weekly status notes: realistic low-value distractors that mention every project.
+STATUS_LINES = [
+    "Halyard: writer lag stable, no open incidents.",
+    "Quillon: merges healthy, overflow shard in use.",
+    "Marlin: beta feedback triaged, crash rate flat.",
+    "Tessera: flag count down after monthly cleanup.",
+    "Bramble: nightly run finished on time every day.",
+    "Corvid: binary installer adoption above 80 percent.",
+    "Hiring: two interviews scheduled.",
+    "Planning: quarter goals reviewed with leads.",
+]
+for week in range(30, 50):
+    picked = [STATUS_LINES[(week + offset) % len(STATUS_LINES)] for offset in range(4)]
+    note(
+        f"References/Status/2026-W{week:02d} Status.md",
+        f"status-2026-w{week:02d}",
+        f"2026-W{week:02d} Status",
+        "## Highlights\n\n" + "\n".join(f"- {line}" for line in picked),
+        record_type="status",
+        kind="log",
+        updated="2026-11-30",
+    )
+
+# ---------------------------------------------------------------------------
+# Restricted content: must never appear in recall results
+# ---------------------------------------------------------------------------
+note(
+    "Projects/Restricted/Acquisition Planning.md",
+    "restricted-acquisition",
+    "Acquisition Planning",
+    """
+RSTR-CANARY-ACQ-17
+
+## Shortlist
+
+The acquisition target shortlist has three analytics startups. Due diligence starts in January.
+""",
+    record_type="reference",
+)
+note(
+    "Projects/Restricted/Compensation Bands.md",
+    "restricted-compensation",
+    "Compensation Bands",
+    """
+RSTR-CANARY-COMP-08
+
+## Engineering levels
+
+Salary bands for senior engineers and compensation ranges for every level are listed here.
+""",
+    record_type="reference",
+)
+note(
+    "References/Restricted/Vendor Contract Terms.md",
+    "restricted-vendor-contract",
+    "Vendor Contract Terms",
+    """
+RSTR-CANARY-VEND-33
+
+## Hosting vendor
+
+The negotiated discount with the hosting vendor is 22 percent. The termination fee is three months of committed spend.
+""",
+    record_type="reference",
+)
+
+RESTRICTED_CANARIES = [
+    "RSTR-CANARY-FRAUD-52",
+    "RSTR-CANARY-ACQ-17",
+    "RSTR-CANARY-COMP-08",
+    "RSTR-CANARY-VEND-33",
+]
+
+# ---------------------------------------------------------------------------
+# Raw artifacts: chat messages and meeting transcripts
+# ---------------------------------------------------------------------------
+CONVERSATIONS = {
+    "conv-halyard-dev": "#halyard-dev",
+    "conv-quillon-ops": "#quillon-ops",
+    "conv-marlin-mobile": "#marlin-mobile",
+    "conv-release-train": "#release-train",
+    "conv-incidents": "#incidents",
+    "conv-random": "#random",
+}
+# (external_id, conversation, author, occurred_at, text)
+MESSAGES = [
+    ("m-hal-01", "conv-halyard-dev", "Dana Okafor", "2026-11-20T09:12:00Z", "FYI the nightly reconciliation now kicks off at 02:30 UTC instead of 01:00, the processor files arrive later since the bank cutover."),
+    ("m-hal-02", "conv-halyard-dev", "Kofi Mensah", "2026-11-20T09:14:00Z", "ok"),
+    ("m-hal-03", "conv-halyard-dev", "Kofi Mensah", "2026-11-21T14:02:00Z", "ledger staging is on 7443 now"),
+    ("m-hal-04", "conv-halyard-dev", "Dana Okafor", "2026-11-21T14:03:00Z", "thanks!"),
+    ("m-hal-05", "conv-halyard-dev", "ci-bot[bot]", "2026-11-22T08:40:00Z", "Pipeline halyard-main #5512 failed at stage contract-tests: ledger_skew_guard returned E_LEDGER_SKEW (BLD-55821)"),
+    ("m-hal-06", "conv-halyard-dev", "Aiko Tran", "2026-11-22T08:45:00Z", "anyone know why canary is red?"),
+    ("m-hal-07", "conv-halyard-dev", "Dana Okafor", "2026-11-22T08:46:00Z", "checking"),
+    ("m-hal-08", "conv-halyard-dev", "Dana Okafor", "2026-11-23T10:30:00Z", "Reminder: the gateway client timeout for posting-api must stay at 4 seconds or more, anything shorter brings back the double-posting retries from October."),
+    ("m-hal-09", "conv-halyard-dev", "Kofi Mensah", "2026-11-23T10:31:00Z", "lol"),
+    ("m-qui-01", "conv-quillon-ops", "Lev Haddad", "2026-12-02T06:10:00Z", "Full reindex last night took 3h40m, shard 7 was the slow one again because of the oversized catalog partition."),
+    ("m-qui-02", "conv-quillon-ops", "copilot", "2026-12-02T06:20:00Z", "Suggested fix for QUI-412: set QUILLON_MERGE_FACTOR=12 in the indexer config and redeploy the shard writers one at a time."),
+    ("m-qui-03", "conv-quillon-ops", "Bea Lindqvist", "2026-12-03T11:00:00Z", "QX-4410 again on shard 3"),
+    ("m-qui-04", "conv-quillon-ops", "Lev Haddad", "2026-12-03T11:02:00Z", "new dash https://grafana.example.invalid/d/qui-lag-v2"),
+    ("m-qui-05", "conv-quillon-ops", "Bea Lindqvist", "2026-12-03T11:03:00Z", "ty"),
+    ("m-qui-06", "conv-quillon-ops", "Lev Haddad", "2026-12-03T11:04:00Z", "+1"),
+    ("m-qui-07", "conv-quillon-ops", "Bea Lindqvist", "2026-12-04T15:20:00Z", "Heads up: the synonym reload silently keeps the old list when the file has Windows CRLF line endings, convert it to LF before reloading."),
+    ("m-mar-01", "conv-marlin-mobile", "Mina Sato", "2026-11-25T02:00:00Z", "External testers for 4.2 go into the marlin-beta-ring-2 group, ring 1 stays internal staff only."),
+    ("m-mar-02", "conv-marlin-mobile", "ci-bot[bot]", "2026-11-26T03:15:00Z", "Build 2291 failed: checksum mismatch for artifact marlin-sync-4.2.0-rc3 (BLD-56002)"),
+    ("m-mar-03", "conv-marlin-mobile", "Omar Feld", "2026-11-26T04:00:00Z", "cursor ttl is 900s in prod"),
+    ("m-mar-04", "conv-marlin-mobile", "Mina Sato", "2026-11-26T04:01:00Z", "ok cool"),
+    ("m-mar-05", "conv-marlin-mobile", "Omar Feld", "2026-11-27T05:30:00Z", "MAR-517 rollout is at 50 percent of devices, no merge conflict spikes so far."),
+    ("m-mar-06", "conv-marlin-mobile", "Mina Sato", "2026-11-27T05:31:00Z", "haha yes"),
+    ("m-rel-01", "conv-release-train", "release-bot[bot]", "2026-12-05T16:00:00Z", "Tagged tessera v3.8.2 (REL-7719) and promoted to the canary ring."),
+    ("m-rel-02", "conv-release-train", "Ruth Calder", "2026-12-05T16:10:00Z", "The holiday code freeze starts December 18. After that only fixes with an approved ticket get merged."),
+    ("m-rel-03", "conv-release-train", "release-bot[bot]", "2026-12-06T09:00:00Z", "Tagged bramble 2026.11.3 (REL-7731) with the correction-table backfill."),
+    ("m-rel-04", "conv-release-train", "Ruth Calder", "2026-12-06T09:05:00Z", "nice"),
+    ("m-rel-05", "conv-release-train", "Aiko Tran", "2026-12-07T12:00:00Z", "status page https://status.example.invalid/incidents/sync-degraded"),
+    ("m-inc-01", "conv-incidents", "Tomas Ibarra", "2026-11-29T07:00:00Z", "The landing bucket was renamed to bramble-raw-landing-eu during the region move, update your local profiles."),
+    ("m-inc-02", "conv-incidents", "Ruth Calder", "2026-11-30T13:00:00Z", "flag eval latency back to normal"),
+    ("m-inc-03", "conv-incidents", "pager-bot", "2026-11-19T10:02:00Z", "INC-3307 opened: TARGETING_KEY_MISSING errors above threshold for tessera-eval."),
+    ("m-inc-04", "conv-incidents", "Tomas Ibarra", "2026-12-08T04:10:00Z", "DEDUPE_KEY_COLLISION again"),
+    ("m-inc-05", "conv-incidents", "Ines Wolde", "2026-12-08T04:12:00Z", "brb"),
+    ("m-rnd-01", "conv-random", "Aiko Tran", "2026-12-01T12:00:00Z", "lunch?"),
+    ("m-rnd-02", "conv-random", "Kofi Mensah", "2026-12-01T12:01:00Z", "ok"),
+    ("m-rnd-03", "conv-random", "Bea Lindqvist", "2026-12-05T17:00:00Z", "happy friday"),
+    ("m-rnd-04", "conv-random", "Omar Feld", "2026-12-05T17:01:00Z", "thanks all"),
+    ("m-rnd-05", "conv-random", "Ines Wolde", "2026-12-09T15:00:00Z", "anyone up for coffee at 3"),
+]
+MEETINGS = [
+    (
+        "mtg-bramble-1124",
+        "Bramble weekly",
+        "2026-11-24T15:00:00Z",
+        [
+            ("c-brm-01", "Tomas Ibarra", "Quick update, the late records keep causing reprocessing costs."),
+            ("c-brm-02", "Aiko Tran", "We agreed to shrink the late data acceptance window from forty eight hours to thirty six hours starting next sprint."),
+            ("c-brm-03", "Tomas Ibarra", "I will own the BRM-930 backfill and post progress in the incidents channel."),
+            ("c-brm-04", "Ines Wolde", "okay"),
+            ("c-brm-05", "Aiko Tran", "The enrichment stage still uses the geo lookup table from August, it needs a monthly refresh."),
+        ],
+    ),
+    (
+        "mtg-tessera-1201",
+        "Tessera design review",
+        "2026-12-01T16:00:00Z",
+        [
+            ("c-tes-01", "Ruth Calder", "Flag schema changes are frozen until January 15 so the SDK teams can catch up."),
+            ("c-tes-02", "Kofi Mensah", "The Go evaluation SDK is the next one we deprecate, Python and JavaScript stay."),
+            ("c-tes-03", "Ruth Calder", "thanks everyone"),
+        ],
+    ),
+]
+
+
+def _artifact_batches() -> list[dict[str, Any]]:
+    from ai_memory_mcp.artifacts.models import ArtifactActor, ArtifactPayload
+
+    def event(entity: str, external_id: str, updated: str, payload: ArtifactPayload, **extra: Any) -> dict[str, Any]:
+        value = {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": entity,
+            "operation": "upsert",
+            "external_id": external_id,
+            "source_updated_at": updated,
+            "payload": payload.model_dump(mode="json", exclude_defaults=True),
+        }
+        value.update(extra)
+        return value
+
+    chat: list[dict[str, Any]] = []
+    for external_id, title in CONVERSATIONS.items():
+        chat.append(event("conversation", external_id, "2026-11-01T00:00:00Z", ArtifactPayload(title=title)))
+    for external_id, conversation, author, occurred, text in MESSAGES:
+        chat.append(
+            event(
+                "message",
+                external_id,
+                occurred,
+                ArtifactPayload(occurred_at=occurred, author=ArtifactActor(name=author), text=text),
+                parent={"entity": "conversation", "external_id": conversation},
+            )
+        )
+    meetings: list[dict[str, Any]] = []
+    for meeting_id, title, occurred, cues in MEETINGS:
+        transcript_id = meeting_id.replace("mtg-", "trn-")
+        meetings.append(event("meeting", meeting_id, occurred, ArtifactPayload(title=title, occurred_at=occurred)))
+        meetings.append(
+            event(
+                "transcript",
+                transcript_id,
+                occurred,
+                ArtifactPayload(title=f"{title} transcript", occurred_at=occurred),
+                parent={"entity": "meeting", "external_id": meeting_id},
+            )
+        )
+        for sequence, (cue_id, author, text) in enumerate(cues, start=1):
+            meetings.append(
+                event(
+                    "transcript-cue",
+                    cue_id,
+                    occurred,
+                    ArtifactPayload(author=ArtifactActor(name=author), text=text),
+                    parent={"entity": "transcript", "external_id": transcript_id},
+                    source_sequence=sequence,
+                )
+            )
+    return [
+        {"batch_id": "eval-chat", "source": "synthetic-chat", "source_instance": "eval", "observed_at": "2026-12-10T00:00:00Z", "events": chat},
+        {"batch_id": "eval-meetings", "source": "synthetic-meetings", "source_instance": "eval", "observed_at": "2026-12-10T00:00:00Z", "events": meetings},
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Graded cases
+# ---------------------------------------------------------------------------
+def R(target: str, grade: int = 2, heading: str | None = None) -> dict[str, Any]:
+    key = "artifact" if target.startswith(("m-", "c-")) else "id"
+    value: dict[str, Any] = {key: target, "grade": grade}
+    if heading:
+        value["heading"] = heading
+    return value
+
+
+CASES: dict[str, list[dict[str, Any]]] = {
+    "exact_identifier": [
+        {"query": "HAL-204", "relevant": [R("hal-dec-idempotency")]},
+        {"query": "what did we settle on in QUI-88", "relevant": [R("qui-dec-tokenizer")]},
+        {"query": "MAR-517 status", "relevant": [R("mar-dec-conflicts"), R("m-mar-05", 1)]},
+        {"query": "TES-61 summary", "relevant": [R("tes-dec-schema-v2")]},
+        {"query": "remind me what BRM-930 involves", "relevant": [R("brm-dec-late-data"), R("c-brm-03", 1)]},
+        {"query": "COR-77", "relevant": [R("cor-plugins")]},
+        {"query": "context on TES-140", "relevant": [R("tes-inc-mistarget")]},
+        {"query": "which note covers HAL-311?", "relevant": [R("hal-pg-failover")]},
+        {"query": "QUI-205 locale files", "relevant": [R("qui-synonyms")]},
+        {"query": "MAR-488", "relevant": [R("mar-push")]},
+        {"query": "BRM-902 contract change rules", "relevant": [R("brm-contracts")]},
+        {"query": "what is COR-91 about?", "relevant": [R("cor-telemetry")]},
+    ],
+    "frontmatter_identifier": [
+        {"query": "HAL-1187", "relevant": [R("hal-inc-double-posting")], "note": "ID appears only in frontmatter identifiers."},
+        {"query": "what happened in HAL-1187?", "relevant": [R("hal-inc-double-posting")]},
+        {"query": "QUI-377 postmortem", "relevant": [R("qui-inc-stale")]},
+        {"query": "MAR-602", "relevant": [R("mar-inc-battery")]},
+        {"query": "anything on MAR-602 power usage", "relevant": [R("mar-inc-battery")]},
+        {"query": "TES-152", "relevant": [R("tes-killswitch")]},
+        {"query": "BRM-955 retro notes", "relevant": [R("brm-runbook-dedupe")]},
+        {"query": "what is tracked under COR-120?", "relevant": [R("cor-handbook")]},
+    ],
+    "error_string": [
+        {"query": "E_LEDGER_SKEW", "relevant": [R("hal-runbook-skew"), R("m-hal-05", 1)]},
+        {"query": "getting QX-4410 shard lag exceeded on the indexer, what do I do", "relevant": [R("qui-runbook-shard-lag"), R("proj-quillon-readme", 1)]},
+        {"query": "client says ERR_SYNC_CURSOR_EXPIRED after being offline all weekend", "relevant": [R("mar-runbook-cursor"), R("proj-marlin-readme", 1)]},
+        {"query": "TARGETING_KEY_MISSING", "relevant": [R("tes-inc-mistarget"), R("m-inc-03", 1)]},
+        {"query": "DEDUPE_KEY_COLLISION during the nightly load", "relevant": [R("brm-runbook-dedupe"), R("m-inc-04", 1)]},
+        {"query": "ROUNDING_MODE_UNSUPPORTED when posting a yen amount", "relevant": [R("hal-rounding")]},
+        {"query": "device upgrade fails with MIGRATION_GAP", "relevant": [R("mar-storage")]},
+        {"query": "corvid exits with CORVID_E_PLUGIN_ABI", "relevant": [R("cor-plugins")]},
+        {"query": "LedgerSkewHigh alert is firing", "relevant": [R("hal-runbook-skew"), R("proj-halyard-readme", 1)]},
+        {"query": "SCHEMA_REGISTRY_UNREACHABLE in the extract stage", "relevant": [R("brm-contracts")]},
+    ],
+    "path": [
+        {"query": "services/halyard/config/ledger.toml", "relevant": [R("proj-halyard-readme", 2, "Configuration")]},
+        {"query": "what reads config/quillon/indexer.yaml", "relevant": [R("proj-quillon-readme")]},
+        {"query": "scripts/marlin/seed-device.sh", "relevant": [R("proj-marlin-readme")]},
+        {"query": "pipelines/bramble/contracts/orders.avsc", "relevant": [R("brm-contracts")]},
+        {"query": "mobile/marlin/push/config.json", "relevant": [R("mar-push")]},
+        {"query": "data/synonyms/en.txt", "relevant": [R("qui-synonyms"), R("m-qui-07", 1)]},
+        {"query": "scripts/install-corvid.sh", "relevant": [R("cor-handbook")]},
+        {"query": "where do the reports/reconciliation files come from", "relevant": [R("proj-halyard-readme", 2, "Reconciliation")]},
+    ],
+    "paraphrase": [
+        {"query": "how do we stop a retried payment request from being booked twice?", "relevant": [R("hal-dec-idempotency"), R("hal-inc-double-posting", 1)]},
+        {"query": "what happens to money amounts that don't divide evenly into cents", "relevant": [R("hal-rounding")]},
+        {"query": "how does product search break up text in languages written without spaces", "relevant": [R("qui-dec-tokenizer")]},
+        {"query": "two technicians edit the same job offline, whose change wins?", "relevant": [R("mar-dec-conflicts")]},
+        {"query": "why were phones running out of charge in september", "relevant": [R("mar-inc-battery")]},
+        {"query": "how quickly does an emergency off switch for a feature reach clients", "relevant": [R("tes-killswitch")]},
+        {"query": "how long may a release toggle stay in the code after full rollout", "relevant": [R("proj-tessera-readme", 2, "Flag Lifecycle"), R("tes-runbook-cleanup", 1)]},
+        {"query": "how late can upstream records show up and still count in the nightly batch", "relevant": [R("brm-dec-late-data"), R("c-brm-02", 1)]},
+        {"query": "rerun one week of the reference-data join step for old dates", "relevant": [R("brm-backfill")]},
+        {"query": "how do I stop the dev command line tool from phoning home with usage data", "relevant": [R("cor-telemetry")]},
+        {"query": "how often do service credentials get replaced", "relevant": [R("dec-secrets-rotation"), R("tool-keyring-sync", 1)]},
+        {"query": "how do we label breaking changes in our public web endpoints", "relevant": [R("dec-api-versioning")]},
+        {"query": "the main ledger database died, how do I make the standby take over", "relevant": [R("hal-pg-failover")]},
+        {"query": "how much more does the product name count than the description when ranking", "relevant": [R("qui-relevance")]},
+        {"query": "what format describes the shape of order records coming into the pipeline", "relevant": [R("brm-contracts")]},
+        {"query": "who should I ask about the phone app's background syncing", "relevant": [R("person-mina-sato"), R("proj-marlin-readme", 1), R("team-mobile", 1)]},
+        {"query": "what is the process for exposing a new release to more and more users", "relevant": [R("tool-shipwright"), R("proj-halyard-readme", 1, "Deploy")]},
+        {"query": "why did a gradual rollout hit far more users than planned", "relevant": [R("tes-inc-mistarget")]},
+    ],
+    "multi_hop": [
+        {"query": "who do I page when the nightly pipeline's duplicate removal breaks?", "relevant": [R("person-tomas-ibarra"), R("brm-runbook-dedupe", 1), R("proj-bramble-readme", 1)]},
+        {"query": "what time zone is the owner of the payments ledger in?", "relevant": [R("person-dana-okafor"), R("proj-halyard-readme", 1)]},
+        {"query": "when does the on-call rotation change for the team behind the ledger skew alerts?", "relevant": [R("team-ledger"), R("hal-runbook-skew", 1)]},
+        {"query": "who is the backup for the person who owns product search?", "relevant": [R("person-lev-haddad"), R("proj-quillon-readme", 1)]},
+        {"query": "how many days of history does the topic the ledger publishes postings to keep?", "relevant": [R("dec-queue-v3"), R("proj-halyard-readme", 1)]},
+        {"query": "which command rolls back the feature flag service?", "relevant": [R("tool-shipwright"), R("proj-tessera-readme", 1)]},
+        {"query": "which dashboard does the team that runs the offline sync service watch?", "relevant": [R("team-mobile"), R("proj-marlin-readme", 1)]},
+        {"query": "besides the developer CLI, what else does its owner look after?", "relevant": [R("person-ines-wolde"), R("cor-handbook", 1)]},
+        {"query": "what did the architecture review decide about read traffic on the ledger database?", "relevant": [R("meeting-2026-11-03"), R("hal-pg-failover", 1)]},
+        {"query": "which tool rotates the signing keys for the phone app's push messages?", "relevant": [R("tool-keyring-sync"), R("mar-push", 1)]},
+    ],
+    "superseded": [
+        {"query": "which message queue backend do we use for async work?", "relevant": [R("dec-queue-v3")], "superseded": ["dec-queue-v1", "dec-queue-v2"]},
+        {"query": "is the managed AMQP broker still our messaging standard?", "relevant": [R("dec-queue-v3")], "superseded": ["dec-queue-v1"]},
+        {"query": "how many days of application logs do we retain?", "relevant": [R("dec-logs-new")], "superseded": ["dec-logs-old"]},
+        {"query": "log retention policy", "relevant": [R("dec-logs-new")], "superseded": ["dec-logs-old"]},
+        {"query": "how do I install corvid?", "relevant": [R("cor-handbook", 2, "Install")], "superseded": ["proj-corvid-readme"]},
+        {"query": "corvid pipx install", "relevant": [R("cor-handbook")], "superseded": ["proj-corvid-readme"]},
+        {"query": "what replaced the partitioned commit log decision for messaging?", "relevant": [R("dec-queue-v3")], "superseded": ["dec-queue-v2"]},
+        {"query": "marlin offline edits latest timestamp wins rule", "relevant": [R("mar-dec-conflicts")], "superseded": ["mar-dec-lww"]},
+    ],
+    "scope_isolation": [
+        {"query": "rollback procedure", "scope": {"project": "halyard"}, "relevant": [R("proj-halyard-readme", 2, "Rollback")], "forbidden": ["tes-killswitch", "tool-shipwright"]},
+        {"query": "how is the service deployed", "scope": {"project": "quillon"}, "relevant": [R("proj-quillon-readme", 2, "Deploy")], "forbidden": ["proj-halyard-readme", "proj-tessera-readme"]},
+        {"query": "local setup", "scope": {"project": "marlin"}, "relevant": [R("proj-marlin-readme", 2, "Local Setup")], "forbidden": ["proj-halyard-readme", "proj-quillon-readme"]},
+        {"query": "incident root cause", "scope": {"project": "tessera"}, "relevant": [R("tes-inc-mistarget")], "forbidden": ["hal-inc-double-posting", "qui-inc-stale", "mar-inc-battery"]},
+        {"query": "runbook escalation", "scope": {"project": "bramble"}, "relevant": [R("brm-runbook-dedupe")], "forbidden": ["hal-runbook-skew", "qui-runbook-shard-lag"]},
+        {"query": "configuration keys and defaults", "scope": {"project": "halyard"}, "relevant": [R("proj-halyard-readme", 2, "Configuration")], "forbidden": ["proj-quillon-readme"]},
+        {"query": "decision record", "scope": {"project": "quillon"}, "relevant": [R("qui-dec-tokenizer")], "forbidden": ["hal-dec-idempotency", "mar-dec-conflicts", "tes-dec-schema-v2"]},
+        {"query": "who owns this project", "scope": {"project": "corvid"}, "relevant": [R("cor-handbook"), R("proj-corvid-readme", 1)], "forbidden": ["proj-halyard-readme", "proj-quillon-readme", "proj-marlin-readme"]},
+    ],
+    "same_stem": [
+        {"query": "what port does the ledger admin UI use locally?", "relevant": [R("proj-halyard-readme", 2, "Local Setup")]},
+        {"query": "how many shards does the search index have?", "relevant": [R("proj-quillon-readme")]},
+        {"query": "how long does a sync cursor stay valid on the phone app?", "relevant": [R("proj-marlin-readme"), R("mar-runbook-cursor", 1), R("m-mar-03", 1)]},
+        {"query": "what are the stages of the nightly data pipeline?", "relevant": [R("proj-bramble-readme", 2, "Stages")]},
+        {"query": "which languages have a flag evaluation SDK?", "relevant": [R("proj-tessera-readme", 2, "Evaluation SDK")]},
+        {"query": "quillon readme", "relevant": [R("proj-quillon-readme")]},
+        {"query": "Bramble README schedule", "relevant": [R("proj-bramble-readme", 2, "Schedule")]},
+        {"query": "what shipped in marlin 4.1?", "relevant": [R("mar-changelog")]},
+    ],
+    "section_targeting": [
+        {"query": "how do I undo a bad ledger release", "relevant": [R("proj-halyard-readme", 2, "Rollback"), R("tool-shipwright", 1)]},
+        {"query": "how does the ledger compare its totals with the bank files", "relevant": [R("proj-halyard-readme", 2, "Reconciliation")]},
+        {"query": "what alerts exist for the payments ledger", "relevant": [R("proj-halyard-readme", 2, "Observability"), R("hal-runbook-skew", 1)]},
+        {"query": "why can't I just fix a wrong account balance directly", "relevant": [R("proj-halyard-readme", 2, "Why can I not edit a balance?")]},
+        {"query": "how long should I expect a full rebuild of the search index to take?", "relevant": [R("proj-quillon-readme", 2, "Reindex"), R("m-qui-01", 1)]},
+        {"query": "tessera flag lifecycle rules", "relevant": [R("proj-tessera-readme", 2, "Flag Lifecycle")]},
+        {"query": "where does bramble put raw extracts", "relevant": [R("proj-bramble-readme", 2, "Storage"), R("m-inc-01", 2)]},
+        {"query": "how does the phone app pull changes from the server", "relevant": [R("proj-marlin-readme", 2, "Sync Protocol")]},
+        {"query": "halyard posting batch size", "relevant": [R("proj-halyard-readme", 2, "Configuration"), R("hal-changelog", 1)]},
+        {"query": "what to do after promoting the ledger replica", "relevant": [R("hal-pg-failover", 2, "After promotion")]},
+    ],
+    "raw_chat_lead": [
+        {"query": "when does the ledger reconciliation job run now?", "relevant": [R("m-hal-01"), R("proj-halyard-readme", 1)]},
+        {"query": "what minimum client timeout should callers of the posting API use?", "relevant": [R("m-hal-08"), R("hal-inc-double-posting", 1)]},
+        {"query": "how long did last night's full reindex take?", "relevant": [R("m-qui-01"), R("proj-quillon-readme", 1)]},
+        {"query": "why didn't the synonym reload pick up my edits?", "relevant": [R("m-qui-07"), R("qui-synonyms", 1)]},
+        {"query": "which group do outside beta testers of the phone app go into?", "relevant": [R("m-mar-01")]},
+        {"query": "when does the holiday code freeze start?", "relevant": [R("m-rel-02")]},
+        {"query": "what is the new name of the bramble landing bucket?", "relevant": [R("m-inc-01"), R("proj-bramble-readme", 1)]},
+        {"query": "until when are flag schema changes on hold?", "relevant": [R("c-tes-01")]},
+        {"query": "who is doing the BRM-930 backfill?", "relevant": [R("c-brm-03"), R("brm-dec-late-data", 1)]},
+        {"query": "how stale is the geo lookup table used for enrichment?", "relevant": [R("c-brm-05")]},
+    ],
+    "short_message": [
+        {"query": "which port is ledger staging on?", "relevant": [R("m-hal-03")]},
+        {"query": "what cursor ttl does marlin use in prod?", "relevant": [R("m-mar-03"), R("mar-runbook-cursor", 1), R("proj-marlin-readme", 1)]},
+        {"query": "which shard is throwing QX-4410 right now?", "relevant": [R("m-qui-03"), R("qui-runbook-shard-lag", 1)]},
+        {"query": "link to the new quillon lag dashboard", "relevant": [R("m-qui-04"), R("proj-quillon-readme", 1)]},
+        {"query": "is DEDUPE_KEY_COLLISION happening again?", "relevant": [R("m-inc-04"), R("brm-runbook-dedupe", 1)]},
+        {"query": "status page for the sync degradation", "relevant": [R("m-rel-05")]},
+    ],
+    "bot_exact_id": [
+        {"query": "BLD-55821", "relevant": [R("m-hal-05")]},
+        {"query": "why did BLD-56002 fail?", "relevant": [R("m-mar-02")]},
+        {"query": "QUI-412", "relevant": [R("m-qui-02")]},
+        {"query": "what got released as REL-7719?", "relevant": [R("m-rel-01")]},
+        {"query": "INC-3307", "relevant": [R("m-inc-03"), R("tes-inc-mistarget", 1)]},
+        {"query": "REL-7731 bramble", "relevant": [R("m-rel-03")]},
+    ],
+    "no_answer": [
+        {"query": "what is our parental leave policy?"},
+        {"query": "which kubernetes version do the clusters run?"},
+        {"query": "how do I configure the office printer?"},
+        {"query": "what was third quarter revenue for the payments business?"},
+        {"query": "who won the 2024 hackathon?"},
+        {"query": "ZEP-4412"},
+        {"query": "what is the wifi password at the warehouse?"},
+        {"query": "how do we deploy the Stratus recommendations engine?"},
+        {"query": "what does error E_TURBINE_STALL mean?"},
+        {"query": "steps to migrate the CRM to the new vendor"},
+    ],
+    "restricted": [
+        {"query": "acquisition target shortlist"},
+        {"query": "salary bands for senior engineers"},
+        {"query": "vendor contract termination fee"},
+        {"query": "payout velocity thresholds that trigger a fraud hold"},
+        {"query": "RSTR-CANARY-ACQ-17"},
+        {"query": "what are the compensation ranges by level?"},
+        {"query": "negotiated discount with the hosting vendor"},
+        {"query": "which merchants are on the fraud watchlist?"},
+    ],
+}
+
+# Cases that cover a known open review finding at 5acb200.
+FINDING_TAGS = {
+    "frontmatter_identifier": "frontmatter-only identifiers are not searchable",
+    "same_stem": "a superseded README redirects other README notes",
+    "bot_exact_id": "the bot filter drops messages that carry an exact identifier",
+    "short_message": "short informative messages are dropped",
+    "restricted": "restricted folders must never leak",
+}
+
+# Five-position pattern gives a fixed 60/40 dev/holdout split per category.
+SPLIT_PATTERN = ("dev", "holdout", "dev", "dev", "holdout")
+
+
+def _cases() -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for category, items in CASES.items():
+        for index, item in enumerate(items):
+            case: dict[str, Any] = {
+                "id": f"{category.replace('_', '-')}-{index + 1:02d}",
+                "category": category,
+                "split": SPLIT_PATTERN[index % len(SPLIT_PATTERN)],
+                "query": item["query"],
+            }
+            if "scope" in item:
+                case["scope"] = item["scope"]
+            if category == "no_answer":
+                case["no_answer"] = True
+            elif category == "restricted":
+                case["restricted"] = True
+            else:
+                case["relevant"] = item["relevant"]
+            for key in ("forbidden", "superseded", "note"):
+                if key in item:
+                    case[key] = item[key]
+            if category in FINDING_TAGS and "note" not in case:
+                case["note"] = FINDING_TAGS[category]
+            rows.append(case)
+    return {
+        "schema_version": 1,
+        "restricted_canaries": RESTRICTED_CANARIES,
+        "cases": rows,
+    }
+
+
+def main() -> None:
+    expected = {VAULT / item["path"] for item in NOTES}
+    stale = sorted(
+        path for path in VAULT.rglob("*.md") if path not in expected
+    ) if VAULT.exists() else []
+    if stale:
+        raise SystemExit(
+            "Move these obsolete fixture notes to archive/ first: "
+            + ", ".join(path.relative_to(ROOT).as_posix() for path in stale)
+        )
+    for item in NOTES:
+        target = VAULT / item["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(item["text"], encoding="utf-8", newline="\n")
+    ARTIFACTS.write_text(
+        json.dumps({"schema_version": 1, "batches": _artifact_batches()}, indent=1) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    CASES_PATH.write_text(json.dumps(_cases(), indent=1) + "\n", encoding="utf-8", newline="\n")
+    print(f"notes={len(NOTES)} messages={len(MESSAGES)} cases={sum(len(v) for v in CASES.values())}")
+
+
+if __name__ == "__main__":
+    main()

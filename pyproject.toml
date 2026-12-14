@@ -35,6 +35,7 @@ ai-memory-migrate = "ai_memory_mcp.migration:main"
 ai-memory-vault = "ai_memory_mcp.vault:main"
 ai-memory-dream = "ai_memory_mcp.dream:main"
 ai-memory-eval = "ai_memory_mcp.eval_framework:main"
+ai-memory-retrieval-eval = "ai_memory_mcp.retrieval_eval:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ai_memory_mcp"]

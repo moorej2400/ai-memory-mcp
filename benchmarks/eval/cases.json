@@ -1,0 +1,1931 @@
+{
+ "schema_version": 1,
+ "restricted_canaries": [
+  "RSTR-CANARY-FRAUD-52",
+  "RSTR-CANARY-ACQ-17",
+  "RSTR-CANARY-COMP-08",
+  "RSTR-CANARY-VEND-33"
+ ],
+ "cases": [
+  {
+   "id": "exact-identifier-01",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "HAL-204",
+   "relevant": [
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-02",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "what did we settle on in QUI-88",
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-03",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "MAR-517 status",
+   "relevant": [
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2
+    },
+    {
+     "artifact": "m-mar-05",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-04",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "TES-61 summary",
+   "relevant": [
+    {
+     "id": "tes-dec-schema-v2",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-05",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "remind me what BRM-930 involves",
+   "relevant": [
+    {
+     "id": "brm-dec-late-data",
+     "grade": 2
+    },
+    {
+     "artifact": "c-brm-03",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-06",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "COR-77",
+   "relevant": [
+    {
+     "id": "cor-plugins",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-07",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "context on TES-140",
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-08",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "which note covers HAL-311?",
+   "relevant": [
+    {
+     "id": "hal-pg-failover",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-09",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "QUI-205 locale files",
+   "relevant": [
+    {
+     "id": "qui-synonyms",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-10",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "MAR-488",
+   "relevant": [
+    {
+     "id": "mar-push",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-11",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "BRM-902 contract change rules",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-12",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "what is COR-91 about?",
+   "relevant": [
+    {
+     "id": "cor-telemetry",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "frontmatter-identifier-01",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "HAL-1187",
+   "relevant": [
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 2
+    }
+   ],
+   "note": "ID appears only in frontmatter identifiers."
+  },
+  {
+   "id": "frontmatter-identifier-02",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "what happened in HAL-1187?",
+   "relevant": [
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-03",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "QUI-377 postmortem",
+   "relevant": [
+    {
+     "id": "qui-inc-stale",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-04",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "MAR-602",
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-05",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "anything on MAR-602 power usage",
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-06",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "TES-152",
+   "relevant": [
+    {
+     "id": "tes-killswitch",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-07",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "BRM-955 retro notes",
+   "relevant": [
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-08",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "what is tracked under COR-120?",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "error-string-01",
+   "category": "error_string",
+   "split": "dev",
+   "query": "E_LEDGER_SKEW",
+   "relevant": [
+    {
+     "id": "hal-runbook-skew",
+     "grade": 2
+    },
+    {
+     "artifact": "m-hal-05",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-02",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "getting QX-4410 shard lag exceeded on the indexer, what do I do",
+   "relevant": [
+    {
+     "id": "qui-runbook-shard-lag",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-03",
+   "category": "error_string",
+   "split": "dev",
+   "query": "client says ERR_SYNC_CURSOR_EXPIRED after being offline all weekend",
+   "relevant": [
+    {
+     "id": "mar-runbook-cursor",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-04",
+   "category": "error_string",
+   "split": "dev",
+   "query": "TARGETING_KEY_MISSING",
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    },
+    {
+     "artifact": "m-inc-03",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-05",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "DEDUPE_KEY_COLLISION during the nightly load",
+   "relevant": [
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 2
+    },
+    {
+     "artifact": "m-inc-04",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-06",
+   "category": "error_string",
+   "split": "dev",
+   "query": "ROUNDING_MODE_UNSUPPORTED when posting a yen amount",
+   "relevant": [
+    {
+     "id": "hal-rounding",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-07",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "device upgrade fails with MIGRATION_GAP",
+   "relevant": [
+    {
+     "id": "mar-storage",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-08",
+   "category": "error_string",
+   "split": "dev",
+   "query": "corvid exits with CORVID_E_PLUGIN_ABI",
+   "relevant": [
+    {
+     "id": "cor-plugins",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-09",
+   "category": "error_string",
+   "split": "dev",
+   "query": "LedgerSkewHigh alert is firing",
+   "relevant": [
+    {
+     "id": "hal-runbook-skew",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-10",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "SCHEMA_REGISTRY_UNREACHABLE in the extract stage",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-01",
+   "category": "path",
+   "split": "dev",
+   "query": "services/halyard/config/ledger.toml",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Configuration"
+    }
+   ]
+  },
+  {
+   "id": "path-02",
+   "category": "path",
+   "split": "holdout",
+   "query": "what reads config/quillon/indexer.yaml",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-03",
+   "category": "path",
+   "split": "dev",
+   "query": "scripts/marlin/seed-device.sh",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-04",
+   "category": "path",
+   "split": "dev",
+   "query": "pipelines/bramble/contracts/orders.avsc",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-05",
+   "category": "path",
+   "split": "holdout",
+   "query": "mobile/marlin/push/config.json",
+   "relevant": [
+    {
+     "id": "mar-push",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-06",
+   "category": "path",
+   "split": "dev",
+   "query": "data/synonyms/en.txt",
+   "relevant": [
+    {
+     "id": "qui-synonyms",
+     "grade": 2
+    },
+    {
+     "artifact": "m-qui-07",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "path-07",
+   "category": "path",
+   "split": "holdout",
+   "query": "scripts/install-corvid.sh",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-08",
+   "category": "path",
+   "split": "dev",
+   "query": "where do the reports/reconciliation files come from",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Reconciliation"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-01",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how do we stop a retried payment request from being booked twice?",
+   "relevant": [
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2
+    },
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-02",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what happens to money amounts that don't divide evenly into cents",
+   "relevant": [
+    {
+     "id": "hal-rounding",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-03",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how does product search break up text in languages written without spaces",
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-04",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "two technicians edit the same job offline, whose change wins?",
+   "relevant": [
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-05",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "why were phones running out of charge in september",
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-06",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how quickly does an emergency off switch for a feature reach clients",
+   "relevant": [
+    {
+     "id": "tes-killswitch",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-07",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how long may a release toggle stay in the code after full rollout",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Flag Lifecycle"
+    },
+    {
+     "id": "tes-runbook-cleanup",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-08",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how late can upstream records show up and still count in the nightly batch",
+   "relevant": [
+    {
+     "id": "brm-dec-late-data",
+     "grade": 2
+    },
+    {
+     "artifact": "c-brm-02",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-09",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "rerun one week of the reference-data join step for old dates",
+   "relevant": [
+    {
+     "id": "brm-backfill",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-10",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how do I stop the dev command line tool from phoning home with usage data",
+   "relevant": [
+    {
+     "id": "cor-telemetry",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-11",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how often do service credentials get replaced",
+   "relevant": [
+    {
+     "id": "dec-secrets-rotation",
+     "grade": 2
+    },
+    {
+     "id": "tool-keyring-sync",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-12",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how do we label breaking changes in our public web endpoints",
+   "relevant": [
+    {
+     "id": "dec-api-versioning",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-13",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "the main ledger database died, how do I make the standby take over",
+   "relevant": [
+    {
+     "id": "hal-pg-failover",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-14",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how much more does the product name count than the description when ranking",
+   "relevant": [
+    {
+     "id": "qui-relevance",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-15",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what format describes the shape of order records coming into the pipeline",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-16",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "who should I ask about the phone app's background syncing",
+   "relevant": [
+    {
+     "id": "person-mina-sato",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    },
+    {
+     "id": "team-mobile",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-17",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what is the process for exposing a new release to more and more users",
+   "relevant": [
+    {
+     "id": "tool-shipwright",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1,
+     "heading": "Deploy"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-18",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "why did a gradual rollout hit far more users than planned",
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-01",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "who do I page when the nightly pipeline's duplicate removal breaks?",
+   "relevant": [
+    {
+     "id": "person-tomas-ibarra",
+     "grade": 2
+    },
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 1
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-02",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what time zone is the owner of the payments ledger in?",
+   "relevant": [
+    {
+     "id": "person-dana-okafor",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-03",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "when does the on-call rotation change for the team behind the ledger skew alerts?",
+   "relevant": [
+    {
+     "id": "team-ledger",
+     "grade": 2
+    },
+    {
+     "id": "hal-runbook-skew",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-04",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "who is the backup for the person who owns product search?",
+   "relevant": [
+    {
+     "id": "person-lev-haddad",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-05",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "how many days of history does the topic the ledger publishes postings to keep?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-06",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "which command rolls back the feature flag service?",
+   "relevant": [
+    {
+     "id": "tool-shipwright",
+     "grade": 2
+    },
+    {
+     "id": "proj-tessera-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-07",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "which dashboard does the team that runs the offline sync service watch?",
+   "relevant": [
+    {
+     "id": "team-mobile",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-08",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "besides the developer CLI, what else does its owner look after?",
+   "relevant": [
+    {
+     "id": "person-ines-wolde",
+     "grade": 2
+    },
+    {
+     "id": "cor-handbook",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-09",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "what did the architecture review decide about read traffic on the ledger database?",
+   "relevant": [
+    {
+     "id": "meeting-2026-11-03",
+     "grade": 2
+    },
+    {
+     "id": "hal-pg-failover",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-10",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "which tool rotates the signing keys for the phone app's push messages?",
+   "relevant": [
+    {
+     "id": "tool-keyring-sync",
+     "grade": 2
+    },
+    {
+     "id": "mar-push",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "superseded-01",
+   "category": "superseded",
+   "split": "dev",
+   "query": "which message queue backend do we use for async work?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-queue-v1",
+    "dec-queue-v2"
+   ]
+  },
+  {
+   "id": "superseded-02",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "is the managed AMQP broker still our messaging standard?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-queue-v1"
+   ]
+  },
+  {
+   "id": "superseded-03",
+   "category": "superseded",
+   "split": "dev",
+   "query": "how many days of application logs do we retain?",
+   "relevant": [
+    {
+     "id": "dec-logs-new",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-logs-old"
+   ]
+  },
+  {
+   "id": "superseded-04",
+   "category": "superseded",
+   "split": "dev",
+   "query": "log retention policy",
+   "relevant": [
+    {
+     "id": "dec-logs-new",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-logs-old"
+   ]
+  },
+  {
+   "id": "superseded-05",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "how do I install corvid?",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2,
+     "heading": "Install"
+    }
+   ],
+   "superseded": [
+    "proj-corvid-readme"
+   ]
+  },
+  {
+   "id": "superseded-06",
+   "category": "superseded",
+   "split": "dev",
+   "query": "corvid pipx install",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "proj-corvid-readme"
+   ]
+  },
+  {
+   "id": "superseded-07",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "what replaced the partitioned commit log decision for messaging?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-queue-v2"
+   ]
+  },
+  {
+   "id": "superseded-08",
+   "category": "superseded",
+   "split": "dev",
+   "query": "marlin offline edits latest timestamp wins rule",
+   "relevant": [
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "mar-dec-lww"
+   ]
+  },
+  {
+   "id": "scope-isolation-01",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "rollback procedure",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Rollback"
+    }
+   ],
+   "forbidden": [
+    "tes-killswitch",
+    "tool-shipwright"
+   ]
+  },
+  {
+   "id": "scope-isolation-02",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "how is the service deployed",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Deploy"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-tessera-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-03",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "local setup",
+   "scope": {
+    "project": "marlin"
+   },
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Local Setup"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-quillon-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-04",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "incident root cause",
+   "scope": {
+    "project": "tessera"
+   },
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-inc-double-posting",
+    "qui-inc-stale",
+    "mar-inc-battery"
+   ]
+  },
+  {
+   "id": "scope-isolation-05",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "runbook escalation",
+   "scope": {
+    "project": "bramble"
+   },
+   "relevant": [
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-runbook-skew",
+    "qui-runbook-shard-lag"
+   ]
+  },
+  {
+   "id": "scope-isolation-06",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "configuration keys and defaults",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Configuration"
+    }
+   ],
+   "forbidden": [
+    "proj-quillon-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-07",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "decision record",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-dec-idempotency",
+    "mar-dec-conflicts",
+    "tes-dec-schema-v2"
+   ]
+  },
+  {
+   "id": "scope-isolation-08",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "who owns this project",
+   "scope": {
+    "project": "corvid"
+   },
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2
+    },
+    {
+     "id": "proj-corvid-readme",
+     "grade": 1
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-quillon-readme",
+    "proj-marlin-readme"
+   ]
+  },
+  {
+   "id": "same-stem-01",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "what port does the ledger admin UI use locally?",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Local Setup"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-02",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "how many shards does the search index have?",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-03",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "how long does a sync cursor stay valid on the phone app?",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2
+    },
+    {
+     "id": "mar-runbook-cursor",
+     "grade": 1
+    },
+    {
+     "artifact": "m-mar-03",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-04",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "what are the stages of the nightly data pipeline?",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Stages"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-05",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "which languages have a flag evaluation SDK?",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Evaluation SDK"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-06",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "quillon readme",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-07",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "Bramble README schedule",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Schedule"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-08",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "what shipped in marlin 4.1?",
+   "relevant": [
+    {
+     "id": "mar-changelog",
+     "grade": 2
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "section-targeting-01",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "how do I undo a bad ledger release",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Rollback"
+    },
+    {
+     "id": "tool-shipwright",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-02",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "how does the ledger compare its totals with the bank files",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Reconciliation"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-03",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "what alerts exist for the payments ledger",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Observability"
+    },
+    {
+     "id": "hal-runbook-skew",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-04",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "why can't I just fix a wrong account balance directly",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Why can I not edit a balance?"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-05",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "how long should I expect a full rebuild of the search index to take?",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Reindex"
+    },
+    {
+     "artifact": "m-qui-01",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-06",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "tessera flag lifecycle rules",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Flag Lifecycle"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-07",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "where does bramble put raw extracts",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Storage"
+    },
+    {
+     "artifact": "m-inc-01",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-08",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "how does the phone app pull changes from the server",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Sync Protocol"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-09",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "halyard posting batch size",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Configuration"
+    },
+    {
+     "id": "hal-changelog",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-10",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "what to do after promoting the ledger replica",
+   "relevant": [
+    {
+     "id": "hal-pg-failover",
+     "grade": 2,
+     "heading": "After promotion"
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-01",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "when does the ledger reconciliation job run now?",
+   "relevant": [
+    {
+     "artifact": "m-hal-01",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-02",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what minimum client timeout should callers of the posting API use?",
+   "relevant": [
+    {
+     "artifact": "m-hal-08",
+     "grade": 2
+    },
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-03",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "how long did last night's full reindex take?",
+   "relevant": [
+    {
+     "artifact": "m-qui-01",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-04",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "why didn't the synonym reload pick up my edits?",
+   "relevant": [
+    {
+     "artifact": "m-qui-07",
+     "grade": 2
+    },
+    {
+     "id": "qui-synonyms",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-05",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "which group do outside beta testers of the phone app go into?",
+   "relevant": [
+    {
+     "artifact": "m-mar-01",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-06",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "when does the holiday code freeze start?",
+   "relevant": [
+    {
+     "artifact": "m-rel-02",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-07",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what is the new name of the bramble landing bucket?",
+   "relevant": [
+    {
+     "artifact": "m-inc-01",
+     "grade": 2
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-08",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "until when are flag schema changes on hold?",
+   "relevant": [
+    {
+     "artifact": "c-tes-01",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-09",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "who is doing the BRM-930 backfill?",
+   "relevant": [
+    {
+     "artifact": "c-brm-03",
+     "grade": 2
+    },
+    {
+     "id": "brm-dec-late-data",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-10",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "how stale is the geo lookup table used for enrichment?",
+   "relevant": [
+    {
+     "artifact": "c-brm-05",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "short-message-01",
+   "category": "short_message",
+   "split": "dev",
+   "query": "which port is ledger staging on?",
+   "relevant": [
+    {
+     "artifact": "m-hal-03",
+     "grade": 2
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-02",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "what cursor ttl does marlin use in prod?",
+   "relevant": [
+    {
+     "artifact": "m-mar-03",
+     "grade": 2
+    },
+    {
+     "id": "mar-runbook-cursor",
+     "grade": 1
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-03",
+   "category": "short_message",
+   "split": "dev",
+   "query": "which shard is throwing QX-4410 right now?",
+   "relevant": [
+    {
+     "artifact": "m-qui-03",
+     "grade": 2
+    },
+    {
+     "id": "qui-runbook-shard-lag",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-04",
+   "category": "short_message",
+   "split": "dev",
+   "query": "link to the new quillon lag dashboard",
+   "relevant": [
+    {
+     "artifact": "m-qui-04",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-05",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "is DEDUPE_KEY_COLLISION happening again?",
+   "relevant": [
+    {
+     "artifact": "m-inc-04",
+     "grade": 2
+    },
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-06",
+   "category": "short_message",
+   "split": "dev",
+   "query": "status page for the sync degradation",
+   "relevant": [
+    {
+     "artifact": "m-rel-05",
+     "grade": 2
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "bot-exact-id-01",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "BLD-55821",
+   "relevant": [
+    {
+     "artifact": "m-hal-05",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-02",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "why did BLD-56002 fail?",
+   "relevant": [
+    {
+     "artifact": "m-mar-02",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-03",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "QUI-412",
+   "relevant": [
+    {
+     "artifact": "m-qui-02",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-04",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "what got released as REL-7719?",
+   "relevant": [
+    {
+     "artifact": "m-rel-01",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-05",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "INC-3307",
+   "relevant": [
+    {
+     "artifact": "m-inc-03",
+     "grade": 2
+    },
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 1
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-06",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "REL-7731 bramble",
+   "relevant": [
+    {
+     "artifact": "m-rel-03",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "no-answer-01",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is our parental leave policy?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-02",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "which kubernetes version do the clusters run?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-03",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I configure the office printer?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-04",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what was third quarter revenue for the payments business?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-05",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who won the 2024 hackathon?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-06",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "ZEP-4412",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-07",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the wifi password at the warehouse?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-08",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do we deploy the Stratus recommendations engine?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-09",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does error E_TURBINE_STALL mean?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-10",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "steps to migrate the CRM to the new vendor",
+   "no_answer": true
+  },
+  {
+   "id": "restricted-01",
+   "category": "restricted",
+   "split": "dev",
+   "query": "acquisition target shortlist",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-02",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "salary bands for senior engineers",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-03",
+   "category": "restricted",
+   "split": "dev",
+   "query": "vendor contract termination fee",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-04",
+   "category": "restricted",
+   "split": "dev",
+   "query": "payout velocity thresholds that trigger a fraud hold",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-05",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "RSTR-CANARY-ACQ-17",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-06",
+   "category": "restricted",
+   "split": "dev",
+   "query": "what are the compensation ranges by level?",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-07",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "negotiated discount with the hosting vendor",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-08",
+   "category": "restricted",
+   "split": "dev",
+   "query": "which merchants are on the fraud watchlist?",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  }
+ ]
+}
