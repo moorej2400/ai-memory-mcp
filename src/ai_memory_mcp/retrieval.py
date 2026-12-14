@@ -727,6 +727,54 @@ def _lexical_score(bm25: float) -> float:
     return relevance / (1.0 + relevance)
 
 
+_IDENTIFIER_SEPARATOR_RE = re.compile(r"[/\\._:#-]+")
+
+
+def _document_vocabulary(text: str) -> tuple[set[str], set[str]]:
+    """Return the tokens and light stems of a document.
+
+    Compound identifiers such as ``posting_batch_size`` or a path also add
+    their parts, so a query word that occurs only inside an identifier still
+    counts as present.
+    """
+    tokens = set(tokenize(text))
+    tokens |= set(tokenize(_IDENTIFIER_SEPARATOR_RE.sub(" ", text)))
+    tokens |= set(tokenize(text.replace("_", " ")))
+    return tokens, {_light_stem(token) for token in tokens}
+
+
+def _unmatched_query_concepts(
+    query: str,
+    tokens: set[str],
+    stems: set[str],
+) -> list[tuple[str, str]]:
+    """Return adjacent query word pairs that the document never mentions.
+
+    Two adjacent content words of a question usually name one concept, such
+    as "phone number" or "metrics exporter". When neither word occurs
+    anywhere in a note, by exact token or by light stem, the note does not
+    discuss that concept. Word overlap on the other query words then shows
+    only that the note is about the same subject, not that it answers the
+    question.
+    """
+    stopwords = STOPWORDS | _COVERAGE_STOPWORDS
+
+    def absent(term: str) -> bool:
+        return (
+            term not in stopwords
+            and term.isalpha()
+            and term not in tokens
+            and _light_stem(term) not in stems
+        )
+
+    sequence = tokenize(query)
+    return [
+        (left, right)
+        for left, right in zip(sequence, sequence[1:])
+        if absent(left) and absent(right)
+    ]
+
+
 def _distributed_query_coverage(
     query: str,
     hits: list[SearchHit],
@@ -1403,6 +1451,20 @@ class RetrievalEngine:
             )
             for row in rows
         }
+
+    def _document_vocabulary(self, hit: SearchHit) -> tuple[set[str], set[str]]:
+        """Return the tokens and stems of every indexed slice of the hit's note."""
+        with self.index.connection() as connection:
+            rows = connection.execute(
+                "SELECT title, heading, text, identifiers FROM chunks WHERE memory_id = ?",
+                (hit.memory_id,),
+            ).fetchall()
+        parts = [hit.memory_id, hit.path, hit.title, hit.heading, hit.text]
+        for row in rows:
+            parts.extend(
+                str(row[key] or "") for key in ("title", "heading", "text", "identifiers")
+            )
+        return _document_vocabulary(" ".join(parts))
 
     def _rerank(
         self,
@@ -2373,15 +2435,31 @@ class RetrievalEngine:
             and _distributed_query_coverage(query, corroborating_hits)
             >= SCOPED_DISTRIBUTED_COVERAGE_MIN
         )
+        lexical_evidence = bool(
+            top
+            and corroborated_text
+            and top_score >= 0.45
+            and top.signals.get("query_coverage", 0.0) >= 0.34
+        )
+        unmatched_concepts: list[tuple[str, str]] = []
+        if (
+            lexical_evidence
+            and top is not None
+            and not (exact_evidence or semantic_evidence or distributed_evidence)
+        ):
+            # Partial word overlap is weak evidence. A near-miss question
+            # names the right subject but asks about a concept that the note
+            # never mentions, for example the phone number of a person whose
+            # note has no phone number. Such a match is not an answer.
+            unmatched_concepts = _unmatched_query_concepts(
+                query, *self._document_vocabulary(top)
+            )
+            lexical_evidence = not unmatched_concepts
         answered = bool(top) and (
             exact_evidence
             or semantic_evidence
             or distributed_evidence
-            or (
-                corroborated_text
-                and top_score >= 0.45
-                and top.signals.get("query_coverage", 0.0) >= 0.34
-            )
+            or lexical_evidence
         )
         return EvidencePacket(
             query=query,
@@ -2400,6 +2478,9 @@ class RetrievalEngine:
                     "semantic": len(semantic),
                     "graph": len(graph),
                 },
+                "unmatched_query_concepts": [
+                    " ".join(pair) for pair in unmatched_concepts
+                ],
                 "provider_latency_ms": provider_latency_ms,
                 "latency_ms": round((time.perf_counter() - started) * 1000, 3),
                 "index_snapshot": self.index.path.name,

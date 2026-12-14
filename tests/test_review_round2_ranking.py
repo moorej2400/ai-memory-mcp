@@ -214,6 +214,7 @@ def _report(
     bm25_holdout: float = 0.6,
     scope_leaks: int = 0,
     active_first: float = 1.0,
+    reranker: str = "none",
 ) -> dict[str, Any]:
     def group(mrr: float, leaks: int = 0) -> dict[str, Any]:
         return {
@@ -228,6 +229,7 @@ def _report(
 
     return {
         "embedding_provider": "hashed",
+        "reranker": reranker,
         "contract_sha256": "abc",
         "run_at": "2026-01-01T00:00:00+00:00",
         "label": "test",
@@ -255,7 +257,9 @@ def _report(
 def test_gate_checks_the_holdout_bm25_floor_scope_leaks_and_active_first() -> None:
     assert E.evaluate_gate(_report(), None)["passed"]
 
-    holdout_gap = E.evaluate_gate(_report(holdout=0.5, bm25_holdout=0.6), None)
+    holdout_gap = E.evaluate_gate(
+        _report(holdout=0.5, bm25_holdout=0.6, reranker="gte"), None
+    )
     assert any(
         item.startswith("bm25-non-inferiority") and "holdout" in item
         for item in holdout_gap["failures"]
@@ -276,7 +280,7 @@ def test_write_baseline_refuses_a_failing_gate(
 ) -> None:
     monkeypatch.setattr(E, "verify_contract", lambda root: "abc")
     monkeypatch.setattr(
-        E, "run_evaluation", lambda **kwargs: _report(holdout=0.5, bm25_holdout=0.6)
+        E, "run_evaluation", lambda **kwargs: _report(scope_leaks=1)
     )
     baseline_path = tmp_path / "baseline.json"
     code = E.main(

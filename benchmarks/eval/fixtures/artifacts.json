@@ -76,6 +76,17 @@
     {
      "schema": "ai-memory/artifact-event@1",
      "record": "event",
+     "entity": "conversation",
+     "operation": "upsert",
+     "external_id": "conv-wicket-edge",
+     "source_updated_at": "2026-11-01T00:00:00Z",
+     "payload": {
+      "title": "#wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
      "entity": "message",
      "operation": "upsert",
      "external_id": "m-hal-01",
@@ -775,6 +786,690 @@
       "entity": "conversation",
       "external_id": "conv-random"
      }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-01",
+     "source_updated_at": "2026-12-02T10:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-02T10:00:00Z",
+      "text": "Partner exception for the bulk importer is approved at 3000 requests per minute until March 31.",
+      "author": {
+       "name": "Selma Varga"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-02",
+     "source_updated_at": "2026-12-02T10:20:00Z",
+     "payload": {
+      "occurred_at": "2026-12-02T10:20:00Z",
+      "text": "edge canary pool is wk-canary-3 now",
+      "author": {
+       "name": "Jonah Pirelli"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-03",
+     "source_updated_at": "2026-12-02T10:21:00Z",
+     "payload": {
+      "occurred_at": "2026-12-02T10:21:00Z",
+      "text": "ok",
+      "author": {
+       "name": "Selma Varga"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-04",
+     "source_updated_at": "2026-12-02T13:05:00Z",
+     "payload": {
+      "occurred_at": "2026-12-02T13:05:00Z",
+      "text": "Pipeline wicket-main #812 failed at stage route-lint: duplicate prefix /v2/orders in routes.yaml (BLD-56140)",
+      "author": {
+       "name": "ci-bot[bot]"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-05",
+     "source_updated_at": "2026-12-03T09:10:00Z",
+     "payload": {
+      "occurred_at": "2026-12-03T09:10:00Z",
+      "text": "keepalive for the search route is 30s now",
+      "author": {
+       "name": "Jonah Pirelli"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-06",
+     "source_updated_at": "2026-12-03T09:11:00Z",
+     "payload": {
+      "occurred_at": "2026-12-03T09:11:00Z",
+      "text": "thx",
+      "author": {
+       "name": "Selma Varga"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-10",
+     "source_updated_at": "2026-12-03T11:40:00Z",
+     "payload": {
+      "occurred_at": "2026-12-03T11:40:00Z",
+      "text": "INC-3342 opened: CertExpirySoon for import.partners.example.invalid on wicket-edge.",
+      "author": {
+       "name": "pager-bot"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-07",
+     "source_updated_at": "2026-12-04T08:30:00Z",
+     "payload": {
+      "occurred_at": "2026-12-04T08:30:00Z",
+      "text": "Heads up: wicketctl reload does not pick up new TLS certificates, you need a rolling restart with wicketctl drain for those.",
+      "author": {
+       "name": "Jonah Pirelli"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-08",
+     "source_updated_at": "2026-12-05T14:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-05T14:00:00Z",
+      "text": "Tagged wicket v1.14.0 (REL-7740) and promoted to the 25 percent ring.",
+      "author": {
+       "name": "release-bot[bot]"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-09",
+     "source_updated_at": "2026-12-05T14:02:00Z",
+     "payload": {
+      "occurred_at": "2026-12-05T14:02:00Z",
+      "text": "nice",
+      "author": {
+       "name": "Aiko Tran"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-wkt-11",
+     "source_updated_at": "2026-12-07T10:15:00Z",
+     "payload": {
+      "occurred_at": "2026-12-07T10:15:00Z",
+      "text": "429s from the office are the NAT thing again",
+      "author": {
+       "name": "Jonah Pirelli"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-wicket-edge"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-hal-10",
+     "source_updated_at": "2026-11-24T11:00:00Z",
+     "payload": {
+      "occurred_at": "2026-11-24T11:00:00Z",
+      "text": "reconciler mismatch threshold is 0.02 percent in staging, prod stays 0.01",
+      "author": {
+       "name": "Kofi Mensah"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-halyard-dev"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-hal-11",
+     "source_updated_at": "2026-11-25T08:00:00Z",
+     "payload": {
+      "occurred_at": "2026-11-25T08:00:00Z",
+      "text": "Payout batches now close at 16:00 UTC instead of 17:00 so the bank file goes out before the cutoff.",
+      "author": {
+       "name": "Dana Okafor"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-halyard-dev"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-hal-12",
+     "source_updated_at": "2026-11-26T12:30:00Z",
+     "payload": {
+      "occurred_at": "2026-11-26T12:30:00Z",
+      "text": "Deployed halyard 2026.11.4 to ring 25 percent (DEP-2210), health gate passed.",
+      "author": {
+       "name": "deploy-bot[bot]"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-halyard-dev"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-hal-13",
+     "source_updated_at": "2026-11-27T09:00:00Z",
+     "payload": {
+      "occurred_at": "2026-11-27T09:00:00Z",
+      "text": "skew tolerance is 400ms in staging",
+      "author": {
+       "name": "Kofi Mensah"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-halyard-dev"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-qui-08",
+     "source_updated_at": "2026-12-05T09:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-05T09:00:00Z",
+      "text": "overflow shard is q-ovf-1",
+      "author": {
+       "name": "Bea Lindqvist"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-quillon-ops"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-qui-09",
+     "source_updated_at": "2026-12-05T10:30:00Z",
+     "payload": {
+      "occurred_at": "2026-12-05T10:30:00Z",
+      "text": "We are dropping the brand boost from 2 to 1.5 next week, the replay showed better clicks on generic queries.",
+      "author": {
+       "name": "Lev Haddad"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-quillon-ops"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-qui-10",
+     "source_updated_at": "2026-12-06T02:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-06T02:00:00Z",
+      "text": "Nightly relevance replay #301 regressed nDCG on the de-DE locale by 4 points (BLD-56177)",
+      "author": {
+       "name": "ci-bot[bot]"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-quillon-ops"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-qui-11",
+     "source_updated_at": "2026-12-06T08:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-06T08:00:00Z",
+      "text": "reindex window moved to sat 22:00 utc",
+      "author": {
+       "name": "Bea Lindqvist"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-quillon-ops"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-mar-07",
+     "source_updated_at": "2026-11-28T03:00:00Z",
+     "payload": {
+      "occurred_at": "2026-11-28T03:00:00Z",
+      "text": "min supported app version is 4.0 from Jan 5",
+      "author": {
+       "name": "Omar Feld"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-marlin-mobile"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-mar-08",
+     "source_updated_at": "2026-11-30T02:00:00Z",
+     "payload": {
+      "occurred_at": "2026-11-30T02:00:00Z",
+      "text": "Store submission for 4.2 slips to next Tuesday, the beta crash cluster on Android 12 devices is not fixed yet.",
+      "author": {
+       "name": "Mina Sato"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-marlin-mobile"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-mar-09",
+     "source_updated_at": "2026-11-30T05:00:00Z",
+     "payload": {
+      "occurred_at": "2026-11-30T05:00:00Z",
+      "text": "New crash signature MAR-CR-7781 in 4.2.0-rc4: NullPointerException in SyncCursorStore.load (118 users)",
+      "author": {
+       "name": "crash-bot[bot]"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-marlin-mobile"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-mar-10",
+     "source_updated_at": "2026-11-30T05:05:00Z",
+     "payload": {
+      "occurred_at": "2026-11-30T05:05:00Z",
+      "text": "+1",
+      "author": {
+       "name": "Omar Feld"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-marlin-mobile"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-mar-11",
+     "source_updated_at": "2026-12-01T03:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-01T03:00:00Z",
+      "text": "beta ring 2 has 240 testers now",
+      "author": {
+       "name": "Omar Feld"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-marlin-mobile"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-rel-06",
+     "source_updated_at": "2026-12-08T15:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-08T15:00:00Z",
+      "text": "Release train cut-off moves from Wednesday noon to Tuesday 18:00 UTC starting next week.",
+      "author": {
+       "name": "Ruth Calder"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-release-train"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-rel-07",
+     "source_updated_at": "2026-12-08T16:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-08T16:00:00Z",
+      "text": "Tagged corvid 3.1.0 (REL-7752) with the plugin ABI check.",
+      "author": {
+       "name": "release-bot[bot]"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-release-train"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-rel-08",
+     "source_updated_at": "2026-12-09T10:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-09T10:00:00Z",
+      "text": "freeze exceptions need sign-off from two leads",
+      "author": {
+       "name": "Ruth Calder"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-release-train"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-rel-09",
+     "source_updated_at": "2026-12-09T10:30:00Z",
+     "payload": {
+      "occurred_at": "2026-12-09T10:30:00Z",
+      "text": "tessera sdk refresh is 15s in v3.8",
+      "author": {
+       "name": "Ruth Calder"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-release-train"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-inc-06",
+     "source_updated_at": "2026-12-09T08:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-09T08:00:00Z",
+      "text": "Bramble finished at 07:40 UTC today, the enrich stage was slow because the geo table refresh ran at the same time.",
+      "author": {
+       "name": "Tomas Ibarra"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-incidents"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-inc-07",
+     "source_updated_at": "2026-12-09T11:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-09T11:00:00Z",
+      "text": "INC-3351 opened: WriterLagHigh on halyard ledger-writer (lag 41s).",
+      "author": {
+       "name": "pager-bot"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-incidents"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-inc-08",
+     "source_updated_at": "2026-12-09T11:50:00Z",
+     "payload": {
+      "occurred_at": "2026-12-09T11:50:00Z",
+      "text": "INC-3351 resolved, a stuck vacuum on ledger_main",
+      "author": {
+       "name": "Dana Okafor"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-incidents"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-inc-09",
+     "source_updated_at": "2026-12-10T09:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-10T09:00:00Z",
+      "text": "corvid telemetry endpoint is down until tomorrow, commands still work",
+      "author": {
+       "name": "Ines Wolde"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-incidents"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-inc-10",
+     "source_updated_at": "2026-12-10T10:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-10T10:00:00Z",
+      "text": "geo table refreshed",
+      "author": {
+       "name": "Tomas Ibarra"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-incidents"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-inc-11",
+     "source_updated_at": "2026-12-10T10:30:00Z",
+     "payload": {
+      "occurred_at": "2026-12-10T10:30:00Z",
+      "text": "corvid 3.1 needs plugins rebuilt",
+      "author": {
+       "name": "Ines Wolde"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-incidents"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-rnd-06",
+     "source_updated_at": "2026-12-10T12:00:00Z",
+     "payload": {
+      "occurred_at": "2026-12-10T12:00:00Z",
+      "text": "anyone have a spare usb-c charger",
+      "author": {
+       "name": "Jonah Pirelli"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-random"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "message",
+     "operation": "upsert",
+     "external_id": "m-rnd-07",
+     "source_updated_at": "2026-12-10T12:01:00Z",
+     "payload": {
+      "occurred_at": "2026-12-10T12:01:00Z",
+      "text": "ok",
+      "author": {
+       "name": "Aiko Tran"
+      }
+     },
+     "parent": {
+      "entity": "conversation",
+      "external_id": "conv-random"
+     }
     }
    ]
   },
@@ -991,6 +1686,233 @@
       "external_id": "trn-tessera-1201"
      },
      "source_sequence": 3
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "meeting",
+     "operation": "upsert",
+     "external_id": "mtg-marlin-1203",
+     "source_updated_at": "2026-12-03T01:00:00Z",
+     "payload": {
+      "title": "Marlin release sync",
+      "occurred_at": "2026-12-03T01:00:00Z"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript",
+     "operation": "upsert",
+     "external_id": "trn-marlin-1203",
+     "source_updated_at": "2026-12-03T01:00:00Z",
+     "payload": {
+      "title": "Marlin release sync transcript",
+      "occurred_at": "2026-12-03T01:00:00Z"
+     },
+     "parent": {
+      "entity": "meeting",
+      "external_id": "mtg-marlin-1203"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-mar-01",
+     "source_updated_at": "2026-12-03T01:00:00Z",
+     "payload": {
+      "text": "We keep 4.1 in the stores for two more weeks as the fallback build.",
+      "author": {
+       "name": "Mina Sato"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-marlin-1203"
+     },
+     "source_sequence": 1
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-mar-02",
+     "source_updated_at": "2026-12-03T01:00:00Z",
+     "payload": {
+      "text": "Photo uploads over cellular come back in 4.3 behind a setting that defaults to off.",
+      "author": {
+       "name": "Omar Feld"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-marlin-1203"
+     },
+     "source_sequence": 2
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-mar-03",
+     "source_updated_at": "2026-12-03T01:00:00Z",
+     "payload": {
+      "text": "thanks",
+      "author": {
+       "name": "Mina Sato"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-marlin-1203"
+     },
+     "source_sequence": 3
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-mar-04",
+     "source_updated_at": "2026-12-03T01:00:00Z",
+     "payload": {
+      "text": "The crash cluster on Android 12 comes from the cursor store reading a null file on first launch.",
+      "author": {
+       "name": "Omar Feld"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-marlin-1203"
+     },
+     "source_sequence": 4
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "meeting",
+     "operation": "upsert",
+     "external_id": "mtg-wicket-1209",
+     "source_updated_at": "2026-12-09T14:00:00Z",
+     "payload": {
+      "title": "Wicket incident review",
+      "occurred_at": "2026-12-09T14:00:00Z"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript",
+     "operation": "upsert",
+     "external_id": "trn-wicket-1209",
+     "source_updated_at": "2026-12-09T14:00:00Z",
+     "payload": {
+      "title": "Wicket incident review transcript",
+      "occurred_at": "2026-12-09T14:00:00Z"
+     },
+     "parent": {
+      "entity": "meeting",
+      "external_id": "mtg-wicket-1209"
+     }
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-wkt-01",
+     "source_updated_at": "2026-12-09T14:00:00Z",
+     "payload": {
+      "text": "The expired certificate was on a host that someone added by hand two years ago.",
+      "author": {
+       "name": "Selma Varga"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-wicket-1209"
+     },
+     "source_sequence": 1
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-wkt-02",
+     "source_updated_at": "2026-12-09T14:00:00Z",
+     "payload": {
+      "text": "We will audit every host Wicket serves and put all of them on automatic renewal by the end of next week.",
+      "author": {
+       "name": "Jonah Pirelli"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-wicket-1209"
+     },
+     "source_sequence": 2
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-wkt-03",
+     "source_updated_at": "2026-12-09T14:00:00Z",
+     "payload": {
+      "text": "Partners asked for a status page entry next time, Aiko will own that.",
+      "author": {
+       "name": "Selma Varga"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-wicket-1209"
+     },
+     "source_sequence": 3
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-wkt-04",
+     "source_updated_at": "2026-12-09T14:00:00Z",
+     "payload": {
+      "text": "sure",
+      "author": {
+       "name": "Aiko Tran"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-wicket-1209"
+     },
+     "source_sequence": 4
+    },
+    {
+     "schema": "ai-memory/artifact-event@1",
+     "record": "event",
+     "entity": "transcript-cue",
+     "operation": "upsert",
+     "external_id": "c-wkt-05",
+     "source_updated_at": "2026-12-09T14:00:00Z",
+     "payload": {
+      "text": "The renewal job also needs an alert when it fails twice in a row, today it only logs.",
+      "author": {
+       "name": "Jonah Pirelli"
+      }
+     },
+     "parent": {
+      "entity": "transcript",
+      "external_id": "trn-wicket-1209"
+     },
+     "source_sequence": 5
     }
    ]
   }

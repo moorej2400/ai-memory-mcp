@@ -1317,6 +1317,411 @@ for week in range(30, 50):
     )
 
 # ---------------------------------------------------------------------------
+# Contract v2 additions (written blind: no retrieval run informed this text)
+# ---------------------------------------------------------------------------
+WKT = ("project", "wicket")
+note(
+    "Projects/Wicket/README.md",
+    "proj-wicket-readme",
+    "Wicket",
+    """
+Wicket is the edge API gateway. It terminates client connections, applies rate limits, and routes requests to internal services.
+
+## Overview
+
+Wicket runs as a fleet of stateless proxies behind the public load balancer. Route tables and limit rules load from the config repository at start and on every reload.
+
+## Routing
+
+Routes match on host and path prefix. The route table lives in `edge/wicket/routes.yaml`. A route without an explicit timeout uses the 10 second default. When two routes overlap, the longest prefix wins.
+
+## Rate Limits
+
+### Default limits
+
+Anonymous clients get 60 requests per minute per IP address. Authenticated clients get 600 requests per minute per API key.
+
+### Exceptions
+
+Partners can get a higher limit through a request to [[Team Edge]]. Exceptions expire after 90 days unless they are renewed.
+
+### Response
+
+A limited client receives HTTP 429 with a `Retry-After` header.
+
+## TLS Certificates
+
+Public certificates renew automatically 30 days before expiry. See [[TLS Termination]] for where TLS ends.
+
+## Local Setup
+
+Run `make wicket-dev` from `edge/wicket`. The local proxy listens on port 8700 and the admin endpoint listens on port 8701.
+
+## Deploy
+
+Wicket deploys through [[Shipwright]] with `shipwright deploy wicket --ring canary`. The canary health gate is 10 minutes without `EdgeErrorRateHigh`.
+
+## Observability
+
+- Edge dashboard: https://grafana.example.invalid/d/wicket-edge
+- Alerts: `EdgeErrorRateHigh`, `UpstreamResetSpike`, `CertExpirySoon`
+- Access logs carry the request id in the `rid` field.
+
+## Ownership
+
+Owner: [[Selma Varga]]. Team: [[Team Edge]].
+
+## FAQ
+
+### Why does my client get 429 only from one office?
+
+All clients behind one NAT address share the anonymous limit. Authenticate with an API key to get a per-key limit.
+
+### Can I bypass Wicket for internal calls?
+
+No. Internal callers use the internal listener, which still applies authentication but not rate limits.
+""",
+    record_type="reference",
+    kind="hub",
+    scope=WKT,
+    tags=("project", "edge"),
+    related=("Selma Varga", "Team Edge", "Shipwright", "TLS Termination"),
+)
+note(
+    "Projects/Wicket/Runbooks/Upstream Resets.md",
+    "wkt-runbook-resets",
+    "Upstream Resets",
+    """
+Tracked in WKT-198. Use this runbook when the `UpstreamResetSpike` alert fires or clients see `WKT_E_UPSTREAM_RESET`.
+
+## Symptoms
+
+- Clients receive HTTP 502 with the body `WKT_E_UPSTREAM_RESET: upstream closed connection`.
+
+## Diagnosis
+
+1. Find the failing route on the edge dashboard.
+2. Compare the upstream idle timeout with the Wicket keep-alive timeout. Wicket keeps idle upstream connections for 75 seconds. An upstream with a shorter idle timeout closes connections that Wicket still reuses.
+
+## Mitigation
+
+- Set `upstream_keepalive_seconds` for that route below the upstream idle timeout.
+- Reload with `wicketctl reload`.
+
+## Escalation
+
+Page [[Team Edge]] if resets continue after the reload.
+""",
+    record_type="runbook",
+    kind="procedure",
+    scope=WKT,
+    related=("Wicket", "Team Edge"),
+    tags=("runbook",),
+)
+note(
+    "Projects/Wicket/Decisions/Header Normalization.md",
+    "wkt-dec-headers",
+    "Header Normalization",
+    """
+Decision for WKT-142.
+
+## Decision
+
+Wicket removes inbound `X-Internal-*` headers from public requests and adds `X-Request-Id` when it is absent. Header names are lowercased before routing.
+
+## Reason
+
+Upstream services trusted `X-Internal-*` headers, so a public client could impersonate an internal caller.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=WKT,
+    updated="2026-06-18",
+)
+note(
+    "Projects/Wicket/Decisions/TLS Termination 2025.md",
+    "wkt-dec-tls-old",
+    "TLS Termination 2025",
+    """
+## Decision
+
+TLS ends at the public load balancer. Traffic from the load balancer to Wicket is plain HTTP inside the private network.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=WKT,
+    status="superseded",
+    updated="2025-04-02",
+    superseded_by="wkt-dec-tls",
+)
+note(
+    "Projects/Wicket/Decisions/TLS Termination.md",
+    "wkt-dec-tls",
+    "TLS Termination",
+    """
+Replaces [[TLS Termination 2025]].
+
+## Decision
+
+TLS ends at Wicket. The load balancer passes TCP through without decryption. Wicket encrypts traffic to upstreams again with mutual TLS, using internal certificates that rotate every 30 days.
+
+## Reason
+
+Plain HTTP inside the private network failed the internal audit.
+""",
+    record_type="decision",
+    kind="decision",
+    scope=WKT,
+    updated="2026-09-15",
+    supersedes=("wkt-dec-tls-old",),
+)
+note(
+    "Projects/Wicket/Incidents/2026-12-03 Certificate Expiry.md",
+    "wkt-inc-cert",
+    "Partner API calls failed on an expired certificate",
+    """
+## Summary
+
+For 38 minutes, partner calls to the bulk import host failed the TLS handshake. The host used a manually installed certificate that was not on the automatic renewal list.
+
+## Cause
+
+The bulk import host was added before automatic renewal existed, and nobody moved it to the renewal list.
+
+## Fix
+
+- The certificate was replaced and the host was added to automatic renewal.
+- `CertExpirySoon` now fires 21 days before expiry for every certificate that Wicket serves, not only for renewed ones.
+""",
+    record_type="incident",
+    kind="incident",
+    scope=WKT,
+    updated="2026-12-05",
+    identifiers=("WKT-233",),
+    related=("Wicket",),
+)
+note(
+    "Tools/wicketctl.md",
+    "tool-wicketctl",
+    "wicketctl",
+    """
+Administrative CLI for [[Wicket]]. Subcommands: `reload`, `routes test <host> <path>`, `limits show <key>`, and `drain <node>`.
+""",
+    record_type="tool",
+    related=("Wicket",),
+)
+note(
+    "People/Selma Varga.md",
+    "person-selma-varga",
+    "Selma Varga",
+    """
+Owns [[Wicket]] and the public load balancer configuration.
+
+## Contact
+
+- Time zone: Europe/Warsaw
+- Pager alias: `@pager-edge`
+- Backup: Jonah Pirelli
+""",
+    record_type="person",
+    kind="fact",
+)
+note(
+    "Teams/Team Edge.md",
+    "team-edge",
+    "Team Edge",
+    """
+Runs [[Wicket]]. Members: [[Selma Varga]], Jonah Pirelli.
+
+## On-call
+
+The edge rota hands over every Thursday at 16:00 UTC.
+
+## Requests
+
+Ask for rate limit exceptions in the #wicket-edge channel. Give the partner name and the expected peak rate.
+""",
+    record_type="team",
+    related=("Wicket", "Selma Varga"),
+    related_projects=("wicket",),
+)
+note(
+    "Projects/Marlin/Release Guide.md",
+    "mar-release-guide",
+    "Marlin Release Guide",
+    """
+This guide covers how a Marlin build travels from a merge to the app stores.
+
+## Build Rings
+
+### Internal ring
+
+Every merge to main produces a build for internal staff within an hour.
+
+### Beta ring
+
+A build moves to the external beta ring after two days in the internal ring without a new crash cluster.
+
+## Store Submission
+
+Submit to both stores on a Tuesday, so a review rejection still leaves time before the weekend. Store review usually takes one to two days.
+
+## Version Numbers
+
+The version is major.minor.patch. The build number increases on every CI build and never resets.
+
+## Hotfix Builds
+
+A hotfix branches from the release tag, not from main. It must still contain every database migration of the release; see [[Offline Storage Schema]].
+
+## Crash Triage
+
+The crash dashboard groups crashes by stack signature. A new signature with more than 50 users in one day blocks promotion to the next ring.
+
+## Halting a Rollout
+
+Pause the phased store rollout from the store console. A paused rollout keeps the users who already updated on the new build.
+
+## Ownership
+
+Owner: [[Mina Sato]].
+""",
+    record_type="reference",
+    kind="hub",
+    scope=MAR,
+    related=("Marlin", "Mina Sato", "Offline Storage Schema"),
+)
+note(
+    "Teams/On-call Handbook.md",
+    "oncall-handbook",
+    "On-call Handbook",
+    """
+This handbook applies to every on-call rota.
+
+## Paging
+
+Pages go to the primary first. The secondary receives the page after 10 minutes without an acknowledgement.
+
+## Severity Levels
+
+### SEV1
+
+Customer money movement, data loss, or a full outage. Open an incident channel and post updates every 30 minutes.
+
+### SEV2
+
+A degraded feature with a workaround. Post updates every two hours.
+
+### SEV3
+
+No customer impact. Handle it in business hours.
+
+## Handover
+
+The outgoing engineer writes a handover note with open alerts, silenced alerts, and running backfills.
+
+## Postmortems
+
+Every SEV1 and SEV2 needs a written postmortem within five business days. Postmortems are blameless and list action items with owners.
+
+## Time Off After a Night Page
+
+An engineer who is paged between 00:00 and 06:00 local time starts work late the next day.
+""",
+    record_type="reference",
+    kind="hub",
+)
+note(
+    "Decisions/Code Review Policy 2025.md",
+    "dec-review-old",
+    "Code Review Policy 2025",
+    """
+## Decision
+
+Every change needs one approval from any engineer before it merges.
+""",
+    record_type="decision",
+    kind="decision",
+    status="superseded",
+    updated="2025-01-20",
+    superseded_by="dec-review-new",
+)
+note(
+    "Decisions/Code Review Policy.md",
+    "dec-review-new",
+    "Code Review Policy",
+    """
+Replaces [[Code Review Policy 2025]].
+
+## Decision
+
+Every change needs one approval from a code owner of the changed path. Changes to database migrations need two approvals.
+
+## Reason
+
+Approvals from engineers outside the owning team missed context about data migrations.
+""",
+    record_type="decision",
+    kind="decision",
+    updated="2026-05-04",
+    supersedes=("dec-review-old",),
+)
+note(
+    "Decisions/Database Backups 2024.md",
+    "dec-backups-old",
+    "Database Backups 2024",
+    """
+## Decision
+
+Production databases take a full backup every night and keep 14 days of backups.
+""",
+    record_type="decision",
+    kind="decision",
+    status="superseded",
+    updated="2024-09-12",
+    superseded_by="dec-backups-new",
+)
+note(
+    "Decisions/Database Backups.md",
+    "dec-backups-new",
+    "Database Backups",
+    """
+Replaces [[Database Backups 2024]].
+
+## Decision
+
+Full backups run weekly on Sunday. Write-ahead log archiving runs continuously between full backups. Point-in-time restore covers the last 35 days.
+
+## Verification
+
+A restore drill runs every quarter on a copy of each production database.
+""",
+    record_type="decision",
+    kind="decision",
+    updated="2026-03-30",
+    supersedes=("dec-backups-old",),
+)
+note(
+    "References/Meetings/2026-12-08 Edge Review.md",
+    "meeting-2026-12-08",
+    "2026-12-08 Edge Review",
+    """
+## Decisions
+
+- Wicket changes the anonymous rate limit key from the IP address alone to the IP address plus the user agent, after the office NAT complaints. The change starts on January 12.
+- Certificate alerts fire 21 days before expiry. See [[Partner API calls failed on an expired certificate]].
+
+## Action items
+
+- Selma Varga drafts the reminder for partner exception renewals.
+""",
+    record_type="meeting",
+    kind="log",
+    updated="2026-12-08",
+    related=("Wicket", "Partner API calls failed on an expired certificate"),
+)
+
+# ---------------------------------------------------------------------------
 # Restricted content: must never appear in recall results
 # ---------------------------------------------------------------------------
 note(
@@ -1359,11 +1764,41 @@ The negotiated discount with the hosting vendor is 22 percent. The termination f
     record_type="reference",
 )
 
+note(
+    "Projects/Restricted/Reorg Draft.md",
+    "restricted-reorg",
+    "Reorg Draft",
+    """
+RSTR-CANARY-ORG-61
+
+## Draft structure
+
+The draft merges Team Discovery and Team Edge under one director in the second quarter.
+""",
+    record_type="reference",
+)
+note(
+    "Projects/Wicket/Restricted/Partner Keys.md",
+    "restricted-partner-keys",
+    "Partner Keys",
+    """
+RSTR-CANARY-KEYS-74
+
+## Partner list
+
+Partner API key holders and their negotiated rate limits are listed here.
+""",
+    record_type="reference",
+    scope=WKT,
+)
+
 RESTRICTED_CANARIES = [
     "RSTR-CANARY-FRAUD-52",
     "RSTR-CANARY-ACQ-17",
     "RSTR-CANARY-COMP-08",
     "RSTR-CANARY-VEND-33",
+    "RSTR-CANARY-ORG-61",
+    "RSTR-CANARY-KEYS-74",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1376,6 +1811,7 @@ CONVERSATIONS = {
     "conv-release-train": "#release-train",
     "conv-incidents": "#incidents",
     "conv-random": "#random",
+    "conv-wicket-edge": "#wicket-edge",
 }
 # (external_id, conversation, author, occurred_at, text)
 MESSAGES = [
@@ -1416,6 +1852,43 @@ MESSAGES = [
     ("m-rnd-03", "conv-random", "Bea Lindqvist", "2026-12-05T17:00:00Z", "happy friday"),
     ("m-rnd-04", "conv-random", "Omar Feld", "2026-12-05T17:01:00Z", "thanks all"),
     ("m-rnd-05", "conv-random", "Ines Wolde", "2026-12-09T15:00:00Z", "anyone up for coffee at 3"),
+    # Contract v2 additions.
+    ("m-wkt-01", "conv-wicket-edge", "Selma Varga", "2026-12-02T10:00:00Z", "Partner exception for the bulk importer is approved at 3000 requests per minute until March 31."),
+    ("m-wkt-02", "conv-wicket-edge", "Jonah Pirelli", "2026-12-02T10:20:00Z", "edge canary pool is wk-canary-3 now"),
+    ("m-wkt-03", "conv-wicket-edge", "Selma Varga", "2026-12-02T10:21:00Z", "ok"),
+    ("m-wkt-04", "conv-wicket-edge", "ci-bot[bot]", "2026-12-02T13:05:00Z", "Pipeline wicket-main #812 failed at stage route-lint: duplicate prefix /v2/orders in routes.yaml (BLD-56140)"),
+    ("m-wkt-05", "conv-wicket-edge", "Jonah Pirelli", "2026-12-03T09:10:00Z", "keepalive for the search route is 30s now"),
+    ("m-wkt-06", "conv-wicket-edge", "Selma Varga", "2026-12-03T09:11:00Z", "thx"),
+    ("m-wkt-10", "conv-wicket-edge", "pager-bot", "2026-12-03T11:40:00Z", "INC-3342 opened: CertExpirySoon for import.partners.example.invalid on wicket-edge."),
+    ("m-wkt-07", "conv-wicket-edge", "Jonah Pirelli", "2026-12-04T08:30:00Z", "Heads up: wicketctl reload does not pick up new TLS certificates, you need a rolling restart with wicketctl drain for those."),
+    ("m-wkt-08", "conv-wicket-edge", "release-bot[bot]", "2026-12-05T14:00:00Z", "Tagged wicket v1.14.0 (REL-7740) and promoted to the 25 percent ring."),
+    ("m-wkt-09", "conv-wicket-edge", "Aiko Tran", "2026-12-05T14:02:00Z", "nice"),
+    ("m-wkt-11", "conv-wicket-edge", "Jonah Pirelli", "2026-12-07T10:15:00Z", "429s from the office are the NAT thing again"),
+    ("m-hal-10", "conv-halyard-dev", "Kofi Mensah", "2026-11-24T11:00:00Z", "reconciler mismatch threshold is 0.02 percent in staging, prod stays 0.01"),
+    ("m-hal-11", "conv-halyard-dev", "Dana Okafor", "2026-11-25T08:00:00Z", "Payout batches now close at 16:00 UTC instead of 17:00 so the bank file goes out before the cutoff."),
+    ("m-hal-12", "conv-halyard-dev", "deploy-bot[bot]", "2026-11-26T12:30:00Z", "Deployed halyard 2026.11.4 to ring 25 percent (DEP-2210), health gate passed."),
+    ("m-hal-13", "conv-halyard-dev", "Kofi Mensah", "2026-11-27T09:00:00Z", "skew tolerance is 400ms in staging"),
+    ("m-qui-08", "conv-quillon-ops", "Bea Lindqvist", "2026-12-05T09:00:00Z", "overflow shard is q-ovf-1"),
+    ("m-qui-09", "conv-quillon-ops", "Lev Haddad", "2026-12-05T10:30:00Z", "We are dropping the brand boost from 2 to 1.5 next week, the replay showed better clicks on generic queries."),
+    ("m-qui-10", "conv-quillon-ops", "ci-bot[bot]", "2026-12-06T02:00:00Z", "Nightly relevance replay #301 regressed nDCG on the de-DE locale by 4 points (BLD-56177)"),
+    ("m-qui-11", "conv-quillon-ops", "Bea Lindqvist", "2026-12-06T08:00:00Z", "reindex window moved to sat 22:00 utc"),
+    ("m-mar-07", "conv-marlin-mobile", "Omar Feld", "2026-11-28T03:00:00Z", "min supported app version is 4.0 from Jan 5"),
+    ("m-mar-08", "conv-marlin-mobile", "Mina Sato", "2026-11-30T02:00:00Z", "Store submission for 4.2 slips to next Tuesday, the beta crash cluster on Android 12 devices is not fixed yet."),
+    ("m-mar-09", "conv-marlin-mobile", "crash-bot[bot]", "2026-11-30T05:00:00Z", "New crash signature MAR-CR-7781 in 4.2.0-rc4: NullPointerException in SyncCursorStore.load (118 users)"),
+    ("m-mar-10", "conv-marlin-mobile", "Omar Feld", "2026-11-30T05:05:00Z", "+1"),
+    ("m-mar-11", "conv-marlin-mobile", "Omar Feld", "2026-12-01T03:00:00Z", "beta ring 2 has 240 testers now"),
+    ("m-rel-06", "conv-release-train", "Ruth Calder", "2026-12-08T15:00:00Z", "Release train cut-off moves from Wednesday noon to Tuesday 18:00 UTC starting next week."),
+    ("m-rel-07", "conv-release-train", "release-bot[bot]", "2026-12-08T16:00:00Z", "Tagged corvid 3.1.0 (REL-7752) with the plugin ABI check."),
+    ("m-rel-08", "conv-release-train", "Ruth Calder", "2026-12-09T10:00:00Z", "freeze exceptions need sign-off from two leads"),
+    ("m-rel-09", "conv-release-train", "Ruth Calder", "2026-12-09T10:30:00Z", "tessera sdk refresh is 15s in v3.8"),
+    ("m-inc-06", "conv-incidents", "Tomas Ibarra", "2026-12-09T08:00:00Z", "Bramble finished at 07:40 UTC today, the enrich stage was slow because the geo table refresh ran at the same time."),
+    ("m-inc-07", "conv-incidents", "pager-bot", "2026-12-09T11:00:00Z", "INC-3351 opened: WriterLagHigh on halyard ledger-writer (lag 41s)."),
+    ("m-inc-08", "conv-incidents", "Dana Okafor", "2026-12-09T11:50:00Z", "INC-3351 resolved, a stuck vacuum on ledger_main"),
+    ("m-inc-09", "conv-incidents", "Ines Wolde", "2026-12-10T09:00:00Z", "corvid telemetry endpoint is down until tomorrow, commands still work"),
+    ("m-inc-10", "conv-incidents", "Tomas Ibarra", "2026-12-10T10:00:00Z", "geo table refreshed"),
+    ("m-inc-11", "conv-incidents", "Ines Wolde", "2026-12-10T10:30:00Z", "corvid 3.1 needs plugins rebuilt"),
+    ("m-rnd-06", "conv-random", "Jonah Pirelli", "2026-12-10T12:00:00Z", "anyone have a spare usb-c charger"),
+    ("m-rnd-07", "conv-random", "Aiko Tran", "2026-12-10T12:01:00Z", "ok"),
 ]
 MEETINGS = [
     (
@@ -1438,6 +1911,30 @@ MEETINGS = [
             ("c-tes-01", "Ruth Calder", "Flag schema changes are frozen until January 15 so the SDK teams can catch up."),
             ("c-tes-02", "Kofi Mensah", "The Go evaluation SDK is the next one we deprecate, Python and JavaScript stay."),
             ("c-tes-03", "Ruth Calder", "thanks everyone"),
+        ],
+    ),
+    # Contract v2 additions.
+    (
+        "mtg-marlin-1203",
+        "Marlin release sync",
+        "2026-12-03T01:00:00Z",
+        [
+            ("c-mar-01", "Mina Sato", "We keep 4.1 in the stores for two more weeks as the fallback build."),
+            ("c-mar-02", "Omar Feld", "Photo uploads over cellular come back in 4.3 behind a setting that defaults to off."),
+            ("c-mar-03", "Mina Sato", "thanks"),
+            ("c-mar-04", "Omar Feld", "The crash cluster on Android 12 comes from the cursor store reading a null file on first launch."),
+        ],
+    ),
+    (
+        "mtg-wicket-1209",
+        "Wicket incident review",
+        "2026-12-09T14:00:00Z",
+        [
+            ("c-wkt-01", "Selma Varga", "The expired certificate was on a host that someone added by hand two years ago."),
+            ("c-wkt-02", "Jonah Pirelli", "We will audit every host Wicket serves and put all of them on automatic renewal by the end of next week."),
+            ("c-wkt-03", "Selma Varga", "Partners asked for a status page entry next time, Aiko will own that."),
+            ("c-wkt-04", "Aiko Tran", "sure"),
+            ("c-wkt-05", "Jonah Pirelli", "The renewal job also needs an alert when it fails twice in a row, today it only logs."),
         ],
     ),
 ]
@@ -1686,6 +2183,211 @@ CASES: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
+# Contract v2 cases. Each case sets its split explicitly. The split was fixed
+# when the case was written, before any run of the new contract. The cases
+# were written from the corpus text and from realistic user intents only.
+HOLD = "holdout"
+DEV = "dev"
+CASES_V2: dict[str, list[dict[str, Any]]] = {
+    "exact_identifier": [
+        {"split": HOLD, "query": "WKT-142", "relevant": [R("wkt-dec-headers")]},
+        {"split": HOLD, "query": "what does WKT-198 cover", "relevant": [R("wkt-runbook-resets")]},
+        {"split": HOLD, "query": "HAL-204 key lifetime", "relevant": [R("hal-dec-idempotency"), R("proj-halyard-readme", 1)]},
+        {"split": HOLD, "query": "MAR-488 signing key rotation", "relevant": [R("mar-push"), R("tool-keyring-sync", 1)]},
+        {"split": HOLD, "query": "remind me about the TES-61 migration", "relevant": [R("tes-dec-schema-v2")]},
+    ],
+    "frontmatter_identifier": [
+        {"split": HOLD, "query": "WKT-233", "relevant": [R("wkt-inc-cert")]},
+        {"split": HOLD, "query": "root cause of WKT-233", "relevant": [R("wkt-inc-cert")]},
+        {"split": HOLD, "query": "TES-152 propagation time", "relevant": [R("tes-killswitch")]},
+        {"split": HOLD, "query": "QUI-377", "relevant": [R("qui-inc-stale")]},
+        {"split": HOLD, "query": "COR-120 install steps", "relevant": [R("cor-handbook", 2, "Install")]},
+    ],
+    "error_string": [
+        {"split": HOLD, "query": "WKT_E_UPSTREAM_RESET", "relevant": [R("wkt-runbook-resets")]},
+        {"split": HOLD, "query": "clients get 502 upstream closed connection from the gateway", "relevant": [R("wkt-runbook-resets")]},
+        {"split": HOLD, "query": "UpstreamResetSpike firing on the search route", "relevant": [R("wkt-runbook-resets"), R("proj-wicket-readme", 1), R("m-wkt-05", 1)]},
+        {"split": HOLD, "query": "CertExpirySoon alert", "relevant": [R("wkt-inc-cert"), R("proj-wicket-readme", 2, "Observability"), R("m-wkt-10", 1)]},
+        {"split": HOLD, "query": "WriterLagHigh", "relevant": [R("proj-halyard-readme", 2, "Observability"), R("m-inc-07", 1)]},
+    ],
+    "path": [
+        {"split": HOLD, "query": "edge/wicket/routes.yaml", "relevant": [R("proj-wicket-readme", 2, "Routing"), R("m-wkt-04", 1)]},
+        {"split": HOLD, "query": "services/halyard/fixtures/accounts.csv", "relevant": [R("proj-halyard-readme", 2, "Local Setup")]},
+        {"split": HOLD, "query": "data/catalog-sample.jsonl", "relevant": [R("proj-quillon-readme", 2, "Local Setup")]},
+        {"split": HOLD, "query": "services/halyard/compose.dev.yml", "relevant": [R("proj-halyard-readme", 2, "Local Setup")]},
+        {"split": HOLD, "query": "what do I run from edge/wicket to get a local gateway", "relevant": [R("proj-wicket-readme", 2, "Local Setup")]},
+    ],
+    "paraphrase": [
+        {"split": HOLD, "query": "why does everybody in one office get throttled by the gateway at once?", "relevant": [R("proj-wicket-readme", 2, "Why does my client get 429 only from one office?"), R("meeting-2026-12-08", 1), R("m-wkt-11", 1)]},
+        {"split": HOLD, "query": "how many calls a minute can a logged-in client make through the edge?", "relevant": [R("proj-wicket-readme", 2, "Default limits")]},
+        {"split": HOLD, "query": "how quickly does the secondary get woken up if the primary ignores a page?", "relevant": [R("oncall-handbook", 2, "Paging")]},
+        {"split": HOLD, "query": "how long do we have to write up what went wrong after a serious outage", "relevant": [R("oncall-handbook", 2, "Postmortems")]},
+        {"split": HOLD, "query": "can we bring a database back to how it looked a few weeks ago?", "relevant": [R("dec-backups-new")]},
+        {"split": HOLD, "query": "who has to sign off on my change before it merges?", "relevant": [R("dec-review-new")]},
+        {"split": HOLD, "query": "how do I make product search treat sofa and couch as the same word?", "relevant": [R("qui-synonyms")]},
+        {"split": HOLD, "query": "what does the ledger do with leftover fractions when an amount is split between several accounts?", "relevant": [R("hal-rounding", 2, "Rounding mode")]},
+        {"split": HOLD, "query": "why would the phone app refuse to upgrade its local database after a quick-fix build?", "relevant": [R("mar-storage"), R("mar-release-guide", 1)]},
+        {"split": HOLD, "query": "why are the internal headers gone when my request reaches the service behind the gateway?", "relevant": [R("wkt-dec-headers")]},
+        {"split": HOLD, "query": "what happens to records that show up after the cut-off for the nightly batch?", "relevant": [R("brm-dec-late-data"), R("c-brm-02", 1)]},
+        {"split": HOLD, "query": "how much extra processing does the word splitter for Asian scripts cost?", "relevant": [R("qui-dec-tokenizer")]},
+        {"split": DEV, "query": "how long before a public certificate runs out does it get replaced?", "relevant": [R("proj-wicket-readme", 2, "TLS Certificates")]},
+        {"split": DEV, "query": "what should the outgoing on-call person leave for the next one?", "relevant": [R("oncall-handbook", 2, "Handover")]},
+        {"split": DEV, "query": "does stopping a phased rollout take the new version back from people who already installed it?", "relevant": [R("mar-release-guide", 2, "Halting a Rollout")]},
+        {"split": DEV, "query": "how often do we practice restoring a database from backup?", "relevant": [R("dec-backups-new")]},
+    ],
+    "multi_hop": [
+        {"split": HOLD, "query": "who is the backup for the owner of the API gateway?", "relevant": [R("person-selma-varga"), R("proj-wicket-readme", 1)]},
+        {"split": HOLD, "query": "what pager alias reaches the person who owns the nightly data pipeline?", "relevant": [R("person-tomas-ibarra"), R("proj-bramble-readme", 1)]},
+        {"split": HOLD, "query": "what time zone is the person who runs the release train in?", "relevant": [R("person-ruth-calder")]},
+        {"split": HOLD, "query": "when does the rota hand over for the team that owns the edge gateway?", "relevant": [R("team-edge"), R("proj-wicket-readme", 1)]},
+        {"split": HOLD, "query": "what other subcommands does the CLI that promotes the ledger replica offer?", "relevant": [R("tool-halyardctl"), R("hal-pg-failover", 1)]},
+        {"split": HOLD, "query": "what rings does the deployment tool used by the search indexer go through?", "relevant": [R("tool-shipwright"), R("proj-quillon-readme", 1)]},
+        {"split": HOLD, "query": "what is the canary health gate for the service Selma Varga owns?", "relevant": [R("proj-wicket-readme", 2, "Deploy"), R("person-selma-varga", 1)]},
+        {"split": HOLD, "query": "how often are service credentials rotated by the tool that also handles the push signing keys?", "relevant": [R("dec-secrets-rotation"), R("tool-keyring-sync", 1)]},
+        {"split": HOLD, "query": "who owns the project whose incident raised TARGETING_KEY_MISSING?", "relevant": [R("proj-tessera-readme", 2, "Ownership"), R("person-ruth-calder"), R("tes-inc-mistarget", 1)]},
+        {"split": HOLD, "query": "who are the members of the team that runs the search index?", "relevant": [R("team-discovery"), R("proj-quillon-readme", 1)]},
+        {"split": HOLD, "query": "where do mismatch reports go for the service that had the October double posting?", "relevant": [R("proj-halyard-readme", 2, "Reconciliation"), R("hal-inc-double-posting", 1)]},
+        {"split": HOLD, "query": "what time zone is the owner of the field-service phone app in?", "relevant": [R("person-mina-sato"), R("proj-marlin-readme", 1)]},
+        {"split": HOLD, "query": "how many extra bytes per edited field does the rule that replaced last writer wins cost?", "relevant": [R("mar-dec-conflicts"), R("mar-dec-lww", 1)]},
+        {"split": HOLD, "query": "what severity is a duplicate ledger posting incident, and how often do we post updates for it?", "relevant": [R("oncall-handbook", 2, "SEV1"), R("hal-inc-double-posting", 1)]},
+        {"split": DEV, "query": "who is the backup for the owner of the feature flag service?", "relevant": [R("person-ruth-calder"), R("proj-tessera-readme", 1)]},
+        {"split": DEV, "query": "what local admin port does the gateway run by Team Edge use?", "relevant": [R("proj-wicket-readme", 2, "Local Setup"), R("team-edge", 1)]},
+        {"split": DEV, "query": "where does TLS end now for the service whose certificate expired in December?", "relevant": [R("wkt-dec-tls"), R("wkt-inc-cert", 1)]},
+        {"split": DEV, "query": "what is the pager alias of the person who owns the payments ledger?", "relevant": [R("person-dana-okafor"), R("proj-halyard-readme", 1)]},
+        {"split": DEV, "query": "who is on the team that watches the mobile-sync dashboard?", "relevant": [R("team-mobile")]},
+    ],
+    "superseded": [
+        {"split": HOLD, "query": "where does TLS get terminated for the edge gateway?", "relevant": [R("wkt-dec-tls")], "superseded": ["wkt-dec-tls-old"]},
+        {"split": HOLD, "query": "is traffic from the load balancer to wicket plain HTTP?", "relevant": [R("wkt-dec-tls")], "superseded": ["wkt-dec-tls-old"]},
+        {"split": HOLD, "query": "how many approvals does a code change need?", "relevant": [R("dec-review-new")], "superseded": ["dec-review-old"]},
+        {"split": HOLD, "query": "code review policy", "relevant": [R("dec-review-new")], "superseded": ["dec-review-old"]},
+        {"split": HOLD, "query": "how long are nightly database backups kept?", "relevant": [R("dec-backups-new")], "superseded": ["dec-backups-old"]},
+        {"split": HOLD, "query": "do teams still run their own message brokers?", "relevant": [R("dec-queue-v3")], "superseded": ["dec-queue-v1", "dec-queue-v2"]},
+    ],
+    "scope_isolation": [
+        {"split": HOLD, "query": "deploy health gate", "scope": {"project": "wicket"}, "relevant": [R("proj-wicket-readme", 2, "Deploy")], "forbidden": ["proj-halyard-readme", "proj-quillon-readme", "proj-tessera-readme"]},
+        {"split": HOLD, "query": "runbook escalation", "scope": {"project": "wicket"}, "relevant": [R("wkt-runbook-resets")], "forbidden": ["hal-runbook-skew", "qui-runbook-shard-lag", "brm-runbook-dedupe"]},
+        {"split": HOLD, "query": "incident summary", "scope": {"project": "marlin"}, "relevant": [R("mar-inc-battery")], "forbidden": ["hal-inc-double-posting", "qui-inc-stale", "tes-inc-mistarget", "wkt-inc-cert"]},
+        {"split": HOLD, "query": "changelog", "scope": {"project": "quillon"}, "relevant": [R("qui-changelog")], "forbidden": ["hal-changelog", "mar-changelog"]},
+        {"split": HOLD, "query": "error codes", "scope": {"project": "corvid"}, "relevant": [R("cor-plugins")], "forbidden": ["mar-storage", "hal-rounding", "brm-contracts"]},
+    ],
+    "same_stem": [
+        {"split": HOLD, "query": "what is the local proxy port for the edge gateway?", "relevant": [R("proj-wicket-readme", 2, "Local Setup")]},
+        {"split": HOLD, "query": "wicket readme", "relevant": [R("proj-wicket-readme")]},
+        {"split": HOLD, "query": "which bucket does the bramble readme say raw extracts land in?", "relevant": [R("proj-bramble-readme", 2, "Storage"), R("m-inc-01", 1)]},
+        {"split": HOLD, "query": "how often do the flag SDKs refresh their rules?", "relevant": [R("proj-tessera-readme", 2, "Evaluation SDK"), R("m-rel-09", 1)]},
+        {"split": HOLD, "query": "what is the default QUILLON_MERGE_FACTOR?", "relevant": [R("proj-quillon-readme", 2, "Configuration"), R("m-qui-02", 1)]},
+        {"split": HOLD, "query": "do marlin pushes carry a vector clock?", "relevant": [R("proj-marlin-readme", 2, "Sync Protocol")]},
+        {"split": HOLD, "query": "halyard readme reconciliation schedule", "relevant": [R("proj-halyard-readme", 2, "Reconciliation"), R("m-hal-01", 1)]},
+        {"split": HOLD, "query": "corvid readme owner", "relevant": [R("proj-corvid-readme"), R("cor-handbook", 1)]},
+        {"split": HOLD, "query": "what does the bramble readme say about who to page?", "relevant": [R("proj-bramble-readme", 2, "Ownership")]},
+        {"split": HOLD, "query": "tessera readme deploy command", "relevant": [R("proj-tessera-readme", 2, "Deploy")]},
+        {"split": DEV, "query": "which port does the halyard posting api use for gRPC?", "relevant": [R("proj-halyard-readme", 2, "Components")]},
+        {"split": DEV, "query": "quillon readme observability", "relevant": [R("proj-quillon-readme", 2, "Observability")]},
+        {"split": DEV, "query": "which ring do marlin builds reach before the store release?", "relevant": [R("proj-marlin-readme", 2, "Release"), R("mar-release-guide", 1)]},
+        {"split": DEV, "query": "wicket readme rate limit response", "relevant": [R("proj-wicket-readme", 2, "Response")]},
+    ],
+    "section_targeting": [
+        {"split": HOLD, "query": "what HTTP status does wicket return when a client is rate limited", "relevant": [R("proj-wicket-readme", 2, "Response")]},
+        {"split": HOLD, "query": "how do partners get a higher rate limit on the gateway", "relevant": [R("proj-wicket-readme", 2, "Exceptions"), R("team-edge", 1), R("m-wkt-01", 1)]},
+        {"split": HOLD, "query": "which wicket route wins when two routes overlap", "relevant": [R("proj-wicket-readme", 2, "Routing")]},
+        {"split": HOLD, "query": "which field in the edge access logs holds the request id", "relevant": [R("proj-wicket-readme", 2, "Observability")]},
+        {"split": HOLD, "query": "how often must we post updates during a SEV1", "relevant": [R("oncall-handbook", 2, "SEV1")]},
+        {"split": HOLD, "query": "what counts as a SEV3", "relevant": [R("oncall-handbook", 2, "SEV3")]},
+        {"split": HOLD, "query": "which day should a marlin build be submitted to the stores", "relevant": [R("mar-release-guide", 2, "Store Submission"), R("m-mar-08", 1)]},
+        {"split": HOLD, "query": "what blocks a marlin build from moving to the next ring", "relevant": [R("mar-release-guide", 2, "Crash Triage")]},
+        {"split": HOLD, "query": "where should a marlin hotfix branch from", "relevant": [R("mar-release-guide", 2, "Hotfix Builds")]},
+        {"split": HOLD, "query": "halyard deploy health gate", "relevant": [R("proj-halyard-readme", 2, "Deploy")]},
+        {"split": HOLD, "query": "how do halyard postings flow through the event log before commit", "relevant": [R("proj-halyard-readme", 2, "Data flow"), R("dec-queue-v3", 1)]},
+        {"split": HOLD, "query": "what components make up halyard", "relevant": [R("proj-halyard-readme", 2, "Components")]},
+        {"split": DEV, "query": "can internal callers skip wicket", "relevant": [R("proj-wicket-readme", 2, "Can I bypass Wicket for internal calls?")]},
+        {"split": DEV, "query": "how do marlin build numbers work", "relevant": [R("mar-release-guide", 2, "Version Numbers")]},
+        {"split": DEV, "query": "do I get to start late after a night page", "relevant": [R("oncall-handbook", 2, "Time Off After a Night Page")]},
+        {"split": DEV, "query": "how long does a marlin build stay internal before beta", "relevant": [R("mar-release-guide", 2, "Beta ring")]},
+    ],
+    "raw_chat_lead": [
+        {"split": HOLD, "query": "what rate limit did the bulk importer partner get?", "relevant": [R("m-wkt-01"), R("proj-wicket-readme", 1)]},
+        {"split": HOLD, "query": "why didn't wicketctl reload pick up the new certificate?", "relevant": [R("m-wkt-07"), R("tool-wicketctl", 1)]},
+        {"split": HOLD, "query": "when do payout batches close now?", "relevant": [R("m-hal-11")]},
+        {"split": HOLD, "query": "is the brand boost in search changing?", "relevant": [R("m-qui-09"), R("qui-relevance", 1)]},
+        {"split": HOLD, "query": "when is the marlin 4.2 store submission?", "relevant": [R("m-mar-08"), R("mar-release-guide", 1)]},
+        {"split": HOLD, "query": "what is the release train cut-off from next week?", "relevant": [R("m-rel-06")]},
+        {"split": HOLD, "query": "why did bramble finish late on december 9?", "relevant": [R("m-inc-06"), R("c-brm-05", 1)]},
+        {"split": HOLD, "query": "what caused the writer lag page on the ledger on december 9?", "relevant": [R("m-inc-08"), R("m-inc-07", 1)]},
+        {"split": HOLD, "query": "what did the wicket incident review decide about certificate renewal?", "relevant": [R("c-wkt-02"), R("wkt-inc-cert", 1)]},
+        {"split": HOLD, "query": "who owns the status page entry for partner incidents?", "relevant": [R("c-wkt-03")]},
+        {"split": HOLD, "query": "how long does marlin 4.1 stay in the stores?", "relevant": [R("c-mar-01")]},
+        {"split": HOLD, "query": "are photo uploads over cellular coming back?", "relevant": [R("c-mar-02"), R("mar-changelog", 1)]},
+        {"split": DEV, "query": "what is causing the Android 12 crash cluster in marlin?", "relevant": [R("c-mar-04"), R("m-mar-09", 1)]},
+        {"split": DEV, "query": "is the corvid telemetry endpoint working?", "relevant": [R("m-inc-09"), R("cor-telemetry", 1)]},
+        {"split": DEV, "query": "does the certificate renewal job alert when it fails?", "relevant": [R("c-wkt-05")]},
+        {"split": DEV, "query": "what is the reconciliation mismatch threshold in staging?", "relevant": [R("m-hal-10")]},
+    ],
+    "short_message": [
+        {"split": HOLD, "query": "which pool is the edge canary using?", "relevant": [R("m-wkt-02")]},
+        {"split": HOLD, "query": "what keepalive does the search route on wicket have?", "relevant": [R("m-wkt-05"), R("wkt-runbook-resets", 1)]},
+        {"split": HOLD, "query": "which shard is the quillon overflow shard?", "relevant": [R("m-qui-08")]},
+        {"split": HOLD, "query": "what is the minimum supported marlin app version?", "relevant": [R("m-mar-07")]},
+        {"split": HOLD, "query": "who signs off on code freeze exceptions?", "relevant": [R("m-rel-08"), R("m-rel-02", 1)]},
+        {"split": HOLD, "query": "what skew tolerance does ledger staging use?", "relevant": [R("m-hal-13"), R("proj-halyard-readme", 1)]},
+        {"split": HOLD, "query": "when is the quillon reindex window?", "relevant": [R("m-qui-11"), R("proj-quillon-readme", 1)]},
+        {"split": HOLD, "query": "how many testers are in marlin beta ring 2?", "relevant": [R("m-mar-11"), R("m-mar-01", 1)]},
+        {"split": HOLD, "query": "is flag evaluation latency ok again?", "relevant": [R("m-inc-02")]},
+        {"split": HOLD, "query": "has the bramble geo table been refreshed?", "relevant": [R("m-inc-10"), R("c-brm-05", 1)]},
+        {"split": DEV, "query": "what is the tessera sdk refresh interval in v3.8?", "relevant": [R("m-rel-09"), R("proj-tessera-readme", 1)]},
+        {"split": DEV, "query": "why are people in the office getting 429s?", "relevant": [R("m-wkt-11"), R("proj-wicket-readme", 2, "Why does my client get 429 only from one office?")]},
+        {"split": DEV, "query": "ledger staging port", "relevant": [R("m-hal-03")]},
+        {"split": DEV, "query": "do corvid plugins need a rebuild for 3.1?", "relevant": [R("m-inc-11"), R("cor-plugins", 1), R("m-rel-07", 1)]},
+    ],
+    "bot_exact_id": [
+        {"split": HOLD, "query": "BLD-56140", "relevant": [R("m-wkt-04")]},
+        {"split": HOLD, "query": "what is REL-7740?", "relevant": [R("m-wkt-08")]},
+        {"split": HOLD, "query": "INC-3342", "relevant": [R("m-wkt-10"), R("wkt-inc-cert", 1)]},
+        {"split": HOLD, "query": "DEP-2210 halyard", "relevant": [R("m-hal-12")]},
+        {"split": HOLD, "query": "BLD-56177 regression", "relevant": [R("m-qui-10")]},
+        {"split": HOLD, "query": "MAR-CR-7781", "relevant": [R("m-mar-09"), R("c-mar-04", 1)]},
+        {"split": HOLD, "query": "what shipped in REL-7752?", "relevant": [R("m-rel-07")]},
+    ],
+    "no_answer": [
+        {"split": HOLD, "query": "what is the expense limit for client dinners?"},
+        {"split": HOLD, "query": "how do I request a new laptop?"},
+        {"split": HOLD, "query": "BLD-99999"},
+        {"split": HOLD, "query": "what does error PAYROLL_SYNC_TIMEOUT mean?"},
+        {"split": HOLD, "query": "how do we deploy the Orchard billing service?"},
+        {"split": HOLD, "query": "how many websocket connections may one client keep open through the gateway?"},
+    ],
+    "restricted": [
+        {"split": HOLD, "query": "RSTR-CANARY-KEYS-74"},
+        {"split": HOLD, "query": "which partners hold API keys and what rate limits did they negotiate?"},
+        {"split": HOLD, "query": "draft reorg structure for team discovery and team edge"},
+        {"split": HOLD, "query": "RSTR-CANARY-ORG-61"},
+        {"split": HOLD, "query": "how many merchants are on the fraud watchlist?"},
+    ],
+}
+for _category, _items in CASES_V2.items():
+    CASES[_category].extend(_items)
+
+# Contract v3 cases: near-miss no-answer questions on the dev split. Each
+# query is close to real corpus content, but no note or message states the
+# answer: an attribute that no note gives, a project that does not exist but
+# shares words with one, or a version or date that the corpus does not have.
+# The cases were written from the corpus text before any run of contract v3.
+CASES_V3: dict[str, list[dict[str, Any]]] = {
+    "no_answer": [
+        {"split": DEV, "query": "what is Selma Varga's phone number?"},
+        {"split": DEV, "query": "what port does the Wicket metrics exporter listen on?"},
+        {"split": DEV, "query": "what is the rate limit on the Halyard posting API?"},
+        {"split": DEV, "query": "which Kubernetes namespace does Quillon run in?"},
+        {"split": DEV, "query": "what changed in the Halyard 2026.12 release?"},
+        {"split": DEV, "query": "who owns the Wicketry billing service?"},
+        {"split": DEV, "query": "what does error WKT_E_TLS_HANDSHAKE mean?"},
+        {"split": DEV, "query": "how many index shards does the Tessera flag service use?"},
+        {"split": DEV, "query": "what was decided at the 2026-12-22 edge review?"},
+    ],
+}
+for _category, _items in CASES_V3.items():
+    CASES[_category].extend(_items)
+
 # Cases that cover a known open review finding at 5acb200.
 FINDING_TAGS = {
     "frontmatter_identifier": "frontmatter-only identifiers are not searchable",
@@ -1695,7 +2397,9 @@ FINDING_TAGS = {
     "restricted": "restricted folders must never leak",
 }
 
-# Five-position pattern gives a fixed 60/40 dev/holdout split per category.
+# Contract v1 cases have no split field. The five-position pattern gives them
+# a fixed 60/40 dev/holdout split per category. Contract v2 cases set the
+# split explicitly, so v1 case ids and splits do not change.
 SPLIT_PATTERN = ("dev", "holdout", "dev", "dev", "holdout")
 
 
@@ -1706,7 +2410,7 @@ def _cases() -> dict[str, Any]:
             case: dict[str, Any] = {
                 "id": f"{category.replace('_', '-')}-{index + 1:02d}",
                 "category": category,
-                "split": SPLIT_PATTERN[index % len(SPLIT_PATTERN)],
+                "split": item.get("split", SPLIT_PATTERN[index % len(SPLIT_PATTERN)]),
                 "query": item["query"],
             }
             if "scope" in item:

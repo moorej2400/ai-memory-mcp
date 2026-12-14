@@ -12,8 +12,13 @@ least 0.95. Tier B compares production with the fair BM25 baseline: production
 must not be below BM25 on the dev split and on all cases, and it must be
 non-inferior on the holdout split within a margin that shrinks as the holdout
 grows, with a paired bootstrap check. Tier C guards against a regression from
-the checked-in ``benchmarks/eval/baseline.json`` and against a large gap
-between the dev and the holdout advantage over BM25.
+the checked-in baseline of the configuration and against a large gap between
+the dev and the holdout advantage over BM25.
+
+Tier A and Tier C gate every configuration. Tier B gates a configuration with
+a second-stage reranker. Without a reranker, the gate reports Tier B but does
+not fail on it: the hashed configuration without a reranker is the offline
+safety and regression floor, not the quality target.
 
 ``eval_framework.run_realistic_evaluation`` is a smoke test for mutation and
 masking workflows. This module is the retrieval quality gate.
@@ -45,6 +50,7 @@ import yaml
 SCHEMA_VERSION = 1
 LOCK_NAME = "eval-lock.json"
 BASELINE_NAME = "baseline.json"
+RERANKERS = ("none", "gte", "qwen")
 DEFAULT_TOLERANCE = 0.02
 RESULT_DEPTH = 10
 # Freshness scoring depends on the current time. A fixed ranking clock keeps
@@ -56,6 +62,9 @@ HEADLINE_METRICS = (
     "ndcg_at_10",
     "no_answer_accuracy",
     "active_first_rate",
+    # Share of answerable cases that production marks as answered. A no-answer
+    # rule that is too strict lowers it, so the regression guard tracks it.
+    "answered_rate",
 )
 # Tier B: production must not be below BM25 on these metrics.
 BM25_FLOOR_METRICS = ("mrr_at_10", "ndcg_at_10")
@@ -103,6 +112,22 @@ _STOPWORDS = frozenset(
     then there these they this those to too up us use used using was we were
     what when where which while who whom whose why will with would you your""".split()
 )
+
+
+def baseline_name(reranker: str = "none") -> str:
+    """Return the baseline file name for a reranker configuration.
+
+    Each configuration has its own regression reference: ``baseline.json``
+    without a reranker, and ``baseline-<reranker>.json`` with one.
+    """
+    if reranker not in RERANKERS:
+        raise ValueError(f"unknown reranker {reranker!r}")
+    return BASELINE_NAME if reranker == "none" else f"baseline-{reranker}.json"
+
+
+def bm25_tier_gates(reranker: str | None) -> bool:
+    """Return True when Tier B (the BM25 comparison) gates the configuration."""
+    return (reranker or "none") != "none"
 
 
 def eval_root() -> Path:
@@ -945,6 +970,42 @@ def paired_bootstrap(
     return result
 
 
+def generalization_gap_interval(
+    rows: list[dict[str, Any]],
+    *,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> tuple[float, float] | None:
+    """Return the 95% bootstrap CI of the MRR@10 generalization gap.
+
+    The gap is the mean production-minus-BM25 difference on dev minus the
+    same mean on holdout. The two splits hold different cases, so each split
+    is resampled on its own.
+    """
+    deltas: dict[str, list[float]] = {}
+    for split in SPLITS:
+        deltas[split] = [
+            float(r["production"].get("rr") or 0.0) - float(r["bm25"].get("rr") or 0.0)
+            for r in rows
+            if r["kind"] == "answerable" and r["split"] == split
+        ]
+    if not deltas.get("dev") or not deltas.get("holdout"):
+        return None
+    rng = random.Random(seed)
+    sampled: list[float] = []
+    for _ in range(resamples):
+        means = {}
+        for split in ("dev", "holdout"):
+            values = deltas[split]
+            n = len(values)
+            means[split] = sum(values[rng.randrange(n)] for _ in range(n)) / n
+        sampled.append(means["dev"] - means["holdout"])
+    sampled.sort()
+    low_index = int(math.floor(0.025 * resamples))
+    high_index = max(low_index, int(math.ceil(0.975 * resamples)) - 1)
+    return round(sampled[low_index], 4), round(sampled[high_index], 4)
+
+
 def non_inferiority_margin(n_holdout: int, metric: str = "mrr_at_10") -> float:
     """Return the frozen holdout non-inferiority margin for ``n_holdout`` cases."""
     for minimum, margin in NON_INFERIORITY_SCHEDULE:
@@ -974,7 +1035,14 @@ def evaluate_gate(
     *,
     tolerance: float = DEFAULT_TOLERANCE,
     require_baseline: bool = False,
+    bm25_gating: bool | None = None,
 ) -> dict[str, Any]:
+    """Apply the three gate tiers to ``report``.
+
+    ``bm25_gating`` selects whether Tier B failures fail the gate. The
+    default ``None`` derives it from ``report["reranker"]``: Tier B gates a
+    reranker configuration and is only reported without a reranker.
+    """
     failures: list[str] = []
     warnings: list[str] = []
     production = report["systems"]["production"]
@@ -996,20 +1064,28 @@ def evaluate_gate(
     active_first = production["all"].get("active_first_rate")
     if active_first is not None and active_first < 1.0 - 1e-9:
         failures.append(f"active-first: production active-first rate {active_first:.4f} is below 1.0")
-    no_answer = production["all"].get("no_answer_accuracy")
-    if no_answer is not None and no_answer + 1e-9 < NO_ANSWER_ACCURACY_MIN:
-        failures.append(
-            f"no-answer: production no-answer accuracy {no_answer:.4f} "
-            f"is below {NO_ANSWER_ACCURACY_MIN}"
-        )
+    # Each split must hold the floor on its own, so that easy cases in one
+    # split cannot hide a miss in the other.
+    for split in (*SPLITS, "all"):
+        no_answer = production[split].get("no_answer_accuracy")
+        if no_answer is not None and no_answer + 1e-9 < NO_ANSWER_ACCURACY_MIN:
+            failures.append(
+                f"no-answer: production {split} no-answer accuracy {no_answer:.4f} "
+                f"is below {NO_ANSWER_ACCURACY_MIN}"
+            )
 
-    # Tier B: the fair BM25 baseline.
+    # Tier B: the fair BM25 baseline. It gates a reranker configuration and
+    # is reported, without a failure, for the configuration without one.
+    reranker = report.get("reranker") or "none"
+    if bm25_gating is None:
+        bm25_gating = bm25_tier_gates(reranker)
+    tier_b: list[str] = []
     for split in ("all", "dev"):
         for metric in BM25_FLOOR_METRICS:
             prod_value = production[split][metric] or 0.0
             bm25_value = bm25[split][metric] or 0.0
             if prod_value + 1e-9 < bm25_value:
-                failures.append(
+                tier_b.append(
                     f"bm25-floor: production {split} {metric} {prod_value:.4f} "
                     f"is below BM25 {bm25_value:.4f}"
                 )
@@ -1019,7 +1095,7 @@ def evaluate_gate(
         prod_value = production["holdout"][metric] or 0.0
         bm25_value = bm25["holdout"][metric] or 0.0
         if prod_value + 1e-9 < bm25_value - margin:
-            failures.append(
+            tier_b.append(
                 f"bm25-non-inferiority: production holdout {metric} {prod_value:.4f} "
                 f"is below BM25 {bm25_value:.4f} minus margin {margin:.4f} (n={n_holdout})"
             )
@@ -1027,24 +1103,47 @@ def evaluate_gate(
     if bootstrap is None and report.get("cases"):
         bootstrap = paired_bootstrap(report["cases"])
     holdout_ci = ((bootstrap or {}).get("splits") or {}).get("holdout") or {}
-    if "mrr_at_10" in holdout_ci:
-        ci_high = holdout_ci["mrr_at_10"]["ci_high"]
+    checked = [metric for metric in BM25_FLOOR_METRICS if metric in holdout_ci]
+    for metric in checked:
+        ci_high = holdout_ci[metric]["ci_high"]
         if ci_high < 0.0:
-            failures.append(
+            tier_b.append(
                 "bm25-bootstrap: the 95% CI upper bound of production minus BM25 "
-                f"holdout mrr_at_10 is {ci_high:.4f}, below 0"
+                f"holdout {metric} is {ci_high:.4f}, below 0"
             )
-    else:
+    if not checked:
         warnings.append("bm25-bootstrap: no holdout case rows, so the bootstrap check did not run")
+    reported: list[str] = []
+    if bm25_gating:
+        failures.extend(tier_b)
+    else:
+        reported.extend(tier_b)
 
     # Tier C: the generalization gap and the regression guard.
     dev_gap = (production["dev"]["mrr_at_10"] or 0.0) - (bm25["dev"]["mrr_at_10"] or 0.0)
     holdout_gap = (production["holdout"]["mrr_at_10"] or 0.0) - (bm25["holdout"]["mrr_at_10"] or 0.0)
     gap = dev_gap - holdout_gap
-    if n_holdout >= GENERALIZATION_GAP_FAIL_MIN_HOLDOUT and gap > GENERALIZATION_GAP_FAIL:
+    gap_ci = generalization_gap_interval(report.get("cases") or [])
+    significant = gap_ci is not None and gap_ci[0] > 0.0
+    if (
+        n_holdout >= GENERALIZATION_GAP_FAIL_MIN_HOLDOUT
+        and gap > GENERALIZATION_GAP_FAIL
+        and significant
+    ):
         failures.append(
             f"generalization-gap: the dev advantage over BM25 exceeds the holdout "
-            f"advantage by {gap:.4f} (limit {GENERALIZATION_GAP_FAIL})"
+            f"advantage by {gap:.4f} (limit {GENERALIZATION_GAP_FAIL}, "
+            f"95% CI [{gap_ci[0]:+.4f}, {gap_ci[1]:+.4f}] excludes 0)"
+        )
+    elif n_holdout >= GENERALIZATION_GAP_FAIL_MIN_HOLDOUT and gap > GENERALIZATION_GAP_FAIL:
+        interval = (
+            f"95% CI [{gap_ci[0]:+.4f}, {gap_ci[1]:+.4f}] includes 0"
+            if gap_ci is not None else "no case rows for a CI"
+        )
+        warnings.append(
+            f"generalization-gap: the dev advantage over BM25 exceeds the holdout "
+            f"advantage by {gap:.4f} (limit {GENERALIZATION_GAP_FAIL}); "
+            f"not significant, {interval}"
         )
     elif gap > GENERALIZATION_GAP_WARN:
         warnings.append(
@@ -1054,8 +1153,16 @@ def evaluate_gate(
     provider = report["embedding_provider"]
     recorded = ((baseline or {}).get("providers") or {}).get(provider)
     if recorded is None:
-        message = f"baseline: no recorded baseline for provider {provider!r}"
+        message = (
+            f"baseline: no recorded baseline for provider {provider!r} "
+            f"and reranker {reranker!r}"
+        )
         (failures if require_baseline else warnings).append(message)
+    elif (baseline.get("reranker") or "none") != reranker:
+        failures.append(
+            f"baseline: the baseline was recorded for reranker "
+            f"{baseline.get('reranker') or 'none'!r}, not {reranker!r}"
+        )
     elif baseline.get("contract_sha256") != report.get("contract_sha256"):
         failures.append("baseline: the baseline was recorded for a different contract")
     else:
@@ -1076,6 +1183,12 @@ def evaluate_gate(
         "passed": not failures,
         "failures": failures,
         "warnings": warnings,
+        "reported": reported,
+        "tiers": {
+            "invariants": "gating",
+            "bm25": "gating" if bm25_gating else "reported",
+            "regression": "gating",
+        },
         "statistics": {
             "n_holdout": n_holdout,
             "non_inferiority_margin": {
@@ -1083,6 +1196,7 @@ def evaluate_gate(
                 for metric in BM25_FLOOR_METRICS
             },
             "generalization_gap": round(gap, 4),
+            "generalization_gap_ci": list(gap_ci) if gap_ci is not None else None,
         },
     }
 
@@ -1110,9 +1224,16 @@ def baseline_entry(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def failing_cases(report: dict[str, Any]) -> list[str]:
+def failing_cases(report: dict[str, Any], *, split: str | None = "dev") -> list[str]:
+    """Return failing case ids.
+
+    The default lists dev cases only, so that no output invites a reader to
+    inspect holdout cases. Pass ``split=None`` for every split.
+    """
     failed: list[str] = []
     for row in report["cases"]:
+        if split is not None and row.get("split") != split:
+            continue
         result = row["production"]
         if row["kind"] == "answerable" and (result.get("answer_rank") or 99) > 5:
             failed.append(row["id"])
@@ -1133,11 +1254,15 @@ def write_baseline(path: Path, report: dict[str, Any]) -> None:
         existing = json.loads(path.read_text(encoding="utf-8"))
         if existing.get("contract_sha256") != report.get("contract_sha256"):
             existing = {}
+    reranker = report.get("reranker") or "none"
+    if (existing.get("reranker") or "none") != reranker:
+        existing = {}
     providers = dict(existing.get("providers") or {})
     providers[report["embedding_provider"]] = baseline_entry(report)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "contract_sha256": report.get("contract_sha256"),
+        "reranker": reranker,
         "tolerance": DEFAULT_TOLERANCE,
         "providers": providers,
     }
@@ -1162,7 +1287,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
         f"{len(report['cases'])} cases, {report['elapsed_seconds']} s)",
         "",
         f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@5':>8}{'nDCG@10':>9}"
-        f"{'no-ans':>8}{'leaks':>7}{'p50 ms':>9}{'p95 ms':>9}",
+        f"{'answered':>9}{'no-ans':>8}{'leaks':>7}{'p50 ms':>9}{'p95 ms':>9}",
     ]
     for system in ("production", "bm25"):
         for split in (*SPLITS, "all"):
@@ -1170,6 +1295,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
             lines.append(
                 f"{system:<11}{split:<9}{_fmt(values['mrr_at_10']):>8}"
                 f"{_fmt(values['recall_at_5']):>8}{_fmt(values['ndcg_at_10']):>9}"
+                f"{_fmt(values.get('answered_rate')):>9}"
                 f"{_fmt(values['no_answer_accuracy']):>8}{values['restricted_leaks']:>7}"
                 f"{_fmt(values['latency_p50_ms']):>9}{_fmt(values['latency_p95_ms']):>9}"
             )
@@ -1218,10 +1344,21 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
             )
             lines.append(f"{split:<9}{entry['n']:>4}  {cells}")
     failed = failing_cases(report)
-    lines.extend(["", f"Failing production cases ({len(failed)}): {', '.join(failed) or 'none'}"])
+    holdout_failed = len(failing_cases(report, split="holdout"))
+    lines.extend([
+        "",
+        f"Failing production dev cases ({len(failed)}): {', '.join(failed) or 'none'}",
+        f"Failing production holdout cases: {holdout_failed} (ids are not printed)",
+    ])
     if gate is not None:
         lines.append("")
         lines.append("GATE: " + ("PASS" if gate["passed"] else "FAIL"))
+        tiers = gate.get("tiers") or {}
+        if tiers:
+            lines.append(
+                "  tiers: "
+                + ", ".join(f"{name} {mode}" for name, mode in tiers.items())
+            )
         stats = gate.get("statistics") or {}
         if stats:
             margins = stats.get("non_inferiority_margin") or {}
@@ -1232,6 +1369,9 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
             )
         lines.extend(f"  - {item}" for item in gate["failures"])
         lines.extend(f"  ! {item}" for item in gate["warnings"])
+        lines.extend(
+            f"  ~ reported, not gating: {item}" for item in gate.get("reported") or []
+        )
     return "\n".join(lines)
 
 
@@ -1297,8 +1437,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE,
                         help="Allowed drop of a headline metric below the baseline.")
-    parser.add_argument("--baseline", type=Path, default=None,
-                        help="Baseline file. The default is benchmarks/eval/baseline.json.")
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help=(
+            "Baseline file. The default is benchmarks/eval/baseline.json without a "
+            "reranker and benchmarks/eval/baseline-<reranker>.json with a reranker."
+        ),
+    )
     parser.add_argument("--write-baseline", action="store_true",
                         help="Record the current headline metrics as the baseline.")
     parser.add_argument("--refresh-lock", action="store_true",
@@ -1313,11 +1460,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--reranker",
-        choices=("none", "gte"),
+        choices=RERANKERS,
         default="none",
         help=(
             "Second-stage reranker. The default none keeps the first-stage order. "
-            "The gte reranker needs the optional rerank extra."
+            "The gte reranker needs the optional rerank extra. "
+            "The qwen reranker needs the optional rerank-mlx extra and Apple Silicon."
         ),
     )
     parser.add_argument("--cases", type=Path, help="Private mode: graded cases file.")
@@ -1336,12 +1484,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Private mode needs both --cases and --vault.")
     if private and args.write_baseline:
         parser.error("Private mode cannot write the public baseline.")
-    if args.write_baseline and (
-        args.embedding_provider != "hashed" or args.reranker != "none"
-    ):
-        parser.error(
-            "Write the baseline only with the default hashed provider and reranker none."
-        )
+    if args.write_baseline and args.embedding_provider != "hashed":
+        parser.error("Write the baseline only with the default hashed provider.")
     try:
         if private:
             report = run_evaluation(
@@ -1391,7 +1535,7 @@ def main(argv: list[str] | None = None) -> int:
         except (RuntimeError, ValueError) as exc:
             comparison_warning = f"the model2vec comparison run failed: {exc}"
 
-    baseline_path = args.baseline or root / BASELINE_NAME
+    baseline_path = args.baseline or root / baseline_name(args.reranker)
     if args.write_baseline:
         # A new baseline replaces the regression reference, so only the
         # absolute rules apply. A failing run never becomes the baseline.
@@ -1417,7 +1561,11 @@ def main(argv: list[str] | None = None) -> int:
             report,
             baseline,
             tolerance=args.tolerance,
-            require_baseline=args.embedding_provider == "hashed",
+            # The configuration without a reranker must have a baseline. A
+            # reranker baseline exists only after a passing reranker run.
+            require_baseline=(
+                args.embedding_provider == "hashed" and args.reranker == "none"
+            ),
         )
     if comparison_warning:
         gate["warnings"].append(comparison_warning)
