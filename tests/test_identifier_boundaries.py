@@ -10,34 +10,32 @@ from ai_memory_mcp.artifacts.models import ArtifactSearchHit
 from ai_memory_mcp.models import SearchHit
 from ai_memory_mcp.retrieval import (
     RetrievalEngine,
-    _formal_identifiers,
     _raw_exact_reason,
-    _unmatched_formal_identifiers,
-    scoped_union_parts,
 )
+
+
+def _raw(text: str) -> ArtifactSearchHit:
+    return ArtifactSearchHit(
+        artifact_id="art_1", artifact_uri="artifact://message/1", source="chat",
+        source_instance="sample", entity="message", title="", text=text, score=1.0,
+    )
 
 
 @pytest.mark.parametrize(
     ("query", "text"),
     (
         ("EX-12 status", "Rollout notes for EX-123."),
-        ("what changed in #42", "See issue #420 for details."),
         ("what did PR #42 change", "PR #420 changed the retry budget."),
-        ("release v2.3 notes", "The v2.30 release changed the schema."),
         ("who owns src/a.py", "The owner of x/src/a.py is the platform team."),
         ("EX-12 status", "Set EX-12_debug before the run."),
         ("EX-12 status", "Rollout notes for EX-12-3 and EX-12.5."),
-        ("release v2.3 notes", "The v2.3_beta build changed the schema."),
-        ("release v2.3 notes", "The 2.3-rc build changed the schema."),
         ("what did PR #42 change", "PR #42beta changed the retry budget."),
         ("what did PR #42 change", "pull request 42_old changed the budget."),
-        ("what changed in #42", "See issue #42beta for details."),
-        ("what changed in #42", "The v1.42 release."),
         ("ERR_SYNC status", "The client shows ERR_SYNC_LOST."),
     ),
 )
 def test_a_longer_identifier_does_not_hold_a_shorter_one(query: str, text: str) -> None:
-    assert _unmatched_formal_identifiers(query, text)
+    assert _raw_exact_reason(query, _raw(text)) is None
 
 
 @pytest.mark.parametrize(
@@ -45,20 +43,14 @@ def test_a_longer_identifier_does_not_hold_a_shorter_one(query: str, text: str) 
     (
         ("EX-12 status", "Rollout notes for EX-12."),
         ("EX-12 status", "Tracked in tracker/browse/EX-12 since May."),
-        ("what changed in #42", "See issue #42, then retry."),
-        ("what did PR #42 change", "pull request 42 changed the retry budget."),
-        ("release v2.3 notes", "The 2.3 release changed the schema."),
         ("who owns src/a.py", "The owner of src/a.py is the platform team."),
         ("who owns src/a.py", "The owner of ./src/a.py is the platform team."),
-        ("what is in /etc/sample/a.yaml", "Edit /etc/sample/a.yaml first."),
         ("EX-12 status", "Closed (EX-12). Then EX-13."),
-        ("release v2.3 notes", "Use v2.3."),
         ("what did PR #42 change", "See PR#42, merged."),
-        ("what changed in #42", "See PR #42."),
     ),
 )
 def test_the_same_identifier_still_matches(query: str, text: str) -> None:
-    assert not _unmatched_formal_identifiers(query, text)
+    assert _raw_exact_reason(query, _raw(text)) == "exact identifier"
 
 
 def _hit(memory_id: str, text: str, title: str = "") -> SearchHit:
@@ -159,28 +151,6 @@ def test_a_quoted_identifier_matches_only_as_a_phrase_in_a_note(query: str, exac
     assert any(reason.startswith("exact") for reason in ranked[0].reasons) is exact
 
 
-def test_union_checks_identifiers_note_by_note() -> None:
-    # The joined text reads "... of pr 42 is ...", which looks like PR #42.
-    # No single note holds the PR number.
-    parts = scoped_union_parts(
-        "change log PR #42 build",
-        [_hit("first", "The change log of PR"), _hit("second", "42 is the build number")],
-        idf={"change": 1.0, "log": 1.0, "build": 1.0},
-        note_text=lambda hit: hit.text,
-    )
-    assert parts is not None
-    assert parts["counted"] == 2
-    assert parts["unmatched_identifiers"] == ["pr #42"]
-    parts = scoped_union_parts(
-        "change log PR #42 build",
-        [_hit("first", "The change log of PR #42"), _hit("second", "The build number")],
-        idf={"change": 1.0, "log": 1.0, "build": 1.0},
-        note_text=lambda hit: hit.text,
-    )
-    assert parts is not None
-    assert parts["unmatched_identifiers"] == []
-
-
 @pytest.mark.parametrize(
     ("query", "longer", "same"),
     (
@@ -215,13 +185,6 @@ def test_a_phrase_matches_only_at_identifier_boundaries(
     if "/" not in phrase:
         assert _raw_exact_reason(f'"{phrase}"', hits[0]) is None
     assert _raw_exact_reason(f'"{phrase}"', hits[1]) is not None
-
-
-def test_pr_without_a_hash_is_a_formal_identifier() -> None:
-    assert _formal_identifiers("what did PR 42 change") == ["pr 42"]
-    assert _unmatched_formal_identifiers("PR 42", "PR 420 is ready.") == ["pr 42"]
-    for text in ("PR #42", "PR#42", "pull request 42", "see #42"):
-        assert not _unmatched_formal_identifiers("PR 42", text)
 
 
 def test_a_plain_phrase_stays_a_substring_match() -> None:

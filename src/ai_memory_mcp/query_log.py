@@ -161,13 +161,12 @@ class QueryTrace:
     """Correlate one accepted request with worker stages and its exact response."""
 
     def __init__(self, settings: Settings, arguments: dict[str, Any], transport: str,
-                 *, request_id: str | None = None, response_version: str | None = None,
+                 *, request_id: str | None = None,
                  operation: str = "memory_recall"):
         self.settings = settings
         self.arguments = arguments
         self.transport = transport
         self.request_id = request_id or uuid.uuid4().hex
-        self.response_version = response_version
         self.operation = operation
         self.started = time.monotonic()
         self.enabled = settings.query_log_content and settings.audit_logging_enabled
@@ -201,7 +200,6 @@ class QueryTrace:
         self._token = _CURRENT.set(self)
         self.emit("worker_started" if self.transport == "worker" else "query_started",
                   arguments=self.arguments if self.transport != "worker" else None,
-                  response_version=self.response_version,
                   resource_limits={"workers": self.settings.recall_worker_count,
                                    "queue_capacity": self.settings.recall_queue_capacity,
                                    "deadline_seconds": self.settings.recall_timeout_seconds,
@@ -228,7 +226,6 @@ class QueryTrace:
                 ("worker_" if self.transport == "worker" else "query_") + outcome,
                 elapsed_ms=round((time.monotonic() - self.started) * 1000, 3),
                 response=payload if self.transport != "worker" else None,
-                response_version=self.response_version,
                 execution_state=self.execution_state,
                 error_type=error_type.__name__ if error_type else None,
                 error=str(error) if error_type else None,

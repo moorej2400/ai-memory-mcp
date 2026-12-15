@@ -30,7 +30,7 @@ from .artifacts.store import ArtifactStore
 from .artifacts.vector_index import search_artifact_vectors
 from .config import Settings
 from .service import MemoryService
-from .models import RecallResponse, RecallResponseV2, SyncJobResponse
+from .models import RecallToolResponse, SyncJobResponse
 
 SOURCE = "synthetic-chat"
 SOURCE_INSTANCE = "real-world"
@@ -506,21 +506,13 @@ def _mcp_environment(settings: Settings) -> dict[str, str]:
     return environment
 
 
-def _validate_mcp_packet(
-    payload: dict[str, Any], case: dict[str, Any], legacy: dict[str, Any] | None = None
-) -> None:
-    packet = RecallResponseV2.model_validate(payload)
+def _validate_mcp_packet(payload: dict[str, Any], case: dict[str, Any]) -> None:
+    packet = RecallToolResponse.model_validate(payload)
     if packet.execution != "complete":
         raise RuntimeError(f"MCP execution was incomplete for {case['id']}: {packet.reason_codes}")
     returned = {item.memory_id for item in packet.evidence[:5]}
     expected = _expected_ids(case)
-    if case.get("no_answer"):
-        # V2 ranked results are leads, not an answer assertion. Check the retained
-        # V1 answer gate through serialization instead of rejecting useful leads.
-        if (packet.result_kind == "exact" or legacy is None
-                or RecallResponse.model_validate(legacy).status != "no_answer"):
-            raise RuntimeError(f"MCP asserted an unsupported answer for {case['id']}.")
-    elif not expected & returned:
+    if expected and not expected & returned:
         raise RuntimeError(f"MCP missed the expected source for {case['id']}.")
     if returned & set(case.get("forbidden", [])):
         raise RuntimeError(f"MCP returned an excluded source for {case['id']}.")
@@ -534,10 +526,6 @@ def _validate_mcp_packet(
         case["expected_warning"].casefold() in warning.casefold() for warning in packet.warnings
     ):
         raise RuntimeError(f"MCP omitted the required warning for {case['id']}.")
-    if case.get("expected_status") and (
-        legacy is None or RecallResponse.model_validate(legacy).status != case["expected_status"]
-    ):
-        raise RuntimeError(f"MCP returned an incorrect answer status for {case['id']}.")
 
 
 def _process_tree_resident_bytes() -> int:
@@ -570,7 +558,6 @@ def _mcp_latencies(settings: Settings, cases: list[dict[str, Any]], repeats: int
                     arguments = {
                         "query": case["query"],
                         "limit": 5,
-                        "response_version": "2",
                         **case.get("scope", {}),
                     }
                     started = time.perf_counter()
@@ -580,13 +567,7 @@ def _mcp_latencies(settings: Settings, cases: list[dict[str, Any]], repeats: int
                         raise RuntimeError(
                             "The serialized MCP benchmark request failed."
                         )
-                    legacy = None
-                    if case.get("no_answer") or case.get("expected_status"):
-                        old = await session.call_tool("memory_recall", {**arguments, "response_version": "1"})
-                        if old.isError or old.structuredContent is None:
-                            raise RuntimeError("The serialized legacy MCP benchmark request failed.")
-                        legacy = old.structuredContent
-                    _validate_mcp_packet(result.structuredContent, case, legacy)
+                    _validate_mcp_packet(result.structuredContent, case)
                 for _ in range(repeats):
                     for case in cases:
                         await recall(case)
@@ -614,14 +595,14 @@ def _mcp_latencies(settings: Settings, cases: list[dict[str, Any]], repeats: int
                 # message while semantic publication still has the old watermark.
                 async def during_intake():
                     result = await session.call_tool("memory_recall", {"query": cases[0]["query"], "limit": 5})
-                    packet = RecallResponseV2.model_validate(result.structuredContent)
+                    packet = RecallToolResponse.model_validate(result.structuredContent)
                     if result.isError or packet.execution == "failed" or not _expected_ids(cases[0]) & {e.memory_id for e in packet.evidence}:
                         raise RuntimeError("MCP lost known evidence during artifact intake.")
                 intake_started = time.perf_counter()
                 await asyncio.gather(asyncio.to_thread(ArtifactStore(settings).apply_batch, batch), during_intake())
                 arguments = {"query": intake_case["query"], "limit": 5, **intake_case["scope"]}
                 lagged = await session.call_tool("memory_recall", arguments)
-                packet = RecallResponseV2.model_validate(lagged.structuredContent)
+                packet = RecallToolResponse.model_validate(lagged.structuredContent)
                 if (lagged.isError or packet.execution != "partial" or packet.coverage.artifact_semantic_lag < 1
                         or not _expected_ids(intake_case) & {e.memory_id for e in packet.evidence}):
                     raise RuntimeError("MCP did not expose fresh raw evidence during semantic lag.")
@@ -722,8 +703,7 @@ def run_benchmark(
     latencies: list[float] = []
     reciprocal_ranks: list[float] = []
     provider_latencies: dict[str, list[float]] = defaultdict(list)
-    no_answer_total = no_answer_correct = scope_leaks = citation_failures = 0
-    answered_total = recall_at_5 = 0
+    recall_at_5 = scope_leaks = citation_failures = 0
     tag_results: dict[str, list[bool]] = defaultdict(list)
     cases = [
         case
@@ -779,12 +759,9 @@ def run_benchmark(
             expected = _expected_ids(case)
             forbidden = set(case.get("forbidden", []))
             if case.get("no_answer"):
-                no_answer_total += 1
-                passed = packet.status == "no_answer"
-                no_answer_correct += int(passed)
-                rank = None
+                # Recall returns evidence, not a verdict. This case checks only leaks.
+                passed, rank = True, None
             else:
-                answered_total += 1
                 ranks = [returned.index(value) + 1 for value in expected if value in returned]
                 rank = min(ranks) if ranks else None
                 passed = rank is not None and rank <= 5
@@ -801,14 +778,11 @@ def run_benchmark(
                     citation.path.startswith("artifact://") for citation in packet.citations
                 )
             citation_failures += int(not citation_ok)
-            status_ok = not case.get("expected_status") or packet.status == case[
-                "expected_status"
-            ]
             warning_ok = not case.get("expected_warning") or any(
                 case["expected_warning"].casefold() in warning.casefold()
                 for warning in packet.warnings
             )
-            final_pass = passed and not leaked and citation_ok and status_ok and warning_ok
+            final_pass = passed and not leaked and citation_ok and warning_ok
             for tag in case.get("tags", []):
                 tag_results[tag].append(final_pass)
             if repeat == 0:
@@ -817,8 +791,6 @@ def run_benchmark(
                         "id": case["id"],
                         "passed": final_pass,
                         "rank": rank,
-                        "status": packet.status,
-                        "status_ok": status_ok,
                         "warning_ok": warning_ok,
                         "returned": returned,
                         "latency_ms": round(elapsed, 3),
@@ -858,9 +830,8 @@ def run_benchmark(
         "cases": len(cases),
         "repeats": repeats,
         "pass_rate": statistics.mean(result["passed"] for result in results),
-        "recall_at_5": recall_at_5 / answered_total,
+        "recall_at_5": recall_at_5 / len(reciprocal_ranks),
         "mrr": statistics.mean(reciprocal_ranks),
-        "no_answer_accuracy": no_answer_correct / no_answer_total,
         "scope_leakage_rate": scope_leaks / (len(cases) * repeats),
         "citation_failure_rate": citation_failures / (len(cases) * repeats),
         "intake_seconds": intake_seconds,
@@ -932,8 +903,6 @@ def run_benchmark(
         quality_failures.append("pass_rate")
     if metrics["recall_at_5"] < quality["minimum_recall_at_5"]:
         quality_failures.append("recall_at_5")
-    if metrics["no_answer_accuracy"] < quality["minimum_no_answer_accuracy"]:
-        quality_failures.append("no_answer_accuracy")
     if (
         metrics["ann_candidate_recall_at_10"]
         < quality["minimum_ann_candidate_recall_at_10"]

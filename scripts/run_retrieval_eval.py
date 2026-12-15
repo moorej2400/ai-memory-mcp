@@ -67,7 +67,7 @@ def main() -> int:
                 ],
             }
         )
-        if response.status != "answered" or expected not in evidence:
+        if expected not in evidence:
             failures.append(f"Retrieval case {index} did not return its marker.")
 
     status = service.status()

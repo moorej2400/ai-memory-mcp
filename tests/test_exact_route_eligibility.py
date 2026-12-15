@@ -54,9 +54,8 @@ def service(tmp_path: Path) -> MemoryService:
 
 
 @pytest.mark.parametrize("query", ("HAL-777", "show HAL-777", "HAL-888", "EX-12"))
-def test_an_ineligible_identifier_does_not_answer(service: MemoryService, query: str) -> None:
+def test_an_ineligible_identifier_does_not_use_the_exact_route(service: MemoryService, query: str) -> None:
     response = service.recall(query)
-    assert response.status == "no_answer"
     assert response._diagnostics["route"] != "exact"
 
 
@@ -69,14 +68,13 @@ def test_an_ineligible_identifier_does_not_answer(service: MemoryService, query:
         ("mem-relay", "mem-relay"), ("Relay notes", "mem-relay"),
     ),
 )
-def test_an_eligible_identity_answers(
+def test_an_eligible_identity_uses_the_exact_route(
     service: MemoryService, query: str, memory_id: str
 ) -> None:
     if query == "HAL-100":
         # Three notes hold this ticket ID in active text.
         memory_id = service.recall(query).evidence[0].memory_id
     response = service.recall(query)
-    assert response.status == "answered"
     assert response._diagnostics["route"] == "exact"
     assert response.evidence[0].memory_id == memory_id
 
@@ -85,7 +83,7 @@ def test_an_earlier_index_is_rebuilt_and_gives_the_same_result(
     service: MemoryService,
 ) -> None:
     # An index of version 16 has no declared HAL-999 on the active section.
-    # It must not answer until the next synchronization rebuilds it.
+    # It must not match until the next synchronization rebuilds it.
     import sqlite3
 
     expected = {
@@ -105,13 +103,10 @@ def test_an_earlier_index_is_rebuilt_and_gives_the_same_result(
         assert upgraded.recall(query).model_dump(mode="json") == response
 
 
-def test_a_declared_identifier_always_counts(service: MemoryService) -> None:
+def test_a_declared_identifier_finds_its_note(service: MemoryService) -> None:
     for query in ("HAL-321", "what is the HAL-321 flag"):
         response = service.recall(query)
         assert response.evidence[0].memory_id == "mem-flags"
-        assert response._diagnostics["answerability"]["decision"] != "identifier_veto"
-        assert not response._diagnostics["answerability"].get("unmatched_identifiers")
-    assert service.recall("HAL-321").status == "answered"
 
 
 def test_a_declared_identifier_with_a_space_is_one_identifier(service: MemoryService) -> None:
@@ -122,7 +117,7 @@ def test_a_declared_identifier_with_a_space_is_one_identifier(service: MemorySer
     )
     assert service.sync().ok
     response = service.recall("PR 42")
-    assert (response.status, response.evidence[0].memory_id) == ("answered", "mem-declared")
+    assert response.evidence[0].memory_id == "mem-declared"
     for part in ("PR", "42"):
         assert service.recall(part)._diagnostics["route"] != "exact"
 
@@ -182,3 +177,23 @@ def test_the_relationship_route_shows_no_superseded_section(service: MemoryServi
     response = service.recall("relationship between Relay notes and Pilot notes")
     assert response.intent == "relationship"
     assert all("earlier drain window" not in item.text for item in response.evidence)
+
+
+def test_a_name_of_two_notes_uses_the_ranked_route(service: MemoryService) -> None:
+    for name in ("owner-a", "owner-b"):
+        (service.settings.memory_root / f"{name}.md").write_text(
+            f"---\nmemory_id: mem-{name}\ntitle: Who owns the relay\nstatus: active\n"
+            "aliases: [Relay owner]\n---\n\n# Who owns the relay\n\n"
+            f"The team of {name} owns the relay.\n",
+            encoding="utf-8",
+        )
+    assert service.sync().ok
+    for query in ("Who owns the relay", "Relay owner", "show Relay owner"):
+        response = service.recall(query)
+        assert response._diagnostics["route"] == "search"
+        assert {"mem-owner-a", "mem-owner-b"} <= {item.memory_id for item in response.evidence}
+    # A unique identity and a scope with one such note keep the exact route.
+    for scope in ({"query": "mem-owner-a"}, {"query": "Relay owner", "path_prefix": "owner-a"}):
+        response = service.recall(**scope)
+        assert response._diagnostics["route"] == "exact"
+        assert response.evidence[0].memory_id == "mem-owner-a"

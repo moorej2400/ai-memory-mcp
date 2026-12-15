@@ -48,7 +48,6 @@ def test_frozen_benchmark_exercises_the_recall_pipeline(
     assert metrics["pass_rate"] == 1.0
     assert metrics["recall_at_5"] == 1.0
     assert metrics["mrr"] == 1.0
-    assert metrics["no_answer_accuracy"] == 1.0
     assert metrics["scope_leakage_rate"] == 0.0
     assert metrics["citation_failure_rate"] == 0.0
     # Multi-slice recall may return several slices of one note, but never more
@@ -73,9 +72,7 @@ def test_all_frozen_cases_pass(
     for case in cases:
         packet = service.recall(case["query"], limit=5, **case.get("scope", {}))
         returned = {result.memory_id for result in packet.evidence}
-        if case.get("no_answer"):
-            assert packet.status == "no_answer", case["id"]
-        else:
+        if not case.get("no_answer"):
             assert returned & set(case["expected_any"]), case["id"]
         assert not (returned & set(case.get("forbidden", []))), case["id"]
         if expected_path := case.get("expected_path"):
@@ -90,10 +87,8 @@ def test_recall_packet_hides_internal_provider_diagnostics(
 ) -> None:
     packet = MemoryService(benchmark_settings).recall("ALPHA-142", limit=1)
     payload = packet.model_dump()
-    assert packet.status == "answered"
     assert packet.citations[0].path.endswith("Retry Decision.md")
     assert set(payload) == {
-        "status",
         "intent",
         "query",
         "evidence",
@@ -115,7 +110,6 @@ def test_scope_is_applied_before_ranking(benchmark_settings: Settings) -> None:
     partial = service.recall(
         "generation counter", repository="alp", limit=10
     )
-    assert partial.status == "no_answer"
     assert partial.evidence == []
 
 
@@ -244,10 +238,7 @@ updated: 2026-08-25
         limit=10,
     )
 
-    # Each note holds only a part of the question. The answer score looks
-    # at the first note only, so the status is no_answer, but both notes
-    # still lead the evidence.
-    assert response.status == "no_answer"
+    # Each note holds only a part of the question. Both notes lead the evidence.
     assert {item.memory_id for item in response.evidence[:2]} == {
         "mem-sample-runtime",
         "mem-sample-telemetry",
@@ -290,7 +281,6 @@ def test_recall_routes_exact_neighbors_and_relationship_path(
         "Canonical Memory Authority?"
     )
     assert relationship.intent == "relationship"
-    assert relationship.status == "answered"
     assert relationship.relationships
     assert relationship.relationships[0].source_path.endswith(
         "Repos/demo/Tickets/DEMO-777/_ticket.md"
@@ -311,32 +301,28 @@ def test_parallel_recall_is_consistent_and_fast(
         "current credential rotation",
     ] * 10
 
-    def run(query: str) -> tuple[str, float]:
+    def run(query: str) -> tuple[list[str], float]:
         started = time.perf_counter()
         result = service.recall(query, limit=3)
-        return result.status, (time.perf_counter() - started) * 1000
+        return [item.memory_id for item in result.evidence], (time.perf_counter() - started) * 1000
 
-    expected = {query: service.recall(query, limit=3).status for query in set(queries)}
-    assert expected["ALPHA-142"] == "answered"
+    expected = {query: run(query)[0] for query in set(queries)}
+    assert expected["ALPHA-142"]
     with ThreadPoolExecutor(max_workers=8) as pool:
         outcomes = list(pool.map(run, queries))
-    # Parallel recall gives the same status as serial recall.
-    assert [status for status, _ in outcomes] == [expected[query] for query in queries]
+    # Parallel recall gives the same notes as serial recall.
+    assert [notes for notes, _ in outcomes] == [expected[query] for query in queries]
     assert sorted(duration for _, duration in outcomes)[37] < 250
 
 
-def test_no_answer_returns_best_effort_leads(
+def test_an_unknown_topic_returns_the_best_leads(
     benchmark_settings: Settings,
 ) -> None:
     service = MemoryService(benchmark_settings)
     packet = service.recall("What is the launch date of Project Zephyr?")
-    assert packet.status == "no_answer"
     assert packet.evidence, "low-confidence recall must still return leads"
     assert packet.citations
-    assert packet.warnings[-1] == (
-        "The server cannot confirm that this evidence answers the query. "
-        "Read it before you decide that memory has no answer."
-    )
+    assert "answer" not in " ".join(packet.warnings)
 
 
 def test_candidate_limits_count_documents_not_repeated_chunks(

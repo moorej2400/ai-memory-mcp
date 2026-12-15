@@ -81,8 +81,7 @@ def _assert_clean(value: object) -> None:
 def test_no_response_field_diagnostic_or_log_holds_a_removed_value(
     settings: Settings, query: str
 ) -> None:
-    for version in ("1", "2"):
-        _assert_clean(_call(settings, "memory_recall", {"query": query, "response_version": version}))
+    _assert_clean(_call(settings, "memory_recall", {"query": query}))
     _assert_clean(MemoryService(settings).recall(query)._diagnostics)
     assert flush_query_logs(5.0)
     for path in settings.resolved_log_dir.rglob("*.jsonl"):
@@ -130,14 +129,13 @@ def test_a_redacted_key_is_not_a_removed_value_in_other_fields() -> None:
 def test_a_failed_recall_has_no_secret_guidance(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from ai_memory_mcp.server import _modern_response
+    from ai_memory_mcp.server import _tool_response
 
     monkeypatch.setattr(MemoryService, "_engine_for_generation", lambda self, generation: None)
     monkeypatch.setattr(MemoryService, "_artifact_schema_available", lambda self: False)
     response = MemoryService(settings).recall("show password")
-    payload = _modern_response(response, settings)
+    payload = _tool_response(response)
     assert payload.execution == "failed"
-    assert (payload.status, payload.decision) == (None, None)
     assert MASKING_WARNING not in payload.warnings
 
 

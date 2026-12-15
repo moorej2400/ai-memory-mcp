@@ -22,7 +22,6 @@ from .models import (
     MemoryUpsertResponse,
     RecallCoverage,
     RecallResponse,
-    RecallResponseV2,
     RecallToolResponse,
     StatusResponse,
     SyncJobResponse,
@@ -68,13 +67,8 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _reason_codes(response: RecallResponse) -> list[str]:
-    return list(response._execution_state.reason_codes)
-
-
-def _modern_response(response: RecallResponse, settings: Settings) -> RecallResponseV2:
-    reasons = _reason_codes(response)
-    execution = response._execution_state.execution
+def _tool_response(response: RecallResponse) -> RecallToolResponse:
+    state = response._execution_state
     has_results = bool(
         response.evidence or response.citations or response.relationships
     )
@@ -85,41 +79,30 @@ def _modern_response(response: RecallResponse, settings: Settings) -> RecallResp
         if has_results
         else "empty"
     )
-    failed = execution == "failed"
-    answerability = response._diagnostics.get("answerability") or {}
-    return RecallResponseV2(
-        execution=execution,
+    return RecallToolResponse(
+        execution=state.execution,
         result_kind=result_kind,
-        status=None if failed else response.status,
-        decision=None if failed else answerability.get("decision"),
         intent=response.intent,
         query=response.query,
         evidence=response.evidence,
         citations=response.citations,
         relationships=response.relationships,
-        reason_codes=reasons,
-        coverage=response._execution_state.coverage,
+        reason_codes=list(state.reason_codes),
+        coverage=state.coverage,
         warnings=response.warnings,
     )
 
 
-async def _execute_recall(settings: Settings, arguments: dict, response_version: str):
+async def _execute_recall(settings: Settings, arguments: dict) -> RecallToolResponse:
     query = arguments["query"]
-    with QueryTrace(settings, arguments, "mcp", response_version=response_version) as trace:
+    with QueryTrace(settings, arguments, "mcp") as trace:
         try:
             response = await recall_in_worker_async(settings, arguments)
             trace.diagnostics.update(response._diagnostics)
             trace.execution_state = response._execution_state.model_dump(mode="json")
-            if response_version == "1" and response._execution_state.execution != "complete":
-                raise WorkerExecutionFailed(
-                    "Memory recall did not complete. Use response version 2 for execution details."
-                )
-            return trace.set_result(response if response_version == "1" else _modern_response(response, settings))
+            return trace.set_result(_tool_response(response))
         except WorkerDeadlineExceeded:
-            if response_version == "1":
-                # Legacy clients cannot represent incomplete execution safely.
-                raise
-            return trace.set_result(RecallResponseV2(
+            return trace.set_result(RecallToolResponse(
                 execution="failed", result_kind="empty",
                 intent="exact" if query.strip().startswith("artifact://") else "search",
                 query=query, reason_codes=["deadline_exceeded"], coverage=RecallCoverage(),
@@ -127,10 +110,8 @@ async def _execute_recall(settings: Settings, arguments: dict, response_version:
             ))
         except (WorkerQueueFull, WorkerExecutionFailed) as exc:
             trace.diagnostics["worker_error"] = {"error_type": type(exc).__name__, "message": str(exc)}
-            if response_version == "1":
-                raise
             queue_full = isinstance(exc, WorkerQueueFull)
-            return trace.set_result(RecallResponseV2(
+            return trace.set_result(RecallToolResponse(
                 execution="failed", result_kind="empty",
                 intent="exact" if query.strip().startswith("artifact://") else "search",
                 query=query, reason_codes=["queue_full" if queue_full else "worker_failed"],
@@ -209,10 +190,6 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 description="Natural-language question or exact memory identity.",
             ),
         ],
-        response_version: Annotated[
-            Literal["1", "2"],
-            Field(description="Recall response contract version."),
-        ] = "2",
         source_id: Annotated[
             str | None,
             Field(
@@ -339,19 +316,19 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             bool,
             Field(
                 description=(
-                    "When false, recall masks secret-like values, and a query that asks "
-                    "for one gets no_answer with the decision secret_request_masked. "
+                    "When false, recall masks secret-like values. "
                     "Set true only when the user asks for the value."
                 ),
             ),
         ] = False,
     ) -> RecallToolResponse:
-        """Recall cited memory and its applicable relationships.
+        """Search saved notes and raw records.
 
-        Read the evidence first. `answered` means the first result probably
-        answers the query. `no_answer` with evidence means the server could not
-        confirm it; the answer can still be there. Only an empty result from a
-        complete recall means that nothing was found within the filters.
+        Results are evidence, not verified answers. Check `execution` first.
+        Verify each requested fact against the cited text. If the evidence does
+        not state it, say so. An exact match identifies a record, not an answer.
+        Only an empty result from a complete recall means that nothing was found
+        within the filters.
 
         Start without a filter. A note filter searches only notes, and a raw
         artifact filter searches only raw artifacts. Do not combine the two kinds.
@@ -380,7 +357,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             "limit": limit,
             "include_secrets": include_secrets,
         }
-        return await _execute_recall(settings, arguments, response_version)
+        return await _execute_recall(settings, arguments)
 
     @mcp.tool(
         annotations=ToolAnnotations(

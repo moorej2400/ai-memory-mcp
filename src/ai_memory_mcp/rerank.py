@@ -2,13 +2,9 @@
 
 The reranker sees the top ``depth`` items of the merged list of notes and raw
 chat evidence and scores them jointly on one scale. Each backend returns a
-relevance probability in (0, 1). The service uses the probability of the
-first item for the answer status (see ``retrieval.rerank_answer_status``).
-Items with an exact identifier or exact phrase reason stay on top in their
-original order, because a text model cannot see frontmatter identifiers. The
-model also scores these items, but the score does not move them. For a
-question (see ``retrieval.is_exact_lookup``), the score of a pinned first
-item decides the answer status.
+relevance probability in (0, 1). Items with an exact identifier or exact
+phrase reason stay on top in their original order, because a text model
+cannot see frontmatter identifiers. The model does not score these items.
 """
 
 from __future__ import annotations
@@ -16,13 +12,12 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 from .models import SearchHit
-from .text import identifier_in
 
 DEFAULT_RERANK_DEPTH = 20
 DEFAULT_GTE_MODEL = "Alibaba-NLP/gte-reranker-modernbert-base"
@@ -58,7 +53,7 @@ def _checked_scores(values: Sequence[float], expected: int) -> list[float]:
 
     The count must be ``expected``. Each score must be a finite probability
     from 0 through 1. A NaN, an infinite value, or a value outside that
-    range would give a wrong answer status, so recall must not use it.
+    range would give a wrong order, so recall must not use it.
     """
     scores = list(values)
     if len(scores) != expected:
@@ -89,7 +84,7 @@ class Reranker(Protocol):
     def score(self, query: str, documents: list[str]) -> list[float]:
         """Return one relevance probability in (0, 1) for each document.
 
-        Higher is better. The answer thresholds compare these values.
+        Higher is better.
         """
         ...
 
@@ -294,45 +289,6 @@ def document_text(hit: SearchHit) -> str:
     return text[:DOCUMENT_MAX_CHARACTERS]
 
 
-def matched_identifiers(hit: SearchHit) -> list[str]:
-    """Return the identifiers of the "exact identifier: ..." reason of a hit."""
-    found: list[str] = []
-    for reason in hit.reasons:
-        if reason.startswith("exact identifier:"):
-            found.extend(
-                value.strip()
-                for value in reason.split(":", 1)[1].split(",")
-                if value.strip()
-            )
-    return found
-
-
-def pinned_document_text(
-    hit: SearchHit, to_text: Callable[[SearchHit], str] = document_text
-) -> str:
-    """Return the scored text of a pinned hit.
-
-    A note can match an identifier only in its frontmatter, so the slice
-    text does not show it. The text then has an "Identifiers:" line with
-    each matched identifier that the text does not show, in the spelling of
-    the query. The line comes right after the title line, so a model that
-    cuts a long text at its token limit still reads it. Without a title
-    line, the identifier line comes first.
-    """
-    text = to_text(hit)
-    missing = [value for value in matched_identifiers(hit) if not identifier_in(value, text)]
-    if not missing:
-        return text
-    line = f"Identifiers: {', '.join(missing)}"[:DOCUMENT_MAX_CHARACTERS]
-    head, separator, rest = text.partition("\n")
-    title = (hit.title or "").strip()
-    if title and head.startswith(title):
-        combined = f"{head}\n{line}" + (f"\n{rest}" if separator else "")
-    else:
-        combined = f"{line}\n{text}"
-    return combined[:DOCUMENT_MAX_CHARACTERS]
-
-
 @dataclass(slots=True)
 class RerankOutcome:
     hits: list[SearchHit]
@@ -349,27 +305,14 @@ def rerank_hits(
     *,
     depth: int,
     limit: int,
-    score_pinned: bool = True,
 ) -> RerankOutcome:
     """Reorder the top ``depth`` hits with ``reranker`` and cut to ``limit``.
 
     Pinned hits keep the lead in their original order. Anchored hits keep
-    their first-stage position. The model scores pinned and anchored hits in
-    place, so their scores do not change the order. The model scores the
-    other hits in the window jointly and they fill the remaining positions.
-    Hits after the window keep their order. A tie keeps the first-stage
-    order.
-
-    Each scored hit gets its score in ``signals["rerank"]``, also when only
-    one hit is in the window. The answer status of the packet uses the score
-    of the first hit. For a pinned hit, the scored text also holds each
-    matched identifier that the text does not show, such as a frontmatter
-    identifier (see ``pinned_document_text``).
-
-    With ``score_pinned=False``, the pinned hits get no score and the
-    separate call does not occur. The caller sets it when no pinned score
-    can change the answer status: an exact lookup decides, or no threshold
-    applies (see ``retrieval.exact_lookup_decides``). The order is the same.
+    their first-stage position. The model scores the other hits in the window
+    jointly, and they fill the remaining positions. It does not run for fewer
+    than two such hits. Hits after the window keep their order. A tie keeps
+    the first-stage order.
     """
     items = list(hits)
     if isinstance(reranker, NullReranker) or not items or depth < 1:
@@ -378,40 +321,18 @@ def rerank_hits(
     tail = items[depth:]
     pinned = [hit for hit in window if is_pinned(hit)]
     rest = [hit for hit in window if not is_pinned(hit)]
-    anchors = {
-        position: hit for position, hit in enumerate(rest) if is_anchored(hit)
-    }
     free = [hit for hit in rest if not is_anchored(hit)]
-    ordered = free + list(anchors.values())
     # A backend can define its own document text. The default suits gte.
     to_text = getattr(reranker, "document_text", None) or document_text
     started = time.perf_counter()
-    scores: list[float] = []
-    if ordered:
+    scored = len(free) if len(free) > 1 else 0
+    if scored:
         scores = _checked_scores(
-            reranker.score(query, [to_text(hit) for hit in ordered]), len(ordered)
+            reranker.score(query, [to_text(hit) for hit in free]), scored
         )
-    if pinned and score_pinned:
-        # A separate call: a batch of other shape can change the low bits
-        # of a score, so the pinned hits do not change the other scores.
-        scores.extend(
-            _checked_scores(
-                reranker.score(
-                    query, [pinned_document_text(hit, to_text) for hit in pinned]
-                ),
-                len(pinned),
-            )
-        )
+        free = [hit for _, hit in sorted(zip(scores, free), key=lambda pair: -pair[0])]
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
-    scored = ordered + (pinned if score_pinned else [])
-    for hit, value in zip(scored, scores):
-        hit.signals["rerank"] = float(value)
-    free_scores = scores[: len(free)]
-    order = sorted(range(len(free)), key=lambda index: (-free_scores[index], index))
-    reordered = iter(free[index] for index in order)
-    middle = [
-        anchors[position] if position in anchors else next(reordered)
-        for position in range(len(rest))
-    ]
+    reordered = iter(free)
+    middle = [hit if is_anchored(hit) else next(reordered) for hit in rest]
     ranked = pinned + middle + tail
-    return RerankOutcome(ranked[:limit], True, len(scored), len(pinned), latency_ms)
+    return RerankOutcome(ranked[:limit], bool(scored), scored, len(pinned), latency_ms)

@@ -78,7 +78,7 @@ def test_tiered_two_band_recall_triggers_and_hygiene(
     now = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
     distilled_packet = EvidencePacket(
         query="deployment procedure",
-        answer_status="answered",
+        notes_match=True,
         results=[
             SearchHit(
                 memory_id="mem-deploy",
@@ -106,8 +106,8 @@ def test_tiered_two_band_recall_triggers_and_hygiene(
         occurred_at=datetime(2026, 7, 1, 10, 0, tzinfo=timezone.utc),
         score=0.95,
     )
-    # Without any trigger, answered distilled query keeps only Band 1.
-    no_trigger = merge_artifact_evidence(
+    # Without another reason, the message follows the note as a lead.
+    lead = merge_artifact_evidence(
         "deployment procedure",
         distilled_packet,
         [stale_raw],
@@ -115,7 +115,7 @@ def test_tiered_two_band_recall_triggers_and_hygiene(
         now=now,
         limit=5,
     )
-    assert [hit.memory_id for hit in no_trigger.results] == ["mem-deploy"]
+    assert [hit.memory_id for hit in lead.results] == ["mem-deploy", "raw-old"]
 
     # Temporal/chat trigger surfaces distilled first, then up to 2 deduplicated non-bot raw leads.
     duplicate_raw = ArtifactSearchHit(

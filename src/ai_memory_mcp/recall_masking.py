@@ -2,7 +2,7 @@
 
 Masking removes a secret value from the text where the value follows its key.
 The same value can also be in metadata that comes from that text: a slice ID
-from a heading, a file name from a title, or a diagnostic. This module first
+from a heading, or a file name from a title. This module first
 collects the values that masking removes and then removes every form of them
 from all strings of the response.
 """
@@ -10,7 +10,6 @@ from all strings of the response.
 from __future__ import annotations
 
 import functools
-import json
 import re
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
@@ -142,7 +141,7 @@ def note_masker(*sources: str) -> Callable[..., Any]:
 
 
 class RecallMasker:
-    """Mask one recall response and its diagnostics in place.
+    """Mask one recall response in place.
 
     A secret-like value is removed from the complete response. A plain word
     or a number, as in "password: winter", is removed only from the metadata
@@ -152,17 +151,13 @@ class RecallMasker:
     def __init__(
         self,
         response: RecallResponse,
-        diagnostics: dict[str, Any],
         *,
         sources: Callable[[list[str]], Sources] = lambda _: {},
     ) -> None:
         self.response = response
-        self.diagnostics = diagnostics
         self._sources = sources
         self._shared: set[str] = set()
         self._by_note: dict[str, set[str]] = {}
-        # One flag for each evidence item: masking changed its content.
-        self.redacted: list[bool] = []
 
     def _learn(self, note: str, *texts: str) -> None:
         values = self._by_note.setdefault(note, set())
@@ -188,14 +183,12 @@ class RecallMasker:
         """Mask everything and return True when masking changed the response."""
         response = self.response
         before = response.model_dump_json(exclude={"query"})
-        contents = [(item.text, item.heading) for item in response.evidence]
         sources = self._sources(sorted({item.memory_id for item in response.evidence}))
         for note, texts in sources.items():
             self._learn(note, *texts)
         parts = list(self._parts())
         for item, names, note in parts:
             self._learn(note, *(text for name in names if isinstance(text := getattr(item, name), str)))
-        self._mask_diagnostics()
         for item, names, note in parts:
             values = self._values(note)
             for name in names:
@@ -212,39 +205,8 @@ class RecallMasker:
                 elif isinstance(value, list):
                     value = [mask_text(str(part), values) for part in value]
                 setattr(item, name, value)
-        self.redacted = [
-            content != (item.text, item.heading)
-            for content, item in zip(contents, response.evidence)
-        ]
         response.warnings = [mask_text(warning, self._shared) for warning in response.warnings]
         return response.model_dump_json(exclude={"query"}) != before
-
-    def _mask_diagnostics(self) -> None:
-        """Mask the strings of the diagnostics, with the titles of other notes."""
-        listed = re.findall(
-            r'"memory_id": "([^"\\]+)"', json.dumps(self.diagnostics, default=str, ensure_ascii=False)
-        )
-        unknown = sorted(set(listed) - set(self._by_note))
-        for note, (title, path, _) in self._sources(unknown).items():
-            self._learn(note, title, path)
-
-        def clean(value: Any, values: set[str]) -> Any:
-            if isinstance(value, str):
-                return mask_text(value, values)
-            if isinstance(value, dict):
-                note = value.get("memory_id")
-                return {
-                    key: clean(part, self._values(note) if key == "memory_id" else self._shared)
-                    for key, part in value.items()
-                }
-            if isinstance(value, (list, tuple)):
-                return [clean(part, values) for part in value]
-            return value
-
-        cleaned = clean(self.diagnostics, self._shared)
-        self.diagnostics.clear()
-        self.diagnostics.update(cleaned)
-
 
 def reject_masked_references(*references: str | None) -> None:
     """Raise ValueError for a masked ID or path, which cannot select one item."""

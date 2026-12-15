@@ -447,7 +447,7 @@ def test_supersedes_with_ambiguous_bare_stem_does_not_redirect(tmp_path: Path) -
 def _distilled_packet() -> EvidencePacket:
     return EvidencePacket(
         query="q",
-        answer_status="answered",
+        notes_match=True,
         results=[
             SearchHit(
                 memory_id="mem-deploy",
@@ -711,11 +711,11 @@ def _note(memory_id: str, text: str, *, updated: str = "2026-01-01", reasons=Non
     )
 
 
-def _packet(status: str, notes):
+def _packet(match: bool, notes):
     from ai_memory_mcp.models import EvidencePacket
 
     return EvidencePacket(
-        query="", answer_status=status, results=notes, plan={}, diagnostics={}
+        query="", notes_match=match, results=notes, plan={}, diagnostics={}
     )
 
 
@@ -740,7 +740,7 @@ def test_exact_identifier_message_leads_unrelated_notes(tmp_path):
     notes = [_note(f"note-{i}", "Unrelated release notes.") for i in range(8)]
     merged = merge_artifact_evidence(
         "SAMPLE-55821",
-        _packet("no_answer", notes),
+        _packet(False, notes),
         [_raw_hit("build-msg", "Build failed (SAMPLE-55821)", author_name="ci-bot[bot]")],
         settings=settings,
         now=datetime(2026, 12, 1, tzinfo=timezone.utc),
@@ -766,7 +766,7 @@ def test_newer_message_follows_top_note_instead_of_the_tail(tmp_path):
     )
     merged = merge_artifact_evidence(
         "when does the nightly reconciliation job run",
-        _packet("answered", notes),
+        _packet(True, notes),
         [newer],
         settings=settings,
         now=datetime(2026, 12, 1, tzinfo=timezone.utc),
@@ -791,7 +791,7 @@ def test_weak_message_stays_after_notes(tmp_path):
     )
     merged = merge_artifact_evidence(
         "queue backend partition plan decision",
-        _packet("answered", notes),
+        _packet(True, notes),
         [weak],
         settings=settings,
         now=datetime(2026, 12, 1, tzinfo=timezone.utc),
@@ -801,7 +801,7 @@ def test_weak_message_stays_after_notes(tmp_path):
     assert ids.index("weak-msg") > max(ids.index(f"note-{i}") for i in range(4))
 
 
-def test_message_request_leads_with_raw_even_when_markdown_has_no_answer(tmp_path):
+def test_message_request_leads_with_raw_even_when_no_note_matches(tmp_path):
     from datetime import datetime, timezone
 
     from ai_memory_mcp.retrieval import merge_artifact_evidence
@@ -815,7 +815,7 @@ def test_message_request_leads_with_raw_even_when_markdown_has_no_answer(tmp_pat
     )
     merged = merge_artifact_evidence(
         "Someone sent me a link to buy apples. Find the message.",
-        _packet("no_answer", notes),
+        _packet(False, notes),
         [target],
         settings=settings,
         now=datetime(2026, 12, 1, tzinfo=timezone.utc),
@@ -830,7 +830,7 @@ def test_message_queue_is_not_a_request_for_messages():
 
     note = _note("queue-decision", "Use the shared event log for async work.")
     packet = EvidencePacket(
-        query="", answer_status="answered", results=[note], plan={}, diagnostics={}
+        query="", notes_match=True, results=[note], plan={}, diagnostics={}
     )
     raw = [_note("msg", "unrelated chat")]
     assert (

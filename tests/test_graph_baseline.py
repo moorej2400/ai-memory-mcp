@@ -152,7 +152,6 @@ def test_graph_assisted_recall(synced) -> None:
         "What does DEMO-777 say about memory refresh safety?",
         limit=6,
     )
-    assert response.status == "answered"
     paths = [citation.path for citation in response.citations]
     # A matching note may contribute up to MAX_SLICES_PER_DOC slices, so six
     # results are needed to see five distinct notes.

@@ -67,7 +67,7 @@ def _raw_batch(
     )
 
 
-def test_raw_paraphrase_is_a_lead_not_an_answer(
+def test_a_raw_paraphrase_has_the_raw_warning(
     artifact_settings: Settings,
 ) -> None:
     ArtifactStore(artifact_settings).apply_batch(
@@ -79,19 +79,17 @@ def test_raw_paraphrase_is_a_lead_not_an_answer(
         "How do we change the credential?",
         source_label="chat-source",
     )
-    assert response.status == "no_answer"
     assert response.evidence
     assert response.evidence[0].evidence_class == "raw"
     assert any("Raw artifact" in warning for warning in response.warnings)
 
 
-def test_exact_raw_phrase_can_answer(artifact_settings: Settings) -> None:
+def test_an_exact_raw_phrase_leads(artifact_settings: Settings) -> None:
     ArtifactStore(artifact_settings).apply_batch(_raw_batch())
     response = MemoryService(artifact_settings).recall(
         '"Use the documented rotation procedure."',
         source_label="chat-source",
     )
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "raw"
     assert response.citations[0].path.startswith("artifact://")
     assert any("Raw artifact" in warning for warning in response.warnings)
@@ -206,11 +204,10 @@ def test_empty_exact_candidate_does_not_answer_from_a_burst(
         limit=10,
     )
 
-    assert packet.answer_status == "no_answer"
     assert packet.results[0].reasons == []
 
 
-def test_exact_raw_phrase_after_five_thousand_characters_can_answer(
+def test_an_exact_raw_phrase_after_five_thousand_characters_is_shown(
     artifact_settings: Settings,
 ) -> None:
     phrase = "late exact evidence marker"
@@ -223,7 +220,6 @@ def test_exact_raw_phrase_after_five_thousand_characters_can_answer(
         source_label="chat-source",
     )
 
-    assert response.status == "answered"
     assert phrase in response.evidence[0].text
     assert len(response.evidence[0].text) <= 5000
 
@@ -237,7 +233,6 @@ def test_artifact_recall_works_without_a_markdown_index(
         '"Use the documented rotation procedure."',
         source_label="chat-source",
     )
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "raw"
     assert not artifact_settings.pointer_path.exists()
 
@@ -251,7 +246,6 @@ def test_exact_artifact_uri_routes_to_the_focus(
         artifact_id("chat-source", "workspace", "message", "message-1"),
     )
     response = MemoryService(artifact_settings).recall(reference)
-    assert response.status == "answered"
     assert response.intent == "exact"
     assert response.citations[0].path == reference
 
@@ -266,7 +260,6 @@ def test_exact_artifact_uri_enforces_artifact_scope(
     )
     response = MemoryService(artifact_settings).recall(reference, source_label="different-source")
     assert response.evidence == []
-    assert response.status == "no_answer"
     assert response._execution_state.execution == "complete"
 
 
@@ -323,7 +316,6 @@ def test_old_exact_external_identifier_can_answer(
         "old-message",
         source_label="chat-source",
     )
-    assert response.status == "answered"
     assert response.evidence[0].reasons == ["exact identifier"]
 
 
@@ -355,7 +347,6 @@ def test_exact_alias_identifier_short_circuits_hybrid_search(
         artifact_kind="meeting",
     )
 
-    assert response.status == "answered"
     assert response.intent == "exact"
     assert response.evidence[0].artifact_uri is not None
     assert response.evidence[0].artifact_uri.startswith("artifact://meeting/")
@@ -380,7 +371,6 @@ def test_namespaced_external_identifier_answers_by_provider_id(
         artifact_kind="recording",
     )
 
-    assert response.status == "answered"
     assert response.intent == "exact"
     assert response.evidence[0].artifact_uri is not None
     assert response.evidence[0].artifact_uri.startswith("artifact://recording/")
@@ -398,7 +388,6 @@ def test_markdown_recall_works_when_artifact_database_is_missing(
         artifact_backup_dir=tmp_path / "missing" / "backups",
     )
     response = MemoryService(settings).recall("ALPHA-142", limit=1)
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "distilled"
     assert not settings.artifact_db.exists()
 
@@ -430,9 +419,8 @@ def test_markdown_recall_works_when_artifact_database_path_is_rejected(
     markdown = service.recall("ALPHA-142", limit=1)
     artifact = service.recall("ALPHA-142", source_label="chat-source", limit=1)
 
-    assert markdown.status == "answered"
     assert markdown.evidence[0].evidence_class == "distilled"
-    assert artifact.status == "no_answer"
+    assert artifact.evidence == []
     assert artifact.warnings == [
         "Artifact database is not available for this filter."
     ]
@@ -458,7 +446,6 @@ def test_raw_recall_survives_artifact_semantic_provider_failure(
         limit=1,
     )
 
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "raw"
     assert "Artifact semantic index is not available" in response.warnings[-1]
 
@@ -481,7 +468,6 @@ def test_markdown_recall_survives_raw_artifact_search_failure(
     markdown = service.recall("ALPHA-142", limit=1)
     artifact = service.recall("ALPHA-142", source_label="chat-source", limit=1)
 
-    assert markdown.status == "answered"
     assert markdown.evidence[0].evidence_class == "distilled"
     assert any("corrupt" in warning.lower() for warning in markdown.warnings)
     assert "artifact_fts_corrupt" in markdown._execution_state.reason_codes
@@ -552,7 +538,6 @@ def test_artifact_no_hit_audit_hashes_the_query(
         sensitive_marker,
         source_label="chat-source",
     )
-    assert response.status == "no_answer"
     record = json.loads(
         (settings.resolved_log_dir / "retrieval.jsonl")
         .read_text(encoding="utf-8")
@@ -583,7 +568,6 @@ def test_artifact_failure_audit_hashes_the_query(
         sensitive_marker,
         source_label="chat-source",
     )
-    assert response.status == "no_answer"
     assert response.warnings == [
         "Artifact database is not available for this filter."
     ]
@@ -632,7 +616,7 @@ def test_historical_instructions_survive_vector_distractors(artifact_settings):
         entity="message", source="chat-source", source_instance="workspace",
         text="A local service is running.", evidence_class="burst", score=0.9,
     ) for i in range(64)]
-    summaries = EvidencePacket(query="", answer_status="no_answer", plan={}, diagnostics={}, results=[
+    summaries = EvidencePacket(query="", plan={}, diagnostics={}, results=[
         SearchHit(memory_id="generic", source_id="core", path="generic.md", title="Local setup",
                   heading="", text="Generic setup for another application", score=0.9)
     ])
@@ -661,7 +645,6 @@ def test_author_scope_reaches_recall_and_exact_lookup(artifact_settings):
     result = service.recall("dashboard emulator", author_name="morgan, casey", artifact_kind="message")
     assert result.evidence
     assert all(x.author_name == "Morgan, Casey" for x in result.evidence)
-    assert all(x.author_name == "Morgan, Casey" for x in result.citations)
     exact = service.recall(result.evidence[0].artifact_uri, author_name="Lee, Taylor")
     assert not exact.evidence
     # The status shows the provider. A recall does not repeat it as a warning.

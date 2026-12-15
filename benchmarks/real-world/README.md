@@ -62,8 +62,7 @@ It samples resident memory for the runner, MCP server, and worker descendants ev
 It records model metadata, resource limits, and package versions.
 It measures ANN candidate recall against exact search on identical vectors.
 It marks exhausted exact comparisons as incomplete.
-It validates serialized V2 evidence, citations, and execution state.
-It checks the V1 answer status for absence and compatibility cases.
+It validates serialized evidence, citations, and execution state.
 It tests unscoped historical links, concurrent calls, and recall during intake.
 
 Install the `dev` and `semantic` extras before a measured semantic run.

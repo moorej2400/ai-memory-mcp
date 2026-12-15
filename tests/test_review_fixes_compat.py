@@ -96,7 +96,6 @@ def test_frontmatter_scope_id_is_found_by_exact_lookup(tmp_path: Path) -> None:
 
     response = service.recall(FRONTMATTER_ONLY_ID)
 
-    assert response.status == "answered"
     assert response.evidence
     assert response.evidence[0].memory_id == "mem-ledger-migration"
 
@@ -106,7 +105,6 @@ def test_frontmatter_related_and_declared_identifiers_are_found(tmp_path: Path) 
 
     for identifier in (RELATED_ONLY_ID, DECLARED_ONLY_ID):
         response = MemoryService(service.settings).recall(identifier)
-        assert response.status == "answered", identifier
         assert response.evidence[0].memory_id == "mem-ledger-migration"
 
 
@@ -160,7 +158,6 @@ def test_sync_after_upgrade_restores_markdown_recall(tmp_path: Path) -> None:
     response = upgraded.recall(FRONTMATTER_ONLY_ID)
 
     assert "index_upgrade_required" not in response._execution_state.reason_codes
-    assert response.status == "answered"
 
 
 def test_frontmatter_identifiers_stay_in_the_lexical_index(tmp_path: Path) -> None:

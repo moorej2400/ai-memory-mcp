@@ -38,7 +38,6 @@ The frozen benchmark contract requires these quality results:
 
 - Pass rate: `1.0`.
 - Recall at 5: `1.0`.
-- No-answer accuracy: `1.0`.
 - ANN candidate recall at 10: at least `0.95`.
 - Scope leakage rate: `0.0`.
 - Citation failure rate: `0.0`.
@@ -57,7 +56,6 @@ The latency gate applies to serialized MCP requests, not only direct library cal
 Each measured profile runs `17` contract cases three times.
 The MCP check validates `53` timed requests, including two concurrent requests.
 It also checks recall during intake, raw search during semantic lag, and recall after refresh.
-Legacy compatibility and missing-answer cases check the serialized V1 answer status.
 
 The memory sampler includes the benchmark runner, MCP server, and worker descendants.
 It samples resident memory every `20 ms`.
@@ -115,7 +113,7 @@ Tests compare candidate ordering with the previous algorithm, including equal-sc
 
 ## Query log validation
 
-The tests compare logged result bodies with serialized V1 and V2 MCP responses.
+The tests compare logged result bodies with serialized MCP responses.
 They also verify ordered artifact reads, request correlation, private file modes, rotation, and disabled content logging.
 Worker tests cover provider errors, blocked log storage, queue-only expiry, cancellation, and terminal log failures.
 The log-lock test verifies record retention during brief contention without delaying the query.

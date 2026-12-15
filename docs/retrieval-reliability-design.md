@@ -97,7 +97,7 @@ An older snapshot can remain available during refresh without claiming that it c
 
 ### Separate execution from evidence
 
-Response version 2 uses three independent fields:
+The response uses three independent fields:
 
 | Field | Values | Meaning |
 | --- | --- | --- |
@@ -105,8 +105,8 @@ Response version 2 uses three independent fields:
 | `result_kind` | `exact`, `ranked`, `empty` | Whether retrieval found a requested identity, ranked candidates, or no candidates. |
 | `reason_codes` | Typed reasons | Examples include timeout, coverage gaps, provider failure, or an exhausted search budget. |
 
-Response version 2 now also contains `status` and `decision`.
-These fields show the answer status to the client, but they do not remove evidence.
+The response contains no field that tells if the evidence answers the question.
+The section [Evidence, not an answer](architecture.md#evidence-not-an-answer) gives the reason.
 
 `result_kind=exact` means identity resolution, not verification of descriptive claims.
 Ranked candidates can accompany partial execution without a claim of exhaustive results.
@@ -116,10 +116,8 @@ Coverage includes requested sources, supported date ranges, known intake gaps, a
 Coverage timestamps distinguish observed oldest records from a connector-confirmed complete history.
 The system cannot infer complete intake merely from a minimum stored date.
 
-The compatibility adapter preserves legacy completed-result behavior during migration.
-New clients receive retrieval states without the legacy answer-confidence gate.
-Incomplete execution returns an explicit tool error for legacy clients that cannot represent partial results safely.
-The new contract exposes useful partial evidence without overloading `no_answer`.
+The server has one response contract, so it needs no compatibility adapter.
+The contract exposes useful partial evidence.
 CLI, library, MCP schemas, tests, and canonical skill instructions must migrate together.
 
 ## B. Search coverage and time representation

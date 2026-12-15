@@ -141,8 +141,7 @@ def run_benchmark(
     results: list[dict[str, Any]] = []
     latencies: list[float] = []
     reciprocal_ranks: list[float] = []
-    recall_at_1 = recall_at_5 = correct_no_answer = 0
-    no_answer_cases = 0
+    recall_at_1 = recall_at_5 = 0
     scope_leaks = citation_failures = 0
     document_diversity: list[float] = []
     provider_latencies: dict[str, list[float]] = defaultdict(list)
@@ -167,10 +166,8 @@ def run_benchmark(
         expected = set(case.get("expected_any", []))
         forbidden = set(case.get("forbidden", []))
         if case.get("no_answer"):
-            no_answer_cases += 1
-            passed = packet.status == "no_answer"
-            correct_no_answer += int(passed)
-            rank = None
+            # Recall returns evidence, not a verdict. This case checks only leaks.
+            passed, rank = True, None
         else:
             ranks = [ids.index(value) + 1 for value in expected if value in ids]
             rank = min(ranks) if ranks else None
@@ -194,14 +191,12 @@ def run_benchmark(
                 "id": case["id"],
                 "passed": final_pass,
                 "rank": rank,
-                "status": packet.status,
                 "returned": ids,
                 "latency_ms": round(elapsed, 3),
                 "leaked": leaked,
                 "citation_ok": citation_ok,
             }
         )
-    answered_cases = len(cases) - no_answer_cases
     ArtifactStore(settings).apply_batch(_stale_probe_batch())
     stale_probe = service.recall(
         "ALPHA-142",
@@ -209,7 +204,7 @@ def run_benchmark(
         limit=1,
     )
     stale_layer_behavior = bool(
-        stale_probe.status == "answered"
+        stale_probe.evidence
         and any(
             "semantic data is older" in item or "semantic index is stale" in item
             for item in stale_probe.warnings
@@ -220,10 +215,9 @@ def run_benchmark(
         "cases": len(cases),
         "passed": sum(int(result["passed"]) for result in results),
         "pass_rate": statistics.mean(result["passed"] for result in results),
-        "recall_at_1": recall_at_1 / answered_cases,
-        "recall_at_5": recall_at_5 / answered_cases,
+        "recall_at_1": recall_at_1 / len(reciprocal_ranks),
+        "recall_at_5": recall_at_5 / len(reciprocal_ranks),
         "mrr": statistics.mean(reciprocal_ranks),
-        "no_answer_accuracy": correct_no_answer / no_answer_cases,
         "scope_leakage_rate": scope_leaks / len(cases),
         "citation_failure_rate": citation_failures / len(cases),
         "latency_p50_ms": statistics.median(latencies),

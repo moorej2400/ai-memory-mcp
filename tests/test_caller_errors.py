@@ -41,7 +41,6 @@ def _call(settings: Settings, name: str, **arguments: object) -> object:
     return asyncio.run(manager.call_tool(name, arguments))
 
 
-@pytest.mark.parametrize("version", ("1", "2"))
 @pytest.mark.parametrize(
     ("arguments", "message"),
     (
@@ -52,10 +51,10 @@ def _call(settings: Settings, name: str, **arguments: object) -> object:
     ),
 )
 def test_a_wrong_recall_argument_gives_its_own_message(
-    settings: Settings, arguments: dict, message: str, version: str
+    settings: Settings, arguments: dict, message: str
 ) -> None:
     with pytest.raises(Exception, match=f"(?i){message}") as error:
-        _call(settings, "memory_recall", response_version=version, **arguments)
+        _call(settings, "memory_recall", **arguments)
     assert "worker failed" not in str(error.value)
 
 

@@ -9,7 +9,7 @@ import pytest
 
 from ai_memory_mcp.artifacts.models import ArtifactSearchHit
 from ai_memory_mcp.config import Settings
-from ai_memory_mcp.retrieval import merge_artifact_evidence, rerank_answer_status
+from ai_memory_mcp.retrieval import merge_artifact_evidence
 
 NOW = datetime(2026, 9, 1, tzinfo=timezone.utc)
 URI = "artifact://message/msg-1"
@@ -77,10 +77,9 @@ def test_the_highest_score_shows_its_text_without_an_exact_match(tmp_path: Path)
 
 
 @pytest.mark.parametrize("burst", (False, True))
-def test_a_provider_alias_answers_a_lookup(tmp_path: Path, burst: bool) -> None:
+def test_a_provider_alias_is_an_exact_match(tmp_path: Path, burst: bool) -> None:
     # The identity lookup matched a provider alias of the artifact. The
-    # alias is not in the text, but it names the artifact exactly, so the
-    # identifier rule must not reject it.
+    # alias is not in the text, but it names the artifact exactly.
     records = [_record("window moved", 0.4, "raw", matched_identity="ALIAS-77")]
     if burst:
         records.insert(0, _record("the deploy window notes", 0.8, "burst"))
@@ -88,13 +87,6 @@ def test_a_provider_alias_answers_a_lookup(tmp_path: Path, burst: bool) -> None:
         "ALIAS-77", None, records, settings=_settings(tmp_path), now=NOW, limit=3
     )
     assert "exact identifier" in packet.results[0].reasons
-    assert packet.diagnostics["answerability"]["decision"] == "exact"
-    assert packet.answer_status == "answered"
-    status, details = rerank_answer_status(
-        "ALIAS-77", packet.results, "gte",
-        first_stage_status="answered", first_stage_top=packet.results[0],
-    )
-    assert (status, details["decision"]) == ("answered", "exact")
 
 
 @pytest.mark.parametrize(

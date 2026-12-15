@@ -62,7 +62,7 @@ On Windows, run this command:
 
 The command exits with 1 when the gate fails.
 The gate fails when restricted content or out-of-scope content leaks.
-The gate also fails when the no-answer accuracy is less than 0.95 on the dev split, the holdout split, or all cases.
+The gate also fails when a superseded note comes before its active note.
 A headline metric that falls more than 0.02 below the baseline also fails the gate.
 These rules apply to each configuration.
 

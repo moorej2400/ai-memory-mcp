@@ -81,8 +81,7 @@ def test_recall_searches_primary_and_retrieval_only_sources(
     assert result["documents"] == 2
     assert result["parse_errors"] == []
     assert before == after
-    assert response.status == "answered"
-    assert response.citations[0].source_id == "archive"
+    assert response.evidence[0].source_id == "archive"
     assert response.citations[0].path == "archive/Notes/Shared.md"
 
 

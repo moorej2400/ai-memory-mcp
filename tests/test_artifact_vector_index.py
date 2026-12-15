@@ -797,7 +797,6 @@ def test_vector_query_is_scoped_and_detects_staleness(
         '"The deployment credential rotation procedure requires validation."',
         source_label="chat-source",
     )
-    assert recalled.status == "answered"
     assert recalled.evidence[0].evidence_class == "raw"
     assert any("semantic index is stale" in value for value in recalled.warnings)
 
@@ -871,7 +870,7 @@ def test_vector_query_does_not_return_a_burst_across_date_boundaries(
     assert fully_contained.hits
 
 
-def test_burst_semantic_hit_uses_the_raw_answer_gate(
+def test_burst_semantic_hit_has_the_raw_warning(
     artifact_settings: Settings,
 ) -> None:
     _populate(artifact_settings)
@@ -880,7 +879,6 @@ def test_burst_semantic_hit_uses_the_raw_answer_gate(
         "How should deployment access be checked?",
         source_label="chat-source",
     )
-    assert response.status == "no_answer"
     assert response.evidence
     assert response.evidence[0].evidence_class in {"raw", "burst"}
     assert any("Raw artifact" in warning for warning in response.warnings)
@@ -950,7 +948,6 @@ def test_sync_preserves_an_exact_external_id_raw_match(
         "deployment-credential",
         source_label="chat-source",
     )
-    assert before.status == "answered"
     assert before.evidence[0].evidence_class == "raw"
 
     sync = service.sync()
@@ -959,7 +956,6 @@ def test_sync_preserves_an_exact_external_id_raw_match(
         "deployment-credential",
         source_label="chat-source",
     )
-    assert after.status == "answered"
     assert after.evidence[0].evidence_class == "raw"
     assert after.evidence[0].reasons == ["exact identifier"]
 

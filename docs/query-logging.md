@@ -69,10 +69,9 @@ The `process_id` field identifies the writer process.
 The terminal `response` contains the returned response body without log-specific fields.
 Worker records omit this duplicate response body.
 
-For response version `2`, check `response.execution` before interpreting an empty result.
+Check `response.execution` before interpreting an empty result.
 A `query_completed` event can contain a partial or failed response.
 The event name means the handler returned, not that every retrieval provider succeeded.
-For response version `1`, incomplete execution produces `query_failed` instead of a false successful absence.
 
 MCP argument validation occurs before the tool handler.
 Requests that fail this validation do not enter the private query log.
@@ -115,10 +114,10 @@ Show full query arguments and returned values:
 jq -c 'select(.event == "query_started" or .event == "query_completed")' requests*.jsonl
 ```
 
-Show failed or cancelled requests and incomplete V2 responses:
+Show failed or cancelled requests and incomplete responses:
 
 ```bash
-jq -c 'select(.event == "query_failed" or .event == "query_cancelled" or (.event == "query_completed" and .response_version == "2" and .response.execution != "complete"))' requests*.jsonl
+jq -c 'select(.event == "query_failed" or .event == "query_cancelled" or (.event == "query_completed" and .response.execution != "complete"))' requests*.jsonl
 ```
 
 ## Examine missing evidence

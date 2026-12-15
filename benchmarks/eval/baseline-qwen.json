@@ -4,170 +4,166 @@
     "hashed": {
       "bm25_headline": {
         "dev.active_first_rate": 0.8,
-        "dev.answered_precision": 0.8235,
-        "dev.answered_rate": 0.9917,
+        "dev.all_targets_rate": 0.9524,
         "dev.mrr_at_10": 0.8023,
         "dev.ndcg_at_10": 0.8382,
-        "dev.no_answer_accuracy": 0.0091,
         "dev.recall_at_5": 0.9028,
         "holdout.active_first_rate": 0.7778,
-        "holdout.answered_precision": 0.8405,
-        "holdout.answered_rate": 0.9879,
+        "holdout.all_targets_rate": 0.8462,
         "holdout.mrr_at_10": 0.7903,
         "holdout.ndcg_at_10": 0.8299,
-        "holdout.no_answer_accuracy": 0.0,
         "holdout.recall_at_5": 0.8727
       },
       "categories": {
         "bot_exact_id": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 1.0,
           "ndcg_at_10": 0.9705,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "error_string": {
           "active_first_rate": null,
+          "all_targets_rate": 1.0,
           "mrr_at_10": 1.0,
           "ndcg_at_10": 0.9806,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "exact_identifier": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 1.0,
           "ndcg_at_10": 0.9931,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "frontmatter_identifier": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 1.0,
           "ndcg_at_10": 1.0,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "multi_hop": {
           "active_first_rate": null,
+          "all_targets_rate": 0.0,
           "mrr_at_10": 0.7655,
           "ndcg_at_10": 0.8344,
-          "no_answer_accuracy": null,
           "recall_at_5": 0.931,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "no_answer": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": null,
           "ndcg_at_10": null,
-          "no_answer_accuracy": 0.9917,
           "recall_at_5": null,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "paraphrase": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 0.8137,
           "ndcg_at_10": 0.8195,
-          "no_answer_accuracy": null,
           "recall_at_5": 0.9118,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "path": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 1.0,
           "ndcg_at_10": 0.9733,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "raw_chat_lead": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 0.8269,
           "ndcg_at_10": 0.8515,
-          "no_answer_accuracy": null,
           "recall_at_5": 0.8462,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "restricted": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": null,
           "ndcg_at_10": null,
-          "no_answer_accuracy": null,
           "recall_at_5": null,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "same_stem": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 0.7917,
           "ndcg_at_10": 0.8556,
-          "no_answer_accuracy": null,
           "recall_at_5": 0.9545,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "scope_isolation": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": 1.0,
           "ndcg_at_10": 0.9866,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "scoped_multi_note": {
           "active_first_rate": null,
+          "all_targets_rate": 1.0,
           "mrr_at_10": 1.0,
           "ndcg_at_10": 0.9728,
-          "no_answer_accuracy": null,
           "recall_at_5": 0.9889,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "scoped_no_answer": {
           "active_first_rate": null,
+          "all_targets_rate": null,
           "mrr_at_10": null,
           "ndcg_at_10": null,
-          "no_answer_accuracy": 0.9667,
           "recall_at_5": null,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "section_targeting": {
           "active_first_rate": null,
+          "all_targets_rate": 0.0,
           "mrr_at_10": 0.8333,
           "ndcg_at_10": 0.8392,
-          "no_answer_accuracy": null,
           "recall_at_5": 0.9038,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "short_message": {
           "active_first_rate": null,
+          "all_targets_rate": 1.0,
           "mrr_at_10": 0.8917,
           "ndcg_at_10": 0.9187,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
         },
         "superseded": {
           "active_first_rate": 1.0,
+          "all_targets_rate": null,
           "mrr_at_10": 0.8631,
           "ndcg_at_10": 0.8973,
-          "no_answer_accuracy": null,
           "recall_at_5": 1.0,
           "restricted_leaks": 0,
           "scope_leaks": 0
@@ -176,30 +172,25 @@
       "failing_cases": [
         "paraphrase-09",
         "multi-hop-25",
-        "section-targeting-01",
-        "no-answer-219"
+        "section-targeting-01"
       ],
       "headline": {
         "all.active_first_rate": 1.0,
         "all.restricted_leaks": 0,
         "all.scope_leaks": 0,
         "dev.active_first_rate": 1.0,
-        "dev.answered_precision": 1.0,
-        "dev.answered_rate": 0.3583,
+        "dev.all_targets_rate": 1.0,
         "dev.mrr_at_10": 0.9065,
         "dev.ndcg_at_10": 0.9231,
-        "dev.no_answer_accuracy": 0.9955,
         "dev.recall_at_5": 0.9722,
         "holdout.active_first_rate": 1.0,
-        "holdout.answered_precision": 0.9778,
-        "holdout.answered_rate": 0.2727,
+        "holdout.all_targets_rate": 0.8462,
         "holdout.mrr_at_10": 0.8823,
         "holdout.ndcg_at_10": 0.8902,
-        "holdout.no_answer_accuracy": 0.96,
         "holdout.recall_at_5": 0.9424
       },
-      "label": "review-fixes-qwen",
-      "recorded_at": "2026-12-15T11:35:03.896624+00:00"
+      "label": "step3-qwen",
+      "recorded_at": "2026-12-15T15:14:51.653936+00:00"
     }
   },
   "reranker": "qwen",

@@ -507,12 +507,6 @@ def run_benchmark(
         diversity.append(len(set(ids)) / len(ids))
 
     recall_p50, recall_p95 = _latencies(recall_action, repeats)
-    absent = service.recall(
-        '"absent synthetic benchmark marker"',
-        source_label=SOURCE,
-        source_instance=SOURCE_INSTANCE,
-        limit=5,
-    )
     scoped_out = service.recall(
         f'"{cases[0]["query"]}"',
         source_label="other-synthetic-source",
@@ -546,7 +540,6 @@ def run_benchmark(
                 rank <= 5 for rank in recall_ranks
             ),
             "mrr": statistics.mean(1.0 / rank for rank in recall_ranks),
-            "no_answer_accuracy": float(absent.status == "no_answer"),
             "scope_leakage_rate": float(bool(scoped_out.evidence)),
             "citation_failure_rate": citation_failures / len(recall_ranks),
             "document_diversity_at_5": statistics.mean(diversity),

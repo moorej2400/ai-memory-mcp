@@ -11,7 +11,6 @@ from typing import Any, Iterable
 import yaml
 
 from .frontmatter import split_frontmatter
-from .masking import SECRET_KEY_TERMS
 from .masking import mask_secrets_in_text as mask_secrets_in_text
 from .models import MemoryChunk, MemoryDocument
 from .wikilinks import related_values
@@ -386,88 +385,6 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
 
 
 FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
-
-_SECRET_QUERY_WORD_RE = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*(?:'s\b)?|[?!;\r\n]|[.:,](?=\s|$)")
-# Each key of SECRET_KEY_TERMS without separators, such as "apikey".
-_SECRET_KEY_WORDS = frozenset(
-    "".join(words) + ending for words in SECRET_KEY_TERMS for ending in ("", "s")
-)
-_SECRET_REQUEST_RE = re.compile(
-    rf"""(?x)
-    (?:please\ )?
-    (?:
-        what(?:'s|\ is|\ are)\ (?:(?:the|my|our|your)\ |(?=\S+'s\ ))
-        | (?:show|give|tell|send|get)(?:\ me|\ us)?\ (?:(?:the|my|our|your)\ )?
-    )
-    (?:(?!(?:{"|".join(sorted(FTS_STOPWORDS))}|<key>)\ )\S+\ ){{0,4}}
-    <key>(?:\ values?)?(?:\ please)?(?:\ for\ .+)?
-    """
-)
-_ANSWER_QUESTION_WORDS = frozenset({"how", "why", "when", "who", "whom", "whose"})
-
-
-def _secret_query_words(query: str) -> list[str]:
-    """Return the words of a query in lower case, with ``<key>`` for a key.
-
-    A key is a key of ``SECRET_KEY_TERMS`` as separate words (API key), as
-    one word in any spelling (api_key, APIKEY), or at the end of a name with
-    "_" (DEPLOY_TOKEN). A name with "-", such as deployment-credential, can
-    be an identifier, so it stays a word.
-    """
-    words: list[str] = []
-    for word in _SECRET_QUERY_WORD_RE.findall(query.casefold().replace("\u2019", "'")):
-        parts = re.split(r"[_-]", word)
-        joined = "".join(parts)
-        if (
-            joined in _SECRET_KEY_WORDS
-            or ("_" in word and {parts[-1], "".join(parts[-2:])} & _SECRET_KEY_WORDS)
-        ):
-            words.append("<key>")
-        elif words and words[-1] + word in _SECRET_KEY_WORDS:
-            words[-1] = "<key>"
-        else:
-            words.append(word)
-    return words
-
-
-def is_secret_request(query: str) -> bool:
-    """Return True when a query clearly asks for a secret value.
-
-    This is a small grammar for obvious requests: "what is" with a definite
-    word, or "show", "give", "tell", "send", or "get", and then a secret key,
-    as in "What is the production database password?" and "show APIKey". It
-    does not try to know each form. ``redaction_hides_answer`` finds the
-    other requests from the returned evidence.
-    """
-    if query.strip().casefold().startswith("artifact://"):
-        return False
-    clauses = re.split(r" ?[?!;\r\n.:,] ?", " ".join(_secret_query_words(query)))
-    return any(_SECRET_REQUEST_RE.fullmatch(clause.strip()) for clause in clauses)
-
-
-def redaction_hides_answer(query: str, masked_text: str) -> bool:
-    """Return True when the query names a secret key and masking hid its answer.
-
-    ``masked_text`` is returned evidence that masking changed. A query with
-    "how", "why", "when", or "who" does not ask for the value itself, so the
-    other text can answer it. Masking then hides the answer only when a
-    redacted line holds more words of the query than each other line.
-    """
-    if query.strip().casefold().startswith("artifact://"):
-        return False
-    words = _secret_query_words(query)
-    if "<key>" not in words:
-        return False
-    if not _ANSWER_QUESTION_WORDS & set(words):
-        return True
-    terms = set(words) - FTS_STOPWORDS - _ANSWER_QUESTION_WORDS
-    best = {True: 0, False: 0}
-    for line in masked_text.splitlines():
-        readable = re.sub(r"\[REDACTED_[A-Z_]+\]", " ", line)
-        redacted = readable != line
-        held = len(terms & set(_secret_query_words(readable)))
-        best[redacted] = max(best[redacted], held)
-    return best[True] > best[False]
 
 
 def deduplicate_leading_heading(text: str) -> str:

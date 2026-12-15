@@ -1,4 +1,4 @@
-"""The note text cache and the slice eligibility of the answer gate."""
+"""The note text of the ranking rules holds only eligible slices."""
 
 from __future__ import annotations
 
@@ -6,9 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from ai_memory_mcp import retrieval as retrieval_module
 from ai_memory_mcp.config import Settings
-from ai_memory_mcp.models import ScopeFilter, SearchHit
+from ai_memory_mcp.models import SearchHit
 from ai_memory_mcp.service import MemoryService
 
 
@@ -46,29 +45,6 @@ def _hit(memory_id: str) -> SearchHit:
     )
 
 
-def test_a_cache_read_keeps_the_loaded_slices(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = _settings(tmp_path)
-    words = ("amberline", "basaltine", "cobaltine", "dunewood")
-    for word in words:
-        _write(settings.memory_root, word, "Sample note", f"The marker {word[::-1]} is here.")
-    service = MemoryService(settings)
-    assert service.sync().ok
-    engine = service.engine
-    monkeypatch.setattr(retrieval_module, "NOTE_TEXT_CACHE_SIZE", 2)
-    for _ in range(2):
-        for word in words:
-            # Every read returns the slice text of its note, also when the
-            # cache is full.
-            assert word[::-1] in engine._note_text(_hit(f"mem-{word}")).casefold()
-            assert len(engine._note_text_cache) <= 2
-    # A batch load larger than the limit keeps every note of the batch.
-    engine._load_note_slices([f"mem-{word}" for word in words[:3]])
-    for word in words[:3]:
-        assert word[::-1] in engine._note_text(_hit(f"mem-{word}")).casefold()
-
-
 SLICED_BODY = """
 ## Current Procedure
 %% slice: id=mem-sliced#current kind=procedure status=active %%
@@ -90,39 +66,11 @@ def sliced_service(tmp_path: Path) -> MemoryService:
     return service
 
 
-def test_the_answer_gate_reads_only_eligible_slices(sliced_service: MemoryService) -> None:
+def test_the_note_text_holds_only_eligible_slices(sliced_service: MemoryService) -> None:
     engine = sliced_service.engine
-    active = engine._note_text(_hit("mem-sliced"))
+    active = engine._note_text(_hit("mem-sliced"), active_slices_only=True)
     assert "drain" in active
     assert "zebracorn" not in active
     # A recall of superseded content reads every slice.
     every = engine._note_text(_hit("mem-sliced"), active_slices_only=False)
     assert "zebracorn" in every
-
-
-def test_idf_counts_only_eligible_slices(sliced_service: MemoryService) -> None:
-    idf = sliced_service.engine._query_term_idf(["zebracorn", "drain"])
-    # No active slice holds the word, so it cannot separate an answer.
-    assert idf["zebracorn"] == 0.0
-    assert idf["drain"] > 0.0
-
-
-def test_a_superseded_slice_does_not_satisfy_the_identifier_rule(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    _write(
-        settings.memory_root, "relay", "Relay restart",
-        SLICED_BODY.replace("zebracorn flag", "flag of HAL-777"),
-    )
-    _write(settings.memory_root, "other", "Cache policy", "The cache keeps entries for ten minutes.")
-    service = MemoryService(settings)
-    assert service.sync().ok
-    engine = service.engine
-    text = engine._note_text(_hit("mem-relay"))
-    assert "HAL-777" not in text
-    union = engine.scoped_union(
-        "relay restart HAL-777",
-        [_hit("mem-relay"), _hit("mem-other")],
-        scope=ScopeFilter(path_prefix="Notes"),
-    )
-    assert union is not None
-    assert union["first_note_identifiers"] == 0

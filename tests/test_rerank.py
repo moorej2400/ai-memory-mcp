@@ -82,7 +82,6 @@ def test_reranker_reorders_window_and_cuts_to_limit() -> None:
     assert [hit.memory_id for hit in outcome.hits] == ["mem-c", "mem-d", "mem-b"]
     assert outcome.applied is True
     assert outcome.scored == 4
-    assert outcome.hits[0].signals["rerank"] == 0.75
 
 
 def test_ties_keep_first_stage_order() -> None:
@@ -104,9 +103,7 @@ def test_exact_reasons_stay_on_top_in_original_order() -> None:
         "mem-b", "mem-d", "mem-raw", "mem-c", "mem-a",
     ]
     assert outcome.pinned == 3
-    # The model scores the pinned hits too, but they keep their positions.
-    assert outcome.scored == 5
-    assert all("rerank" in hit.signals for hit in outcome.hits)
+    assert outcome.scored == 2
 
 
 def test_metadata_hits_keep_their_first_stage_position() -> None:
@@ -121,9 +118,7 @@ def test_metadata_hits_keep_their_first_stage_position() -> None:
     assert [hit.memory_id for hit in outcome.hits] == [
         "mem-e", "mem-succ", "mem-c", "mem-bridge", "mem-a",
     ]
-    # Anchored hits get a score in place, for the answer status.
-    assert outcome.scored == 5
-    assert outcome.hits[1].signals["rerank"] == 0.0
+    assert outcome.scored == 3
 
 
 def test_pinned_hits_lead_before_anchored_positions() -> None:
@@ -246,47 +241,29 @@ def test_service_default_does_not_call_a_reranker(
     assert response.evidence
 
 
-def test_service_reranks_and_keeps_answer_status(
+def test_service_returns_the_reranked_order(
     service_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    baseline = MemoryService(service_settings).recall("schedule for the harbor crane", limit=2)
     fake = KeywordReranker("kiwi")
     monkeypatch.setattr(MemoryService, "_reranker", lambda self: fake)
     settings = replace(service_settings, rerank_depth=10)
     response = MemoryService(settings).recall("schedule for the harbor crane", limit=2)
     assert fake.calls, "the fake reranker must run"
     assert [item.memory_id for item in response.evidence] == ["mem-beta", "mem-gamma"]
-    assert response.status == baseline.status
-
-
-def test_service_reranker_keeps_no_answer(
-    service_settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    query = "zzqx unrelated nonsense words"
-    baseline = MemoryService(service_settings).recall(query, limit=3)
-    monkeypatch.setattr(MemoryService, "_reranker", lambda self: KeywordReranker("kiwi"))
-    response = MemoryService(service_settings).recall(query, limit=3)
-    assert baseline.status == "no_answer"
-    assert response.status == "no_answer"
 
 
 # ---------------------------------------------------------------------------
 # Hardening
 # ---------------------------------------------------------------------------
-def test_pinned_hit_leads_and_a_single_free_hit_is_scored() -> None:
-    hits = [
-        _hit("a", "kiwi"),
-        _hit("exact", "nothing", reasons=["exact identifier"]),
-    ]
-    outcome = rerank_hits("q", hits, KeywordReranker("kiwi"), depth=20, limit=2)
-    assert [hit.memory_id for hit in outcome.hits] == ["mem-exact", "mem-a"]
-    # The free hit and the pinned hit are scored, so that a first result
-    # always has a score. The score does not move the pinned hit.
-    assert outcome.applied is True
-    assert outcome.scored == 2
-    assert outcome.pinned == 1
-    assert outcome.hits[1].signals["rerank"] == 0.5
-    assert outcome.hits[0].signals["rerank"] == 0.0
+@pytest.mark.parametrize("reason", ["exact identifier", "redirected from superseded note"])
+@pytest.mark.parametrize("free", [0, 1])
+def test_the_model_does_not_run_for_fewer_than_two_movable_hits(reason: str, free: int) -> None:
+    reranker = KeywordReranker("kiwi")
+    hits = [_hit("fixed", "nothing", reasons=[reason]), *[_hit("a", "kiwi")] * free]
+    outcome = rerank_hits("q", hits, reranker, depth=20, limit=2)
+    assert outcome.hits == hits
+    assert reranker.calls == []
+    assert (outcome.applied, outcome.scored) == (False, 0)
 
 
 def test_pinned_hit_leads_when_only_anchored_hits_remain() -> None:
@@ -321,10 +298,8 @@ def test_service_falls_back_when_the_reranker_is_unavailable(
     service_settings: Settings, monkeypatch: pytest.MonkeyPatch, exc: Exception
 ) -> None:
     query = "schedule for the harbor crane"
-    baseline = MemoryService(service_settings).recall(query, limit=2)
     monkeypatch.setattr(MemoryService, "_reranker", lambda self: FailingReranker(exc))
     response = MemoryService(service_settings).recall(query, limit=2)
-    assert response.status == baseline.status
     assert len(response.evidence) == 2
     assert "reranker_unavailable" in response._execution_state.reason_codes
     assert any("reranker" in warning for warning in response.warnings)

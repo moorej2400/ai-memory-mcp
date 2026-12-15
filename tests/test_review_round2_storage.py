@@ -209,8 +209,7 @@ def test_recall_response_copies_slice_fields_from_the_search_hit(tmp_path: Path)
     for name in service_module._SLICE_FIELDS:
         assert getattr(target, name) == getattr(source, name)
     citation = response.citations[response.evidence.index(target)]
-    for name in service_module._SLICE_FIELDS:
-        assert getattr(citation, name) == getattr(target, name)
+    assert (citation.memory_id, citation.slice_id) == (target.memory_id, target.slice_id)
 
 
 # --------------------------------------------------------------------------

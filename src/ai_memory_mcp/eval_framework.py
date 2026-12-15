@@ -815,8 +815,6 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
         actor="user",
         session_id="eval-gate-1",
     )
-    # At most three plain words, so the query is a lookup (see
-    # retrieval.LOOKUP_MAX_PLAIN_WORDS) and the exact match answers.
     gated_exact = service.recall("TKT-303 canary flag staging", limit=5)
     gated_exact_top = gated_exact.evidence[0].memory_id if gated_exact.evidence else ""
     weak_query = "additive schema migration checks"
@@ -830,7 +828,6 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     )
     feedback_gate_ok = (
         gated_exact_top == "eval-hub-60kb"
-        and gated_exact.status == "answered"
         and "eval-staging-ports" not in weak_md_top5
         and not staging_weak_boosted
     )

@@ -563,7 +563,6 @@ def test_mask_secrets_hardening_and_pwd_path_exclusion() -> None:
 
 def test_postprocess_masks_headings_titles_and_relationship_labels() -> None:
     response = RecallResponse(
-        status="answered",
         intent="search",
         query="credentials",
         evidence=[
@@ -578,7 +577,6 @@ def test_postprocess_masks_headings_titles_and_relationship_labels() -> None:
         citations=[
             RecallCitation(
                 memory_id="mem-1",
-                source_id="core",
                 path="core/Notes/creds.md",
                 title="Note password=topsecretvalue1",
             )

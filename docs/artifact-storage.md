@@ -52,7 +52,7 @@ AI Memory owns validation, canonical storage, revisions, receipts, search, and c
 
 `memory_recall` searches distilled Markdown and raw artifact text.
 Distilled evidence can answer a general question.
-Response version 2 returns ranked raw evidence without an exact-match requirement.
+Recall returns ranked raw evidence without an exact-match requirement.
 Read the cited raw record before you use its content as a fact.
 
 Use `memory_artifact_read` to read ordered source context around an artifact citation.

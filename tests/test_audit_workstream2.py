@@ -33,7 +33,7 @@ from ai_memory_mcp.retrieval import (
     RetrievalEngine,
     _deduplicate_raw_hits,
     _is_bot_self_echo,
-    _raw_band_triggered,
+    _raw_band_trigger_reason,
     merge_artifact_evidence,
 )
 from ai_memory_mcp.text import _normalize_status, parse_document
@@ -85,7 +85,7 @@ def test_merge_artifact_evidence_preserves_markdown_scores_and_band1_limit(
     ]
     markdown_packet = EvidencePacket(
         query="deployment runbook",
-        answer_status="answered",
+        notes_match=True,
         results=distilled_hits,
         plan={"retrievers": ["lexical", "semantic", "graph"]},
         diagnostics={},
@@ -102,17 +102,17 @@ def test_merge_artifact_evidence_preserves_markdown_scores_and_band1_limit(
         score=0.9,
     )
 
-    # Band 2 NOT triggered -> all 8 distilled hits preserved untouched, never truncated to 5.
+    # The raw lead follows the notes. The notes stay untouched.
     merged = merge_artifact_evidence(
         "deployment runbook",
         markdown_packet,
         [stale_raw],
         settings=artifact_settings,
         now=now,
-        limit=8,
+        limit=9,
     )
     assert [hit.memory_id for hit in merged.results] == [
-        f"mem-{i}" for i in range(1, 9)
+        *(f"mem-{i}" for i in range(1, 9)), "raw-stale",
     ]
     for original, returned in zip(distilled_hits, merged.results):
         assert returned.score == original.score
@@ -120,8 +120,8 @@ def test_merge_artifact_evidence_preserves_markdown_scores_and_band1_limit(
         assert returned.signals == original.signals
         assert returned.reasons == original.reasons
 
-    # On no_answer, distilled hits must NOT be re-sorted or have scores overwritten.
-    no_answer_distilled = [
+    # Without a match, distilled hits must NOT be re-sorted or have scores overwritten.
+    weak_distilled = [
         SearchHit(
             memory_id="mem-first",
             source_id="core",
@@ -145,28 +145,27 @@ def test_merge_artifact_evidence_preserves_markdown_scores_and_band1_limit(
             ranks={"lexical": 2},
         ),
     ]
-    no_answer_packet = EvidencePacket(
+    weak_packet = EvidencePacket(
         query="deployment runbook",
-        answer_status="no_answer",
-        results=no_answer_distilled,
+        results=weak_distilled,
         plan={"retrievers": ["lexical", "semantic", "graph"]},
         diagnostics={},
     )
-    no_answer_merged = merge_artifact_evidence(
+    weak_merged = merge_artifact_evidence(
         "deployment runbook",
-        no_answer_packet,
+        weak_packet,
         [stale_raw],
         settings=artifact_settings,
         now=now,
         limit=5,
     )
-    assert [hit.memory_id for hit in no_answer_merged.results] == [
+    assert [hit.memory_id for hit in weak_merged.results] == [
         "mem-first",
         "mem-second",
         "raw-stale",
     ]
-    assert no_answer_merged.results[0].score == 0.52
-    assert no_answer_merged.results[1].score == 0.41
+    assert weak_merged.results[0].score == 0.52
+    assert weak_merged.results[1].score == 0.41
 
     # Exact raw hit + non-exact raw hit at limit=2 must keep [exact_raw, distilled_1].
     exact_raw = ArtifactSearchHit(
@@ -520,7 +519,7 @@ def test_raw_band_recency_trigger_checks_top_3_and_surfaces_recent_lead(
     now = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
     distilled_packet = EvidencePacket(
         query="cache eviction policy",
-        answer_status="answered",
+        notes_match=True,
         results=[
             SearchHit(
                 memory_id="mem-cache",
@@ -563,15 +562,15 @@ def test_raw_band_recency_trigger_checks_top_3_and_surfaces_recent_lead(
         evidence_class="raw",
         artifact_uri="artifact://message/recent-4",
     )
-    # Only rank 4 is newer than distilled updated -> must NOT trigger Band 2.
+    # Only rank 4 is newer than the note, so the recency rule does not apply.
     assert (
-        _raw_band_triggered(
+        _raw_band_trigger_reason(
             "cache eviction policy",
             distilled_packet,
             distilled_packet.results,
             [*old_hits, recent_at_rank4],
         )
-        is False
+        == "leads"
     )
 
     # When rank 3 (index 2) is newer, Band 2 triggers AND surfaces the recent lead in top 2 raw leads.

@@ -57,7 +57,6 @@ def test_real_world_smoke_profile_uses_memory_recall(tmp_path: Path) -> None:
     assert metrics["semantic_cases_executed"] is False
     assert metrics["cases"] == 15
     assert metrics["recall_at_5"] == 1.0
-    assert metrics["no_answer_accuracy"] == 1.0
     assert metrics["scope_leakage_rate"] == 0.0
     assert metrics["citation_failure_rate"] == 0.0
     assert metrics["corpus"]["markdown_documents"] == 32
@@ -108,11 +107,11 @@ def test_real_world_contract_contains_no_private_identifiers(
 
 
 def test_serialized_quality_rejects_failed_execution_and_missing_citations():
-    from ai_memory_mcp.models import RecallResponseV2, RecallEvidence
+    from ai_memory_mcp.models import RecallEvidence, RecallToolResponse
 
     case = {"id": "synthetic-case", "expected_any": ["expected"]}
-    payload = RecallResponseV2(execution="failed", result_kind="empty", intent="search",
-                               query="synthetic query").model_dump()
+    payload = RecallToolResponse(execution="failed", result_kind="empty", intent="search",
+                                 query="synthetic query").model_dump()
     with pytest.raises(RuntimeError, match="incomplete"):
         _validate_mcp_packet(payload, case)
     payload["execution"] = "complete"

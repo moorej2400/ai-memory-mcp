@@ -286,7 +286,6 @@ For more detail, read the [installation guide](docs/installation.md) and the [AI
 The frozen benchmark contract requires these results:
 
 - A pass rate of `1.0`, with recall at 5 of `1.0`.
-- A no-answer accuracy of `1.0`.
 - No scope leakage and no citation failures.
 - An approximate-search candidate recall at 10 of at least `0.95`.
 

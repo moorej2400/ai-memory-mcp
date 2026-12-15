@@ -47,7 +47,6 @@
   "quality": {
     "minimum_pass_rate": 1.0,
     "minimum_recall_at_5": 1.0,
-    "minimum_no_answer_accuracy": 1.0,
     "minimum_ann_candidate_recall_at_10": 0.95,
     "maximum_scope_leakage_rate": 0.0,
     "maximum_citation_failure_rate": 0.0
@@ -148,7 +147,6 @@
       "id": "raw-chat-marker",
       "query": "\"The approved opal checkpoint is CP-731.\"",
       "expected_artifacts": ["message:target-chat-message"],
-      "expected_status": "answered",
       "expected_warning": "Raw artifact",
       "scope": {
         "source_label": "synthetic-chat",
@@ -160,7 +158,6 @@
       "id": "raw-meeting-marker",
       "query": "\"The accepted silver signal is SG-419.\"",
       "expected_artifacts": ["transcript-cue:target-meeting-cue"],
-      "expected_status": "answered",
       "expected_warning": "Raw artifact",
       "scope": {
         "source_label": "synthetic-chat",

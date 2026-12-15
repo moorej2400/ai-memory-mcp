@@ -27,6 +27,8 @@ from .service import MemoryService
 from .query_log import QueryTrace, accept_worker_log_report, current_trace, query_logging_status
 
 
+# The version of the response that a worker sends to its parent process.
+RESPONSE_SCHEMA_VERSION = 3
 _MAX_WORKER_RESULT_BYTES = 16 * 1024 * 1024
 _MAX_WORKER_REQUEST_BYTES = 1024 * 1024
 _PROCESS_STOP_GRACE_SECONDS = 1.0
@@ -94,7 +96,7 @@ class RecallWorkerEnvelope(BaseModel):
     settings: dict[str, Any]
     arguments: RecallArguments
     request_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
-    response_schema_version: Literal[1, 2] = 1
+    response_schema_version: int = 1
 
 
 def _decode_worker_payload(raw: bytes, expected_request_id: str | None = None) -> Any:
@@ -521,7 +523,7 @@ def _run_recall_subprocess(
         settings=_serialize_settings(settings),
         arguments=RecallArguments.model_validate(arguments),
         request_id=current_trace().request_id if current_trace() else uuid.uuid4().hex,
-        response_schema_version=2,
+        response_schema_version=RESPONSE_SCHEMA_VERSION,
     )
     request = envelope.model_dump_json().encode("utf-8")
     if len(request) > _MAX_WORKER_REQUEST_BYTES:
@@ -556,46 +558,9 @@ def _run_recall_subprocess(
 
 
 
-# Frozen field sets of the version 1 nested recall contract. A parent process
-# that runs older code validates these models with extra="forbid", so a version
-# 1 response must contain only these fields. Do not derive these sets from the
-# current models: new fields must never reach a version 1 parent.
-_V1_SHARED_FIELDS = frozenset(
-    {
-        "memory_id",
-        "source_id",
-        "evidence_class",
-        "artifact_uri",
-        "source_label",
-        "source_instance",
-        "occurred_at",
-        "segment_id",
-        "segment_start",
-        "segment_end",
-        "meeting_artifact_uri",
-        "continuation",
-        "supporting_artifact_uris",
-    }
-)
-_V1_NESTED_FIELDS: dict[str, frozenset[str]] = {
-    "evidence": _V1_SHARED_FIELDS
-    | {"heading", "text", "score", "reasons"},
-    "citations": _V1_SHARED_FIELDS | {"path", "title"},
-}
-
-
-def _worker_response_payload(response: RecallResponse, schema_version: int) -> dict[str, Any]:
-    result = response.model_dump(mode="json")
-    if schema_version == 1:
-        # Existing MCP parents validate nested output with extra="forbid".
-        # Preserve their original contract when they replace a stale child.
-        for collection, allowed in _V1_NESTED_FIELDS.items():
-            result[collection] = [
-                {key: value for key, value in item.items() if key in allowed}
-                for item in result[collection]
-            ]
+def _worker_response_payload(response: RecallResponse) -> dict[str, Any]:
     return {
-        **result,
+        **response.model_dump(mode="json"),
         "_execution_state": response._execution_state.model_dump(mode="json"),
         "_diagnostics": response._diagnostics,
     }
@@ -612,6 +577,9 @@ def _pool_child_main() -> int:
             return 0
         try:
             request = RecallWorkerEnvelope.model_validate_json(raw)
+            if request.response_schema_version != RESPONSE_SCHEMA_VERSION:
+                # The parent started before an update of this package.
+                raise ValueError("The AI Memory package changed. Restart the MCP server.")
             settings_key = json.dumps(request.settings, sort_keys=True)
             if service is None or settings_key != serialized_settings:
                 service = MemoryService(_deserialize_settings(request.settings))
@@ -624,7 +592,7 @@ def _pool_child_main() -> int:
             payload: dict[str, Any] = {
                 "status": "ok",
                 "request_id": request.request_id,
-                "result": _worker_response_payload(response, request.response_schema_version),
+                "result": _worker_response_payload(response),
             }
         except BaseException as exc:
             payload = {

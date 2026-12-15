@@ -11,20 +11,18 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.models import RecallCitation, RecallEvidence
 from ai_memory_mcp.recall_worker import (
+    RESPONSE_SCHEMA_VERSION,
     WorkerDeadlineExceeded,
     WorkerCancelled,
     WorkerQueueFull,
-    RecallWorkerEnvelope,
     _WarmWorker,
     _archive_worker_generation_leases,
     _close_pools,
@@ -34,51 +32,6 @@ from ai_memory_mcp.recall_worker import (
 )
 from ai_memory_mcp.server import create_server
 from ai_memory_mcp.service import MemoryService
-
-
-class _LegacyStrictOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-# Frozen copies of the version 1 nested recall models. They model an MCP
-# parent process that still runs the release before the response version 2
-# contract. Do not derive them from the current models.
-class LegacyRecallEvidence(_LegacyStrictOutput):
-    memory_id: str
-    source_id: str
-    heading: str
-    text: str
-    score: float = Field(ge=0.0)
-    reasons: list[str] = Field(default_factory=list)
-    evidence_class: Literal["distilled", "raw", "burst"] = "distilled"
-    artifact_uri: str | None = None
-    source_label: str | None = None
-    source_instance: str | None = None
-    occurred_at: str | None = None
-    segment_id: str | None = None
-    segment_start: int | None = Field(default=None, ge=0)
-    segment_end: int | None = Field(default=None, ge=0)
-    meeting_artifact_uri: str | None = None
-    continuation: bool = False
-    supporting_artifact_uris: list[str] = Field(default_factory=list)
-
-
-class LegacyRecallCitation(_LegacyStrictOutput):
-    memory_id: str
-    source_id: str
-    path: str
-    title: str
-    evidence_class: Literal["distilled", "raw", "burst"] = "distilled"
-    artifact_uri: str | None = None
-    source_label: str | None = None
-    source_instance: str | None = None
-    occurred_at: str | None = None
-    segment_id: str | None = None
-    segment_start: int | None = Field(default=None, ge=0)
-    segment_end: int | None = Field(default=None, ge=0)
-    meeting_artifact_uri: str | None = None
-    continuation: bool = False
-    supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 
 def _process_exists(process_id: int) -> bool:
@@ -129,13 +82,10 @@ def test_public_tool_surface_is_small_and_stable(
     assert tools["memory_status"].annotations.readOnlyHint is True
     assert tools["memory_sync"].annotations.readOnlyHint is False
     output_schema = tools["memory_recall"].output_schema
-    assert len(output_schema["anyOf"]) == 2
-    assert "result" not in output_schema.get("properties", {})
+    assert output_schema["properties"]["response_version"]["const"] == "3"
+    assert not {"result", "status", "decision"} & set(output_schema["properties"])
     assert tools["memory_recall"].parameters["properties"]["limit"]["maximum"] == 20
-    assert tools["memory_recall"].parameters["properties"]["response_version"]["enum"] == [
-        "1",
-        "2",
-    ]
+    assert "response_version" not in tools["memory_recall"].parameters["properties"]
     assert {
         "source_label",
         "source_instance",
@@ -177,21 +127,14 @@ def test_warm_worker_pool_reuses_process(
         _close_pools()
 
 
-@pytest.mark.parametrize("schema_version", [None, 2])
 @pytest.mark.parametrize("replace_exited_child", [False, True])
-def test_worker_response_matches_parent_schema(
-    benchmark_settings, schema_version, replace_exited_child,
-):
+def test_the_worker_returns_the_full_response(benchmark_settings, replace_exited_child):
     request = {
         "settings": _serialize_settings(benchmark_settings),
         "arguments": {"query": "ALPHA-142", "limit": 1},
-        "request_id": "schema-compatibility",
+        "request_id": "worker-response",
+        "response_schema_version": RESPONSE_SCHEMA_VERSION,
     }
-    if schema_version is not None:
-        request["response_schema_version"] = schema_version
-    # Missing version models a parent that was running before the update.
-    envelope = RecallWorkerEnvelope.model_validate(request)
-    assert envelope.response_schema_version == (schema_version or 1)
     try:
         pool = _pool_for(benchmark_settings)
         if replace_exited_child:
@@ -206,21 +149,29 @@ def test_worker_response_matches_parent_schema(
     payload = json.loads(output)
     assert payload["status"] == "ok"
     assert payload["request_id"] == request["request_id"]
-    for name in ("evidence", "citations"):
-        assert payload["result"][name]
-        for item in payload["result"][name]:
-            assert ("author_name" in item) is (schema_version == 2)
-            assert ("parent_artifact_uri" in item) is (schema_version == 2)
-            if schema_version is None:
-                legacy_model = (
-                    LegacyRecallEvidence
-                    if name == "evidence"
-                    else LegacyRecallCitation
-                )
-                legacy_model.model_validate(item)
-            else:
-                current_model = RecallEvidence if name == "evidence" else RecallCitation
-                current_model.model_validate(item)
+    RecallEvidence.model_validate(payload["result"]["evidence"][0])
+    RecallCitation.model_validate(payload["result"]["citations"][0])
+
+
+@pytest.mark.parametrize("version", (None, 2))
+def test_a_server_from_an_earlier_version_gets_a_restart_message(benchmark_settings, version):
+    # The server process keeps its old code after an update. Its request names
+    # an earlier response schema, or none.
+    request = {
+        "settings": _serialize_settings(benchmark_settings),
+        "arguments": {"query": "ALPHA-142", "limit": 1},
+    }
+    if version is not None:
+        request["response_schema_version"] = version
+    try:
+        output = _pool_for(benchmark_settings).request(
+            json.dumps(request).encode(), benchmark_settings.recall_timeout_seconds,
+        )
+    finally:
+        _close_pools()
+    payload = json.loads(output)
+    assert payload["status"] == "error"
+    assert "Restart the MCP server" in payload["message"]
 
 
 def test_worker_pool_reports_cold_and_warm_timing(
@@ -339,11 +290,11 @@ def test_serialized_stdio_request_uses_real_server_process(
                 await session.initialize()
                 result = await session.call_tool(
                     "memory_recall",
-                    {"query": "ALPHA-142", "limit": 1, "response_version": "2"},
+                    {"query": "ALPHA-142", "limit": 1},
                 )
         assert result.isError is False
         assert result.structuredContent is not None
-        assert result.structuredContent["response_version"] == "2"
+        assert result.structuredContent["response_version"] == "3"
 
     asyncio.run(call())
 
@@ -364,12 +315,42 @@ def test_tool_call_runs_full_retrieval_internally(
         )
 
     result = asyncio.run(call())
-    assert result.response_version == "2"
+    assert result.response_version == "3"
     assert result.execution in {"complete", "partial"}
     assert result.result_kind == "ranked"
     assert result.evidence[0].memory_id == "mem-alpha-retry"
     assert result.citations[0].path.endswith("Retry Decision.md")
     assert result.intent == "search"
+
+
+def test_the_response_holds_no_empty_optional_field(benchmark_settings: Settings) -> None:
+    assert MemoryService(benchmark_settings).sync().ok
+    manager = create_server(benchmark_settings)._tool_manager
+    for query in ("ALPHA-142", "authentication retry policy"):
+        result = asyncio.run(manager.call_tool("memory_recall", {"query": query}))
+        payload = result.model_dump(mode="json")
+        assert len(payload["evidence"]) == len(payload["citations"]) > 0
+        for evidence, citation in zip(payload["evidence"], payload["citations"]):
+            # A citation holds the source and the IDs that join it to its evidence.
+            assert set(citation) <= {"memory_id", "slice_id", "path", "title"}
+            assert all(citation.values())
+            assert citation["memory_id"] == evidence["memory_id"]
+            assert citation.get("slice_id") == evidence.get("slice_id")
+            assert {"source_id", "heading", "text", "score"} <= set(evidence)
+            zero = {"heading", "score", "segment_start"}
+            assert all(value for name, value in evidence.items() if name not in zero)
+        assert all(value for item in payload["relationships"] for value in item.values())
+
+
+def test_a_position_of_zero_stays_in_the_response() -> None:
+    evidence = RecallEvidence(
+        memory_id="note", source_id="core", heading="", text="Text.", score=0.0, segment_start=0
+    )
+    payload = evidence.model_dump(mode="json")
+    assert (payload["segment_start"], payload["heading"], payload["score"]) == (0, "", 0.0)
+    assert "author_name" not in payload and "artifact_uri" not in payload
+    # The omitted fields get their defaults when the server reads the worker result.
+    assert RecallEvidence.model_validate(payload) == evidence
 
 
 def test_memory_recall_returns_a_bounded_result_when_retrieval_stalls(
@@ -397,23 +378,6 @@ def test_memory_recall_returns_a_bounded_result_when_retrieval_stalls(
     assert any("time limit" in warning for warning in result.warnings)
 
 
-def test_legacy_recall_keeps_the_version_one_contract(
-    benchmark_settings: Settings,
-) -> None:
-    assert MemoryService(benchmark_settings).sync().ok
-    server = create_server(benchmark_settings)
-
-    async def call() -> object:
-        return await server._tool_manager.call_tool(
-            "memory_recall",
-            {"query": "ALPHA-142", "response_version": "1"},
-        )
-
-    result = asyncio.run(call())
-    assert result.status == "answered"
-    assert not hasattr(result, "response_version")
-
-
 def test_date_arguments_cross_the_worker_json_boundary(
     benchmark_settings: Settings,
 ) -> None:
@@ -430,7 +394,7 @@ def test_date_arguments_cross_the_worker_json_boundary(
         )
 
     result = asyncio.run(call())
-    assert result.response_version == "2"
+    assert result.response_version == "3"
     assert "deadline_exceeded" not in result.reason_codes
 
 

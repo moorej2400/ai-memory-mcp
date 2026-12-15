@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import subprocess
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -16,7 +15,9 @@ import pytest
 from ai_memory_mcp import retrieval_eval as E
 from ai_memory_mcp.artifacts import vector_index
 from ai_memory_mcp.artifacts.search import ArtifactSearch
+from ai_memory_mcp.models import RecallExecutionState, RecallResponse
 from ai_memory_mcp.retrieval import RetrievalEngine
+from ai_memory_mcp.service import MemoryService
 
 ROOT = E.eval_root()
 
@@ -113,7 +114,7 @@ def test_cases_are_valid_graded_and_stratified() -> None:
         if case["split"] == "holdout" and not (case.get("no_answer") or case.get("restricted"))
     ]
     assert len(graded_holdout) >= E.GENERALIZATION_GAP_FAIL_MIN_HOLDOUT
-    # Contract v4 grew the no-answer sets for a calibrated answer gate.
+    # Contract v4 grew the no-answer sets.
     # Contract v5 grew only the dev no_answer set and added scoped cases.
     no_answer = Counter(case["split"] for case in cases if case.get("no_answer"))
     assert no_answer["holdout"] >= 50
@@ -206,268 +207,25 @@ def test_grading_uses_graded_relevance_and_credits_each_target_once() -> None:
     assert perfect["ndcg_at_10"] == pytest.approx(1.0)
 
 
-def test_top1_grade_is_the_grade_of_the_first_distinct_result() -> None:
-    case = {
-        "relevant": [
-            {"id": "answer", "grade": 2, "heading": "Rollback"},
-            {"id": "related", "grade": 1},
-        ]
-    }
-    assert E.grade_ranking(case, [_item("answer", heading="Rollback")])["top1_grade"] == 2
-    assert E.grade_ranking(case, [_item("answer", heading="Deploy")])["top1_grade"] == 1
-    assert E.grade_ranking(case, [_item("related"), _item("answer")])["top1_grade"] == 1
-    assert E.grade_ranking(case, [_item("noise"), _item("answer")])["top1_grade"] == 0
-    assert E.grade_ranking(case, [])["top1_grade"] == 0
-
-
-def _precision_row(kind: str, answered: bool, top1_grade: int = 0) -> dict[str, Any]:
-    system: dict[str, Any] = {
-        "answered": answered, "restricted_leaks": [], "rr": 0.0,
-        "recall_at_5": 0.0, "ndcg_at_10": 0.0, "top1_grade": top1_grade,
-    }
-    if kind == "no_answer":
-        system["no_answer_ok"] = not answered
-    return {"kind": kind, "production": system}
-
-
-def test_answered_precision_counts_answered_answerable_cases_only() -> None:
+def test_a_multi_note_case_needs_every_target() -> None:
+    case = {"relevant": [{"id": "one", "grade": 2}, {"id": "two", "grade": 2},
+                         {"id": "related", "grade": 1}]}
+    both = E.grade_ranking(case, [_item("one"), _item("noise"), _item("two")])
+    single = E.grade_ranking(case, [_item("one"), _item("related")])
+    assert (both["all_targets"], single["all_targets"]) == (True, False)
+    # A case with one target note does not count.
+    other = E.grade_ranking({"relevant": case["relevant"][:1]}, [_item("one")])
+    assert "all_targets" not in other
     rows = [
-        _precision_row("answerable", True, 2),
-        _precision_row("answerable", True, 1),
-        _precision_row("answerable", True, 0),
-        _precision_row("answerable", False, 2),
-        # An answered no-answer case counts in no-answer accuracy, not here.
-        _precision_row("no_answer", True),
+        {"kind": "answerable", "production": {**graded, "restricted_leaks": []}}
+        for graded in (both, single, other)
     ]
-    summary = E.summarize(rows, "production")
-    assert summary["answered_rate"] == pytest.approx(0.75)
-    assert summary["answered_precision"] == pytest.approx(2 / 3, abs=1e-4)
-    assert summary["no_answer_accuracy"] == 0.0
-    none_answered = E.summarize([_precision_row("answerable", False, 2)], "production")
-    assert none_answered["answered_precision"] is None
+    assert E.summarize(rows, "production")["all_targets_rate"] == 0.5
 
 
-def test_strict_answer_precision_counts_false_answers_on_no_answer_cases() -> None:
-    rows = [
-        _precision_row("answerable", True, 2),
-        _precision_row("answerable", True, 1),
-        _precision_row("answerable", False, 2),
-        _precision_row("no_answer", True),
-        _precision_row("no_answer", False),
-    ]
-    summary = E.summarize(rows, "production")
-    # One grade-2 answer over three answers: two answerable, one false.
-    assert summary["strict_answer_precision"] == pytest.approx(1 / 3, abs=1e-4)
-    assert summary["answered_precision"] == pytest.approx(1.0)
-    nothing = E.summarize([_precision_row("no_answer", False)], "production")
-    assert nothing["strict_answer_precision"] is None
-    # A diagnostic metric: the gate does not use it.
-    assert "strict_answer_precision" not in E.HEADLINE_METRICS
-
-
-def test_strict_answer_precision_counts_an_answered_restricted_case() -> None:
-    rows = [_precision_row("answerable", True, 2), _precision_row("restricted", True)]
-    assert E.summarize(rows, "production")["strict_answer_precision"] == pytest.approx(0.5)
-
-
-def _write_small_vault(vault: Path) -> None:
-    (vault / "Notes").mkdir(parents=True)
-    for slug, title, body in (
-        ("widget-port", "Widget Port", "The widget service listens on port 6123."),
-        ("gadget-cache", "Gadget Cache", "The gadget cache keeps entries for ten minutes."),
-    ):
-        (vault / "Notes" / f"{title}.md").write_text(
-            f"---\nmemory_id: mem-{slug}\ntitle: {title}\nstatus: active\n---\n\n"
-            f"# {title}\n\n{body}\n",
-            encoding="utf-8",
-        )
-
-
-def test_dev_score_dump_holds_dev_cases_only(tmp_path: Path) -> None:
-    vault = tmp_path / "vault"
-    _write_small_vault(vault)
-    cases = tmp_path / "cases.json"
-    cases.write_text(
-        json.dumps(
-            {
-                "cases": [
-                    {
-                        "id": "dev-port", "category": "paraphrase", "split": "dev",
-                        "query": "which port does the widget service use?",
-                        "relevant": [{"id": "mem-widget-port", "grade": 2}],
-                    },
-                    {
-                        "id": "holdout-cache", "category": "paraphrase", "split": "holdout",
-                        "query": "how long does the gadget cache keep entries?",
-                        "relevant": [{"id": "mem-gadget-cache", "grade": 2}],
-                    },
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    dump = tmp_path / "dumps" / "dev-scores.json"
-    report = E.run_evaluation(cases_path=cases, vault=vault, dump_dev_scores=dump)
-    assert {row["id"] for row in report["cases"]} == {"dev-port", "holdout-cache"}
-    payload = json.loads(dump.read_text(encoding="utf-8"))
-    assert payload["split"] == "dev"
-    assert [row["id"] for row in payload["cases"]] == ["dev-port"]
-    record = payload["cases"][0]
-    assert record["status"] in {"answered", "no_answer"}
-    assert record["answerability"]["decision"]
-    # Without a reranker, the dump has no reranker window.
-    assert record["rerank_window"] is None
-
-
-def test_rerank_capture_records_the_window_scores() -> None:
-    from ai_memory_mcp.models import SearchHit
-    from ai_memory_mcp.rerank import rerank_hits
-
-    class Fixed:
-        name = "fixed"
-
-        def score(self, query: str, documents: list[str]) -> list[float]:
-            return [0.9 if "best" in document else 0.2 for document in documents]
-
-    def hit(memory_id: str, text: str, reasons: list[str] | None = None) -> SearchHit:
-        return SearchHit(
-            memory_id=memory_id, source_id="core", path=f"{memory_id}.md",
-            title=memory_id, heading="", text=text, score=1.0, ranks={"lexical": 1},
-            signals={}, reasons=list(reasons or []),
-        )
-
-    hits = [
-        hit("a", "plain"),
-        hit("b", "best"),
-        hit("c", "plain", ["exact identifier: AB-12"]),
-    ]
-    capture = E._RerankCapture(rerank_hits)
-    outcome = capture("q", hits, Fixed(), depth=20, limit=2)
-    assert [item.memory_id for item in outcome.hits] == ["c", "b"]
-    window = {row["memory_id"]: row for row in capture.window or []}
-    assert window["b"]["score"] == pytest.approx(0.9)
-    assert window["b"]["final_rank"] == 2
-    assert window["c"]["pinned"] is True
-    assert window["a"]["final_rank"] is None
-    assert window["a"]["log_odds"] == pytest.approx(-1.386294, abs=1e-5)
-
-
-def test_the_capture_and_the_dump_hold_only_json_numbers(tmp_path: Path) -> None:
-    from ai_memory_mcp.models import SearchHit
-    from ai_memory_mcp.rerank import rerank_hits
-
-    class Extreme:
-        name = "fixed"
-
-        def score(self, query: str, documents: list[str]) -> list[float]:
-            return [1.0 if "best" in document else 0.0 for document in documents]
-
-    hits = [
-        SearchHit(memory_id=name, source_id="core", path=f"{name}.md", title=name,
-                  heading="", text=text, score=1.0, ranks={"lexical": 1})
-        for name, text in (("a", "plain"), ("b", "best"))
-    ]
-    capture = E._RerankCapture(rerank_hits)
-    capture("q", hits, Extreme(), depth=20, limit=2)
-    path = tmp_path / "dump.json"
-    E._write_score_dump(
-        path, {"window": capture.window, "other": [float("inf"), float("-inf"), float("nan")]}
-    )
-
-    def reject(value: str) -> None:
-        raise AssertionError(f"not a JSON number: {value}")
-
-    payload = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject)
-    assert [row["log_odds"] for row in payload["window"]] == [-50.0, 50.0]
-    assert payload["other"] == [None, None, None]
-
-
-def test_the_dump_never_overwrites_a_file(tmp_path: Path) -> None:
-    existing = tmp_path / "scores.json"
-    existing.write_text("keep", encoding="utf-8")
-    with pytest.raises(ValueError, match="exists"):
-        E.check_dump_path(existing)
-    link = tmp_path / "link.json"
-    link.symlink_to(tmp_path / "absent.json")
-    with pytest.raises(ValueError, match="exists"):
-        E.check_dump_path(link)
-    with pytest.raises(FileExistsError):
-        E._write_score_dump(existing, {})
-    assert existing.read_text(encoding="utf-8") == "keep"
-    E.check_dump_path(tmp_path / "new" / "scores.json")
-
-
-def test_the_dump_refuses_a_tracked_or_committable_path(tmp_path: Path) -> None:
-    def git(*arguments: str) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *arguments], check=True,
-                       capture_output=True)
-
-    git("init", "-q")
-    (tmp_path / ".gitignore").write_text("runs/\n", encoding="utf-8")
-    tracked = tmp_path / "baseline.json"
-    tracked.write_text("{}", encoding="utf-8")
-    git("add", "baseline.json")
-    tracked.rename(tmp_path / "moved.json")
-    # The file is absent, but Git still tracks the path.
-    with pytest.raises(ValueError, match="Git"):
-        E.check_dump_path(tracked)
-    # Git could commit this new file.
-    with pytest.raises(ValueError, match="Git"):
-        E.check_dump_path(tmp_path / "scores.json")
-    E.check_dump_path(tmp_path / "runs" / "scores.json")
-
-
-@pytest.mark.parametrize("failure", ("missing", "timeout", "error"))
-def test_the_dump_check_fails_closed_without_git(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    def run(*arguments, **options):
-        if failure == "missing":
-            raise FileNotFoundError("git")
-        if failure == "timeout":
-            raise subprocess.TimeoutExpired("git", 30)
-        return subprocess.CompletedProcess(arguments, 128)
-
-    repository = tmp_path / "repository"
-    (repository / ".git").mkdir(parents=True)
-    (tmp_path / "link").symlink_to(repository)
-    monkeypatch.setattr(E.subprocess, "run", run)
-    for path in (repository / "new.json", repository / "runs" / "new.json",
-                 tmp_path / "link" / "new.json"):
-        with pytest.raises(ValueError, match="Git cannot check"):
-            E.check_dump_path(path)
-    E.check_dump_path(tmp_path / "outside" / "new.json")
-
-
-def test_the_command_refuses_an_existing_dump_before_the_run(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    existing = tmp_path / "scores.json"
-    existing.write_text("keep", encoding="utf-8")
-    vault = tmp_path / "vault"
-    _write_small_vault(vault)
-    cases = tmp_path / "cases.json"
-    cases.write_text('{"cases": []}', encoding="utf-8")
-    code = E.main(["--cases", str(cases), "--vault", str(vault),
-                   "--dump-dev-scores", str(existing)])
-    assert code == 2
-    assert "exists" in capsys.readouterr().err
-    assert existing.read_text(encoding="utf-8") == "keep"
-
-
-def test_answered_precision_is_a_guarded_headline_metric() -> None:
-    assert "answered_precision" in E.HEADLINE_METRICS
-    good = _report(0.8, 0.6)
-    for split in E.SPLITS:
-        good["systems"]["production"][split]["answered_precision"] = 0.95
-    baseline = {"contract_sha256": "abc", "providers": {"hashed": {"headline": E.headline(good)}}}
-    assert E.evaluate_gate(good, baseline)["passed"]
-    loose = copy.deepcopy(good)
-    loose["systems"]["production"]["holdout"]["answered_precision"] = 0.9
-    failures = E.evaluate_gate(loose, baseline)["failures"]
-    assert any(f.startswith("regression: holdout.answered_precision") for f in failures)
-
-
+# ---------------------------------------------------------------------------
+# Gate
+# ---------------------------------------------------------------------------
 def _report(
     prod_dev: float,
     bm25_dev: float,
@@ -487,7 +245,7 @@ def _report(
             "mrr_at_10": mrr,
             "recall_at_5": mrr,
             "ndcg_at_10": mrr,
-            "no_answer_accuracy": 1.0,
+            "all_targets_rate": None,
             "active_first_rate": 1.0,
             "restricted_leaks": restricted,
             "scope_leaks": 0,
@@ -547,12 +305,6 @@ def test_tier_a_invariants() -> None:
     stale["systems"]["production"]["all"]["active_first_rate"] = 0.9
     assert any(f.startswith("active-first") for f in E.evaluate_gate(stale, None)["failures"])
 
-    vague = _report(0.8, 0.6)
-    vague["systems"]["production"]["all"]["no_answer_accuracy"] = 0.9
-    assert any(f.startswith("no-answer") for f in E.evaluate_gate(vague, None)["failures"])
-
-    vague["systems"]["production"]["all"]["no_answer_accuracy"] = 0.95
-    assert E.evaluate_gate(vague, None)["passed"]
 
 
 def test_holdout_non_inferiority_schedule() -> None:
@@ -603,16 +355,6 @@ def test_generalization_gap_within_noise_only_warns() -> None:
     assert any("not significant" in w for w in gate["warnings"])
     low, high = gate["statistics"]["generalization_gap_ci"]
     assert low < 0.0 < high
-
-
-def test_no_answer_floor_applies_to_each_split() -> None:
-    report = _report(0.8, 0.6, prod_holdout=0.8, bm25_holdout=0.6)
-    for split, value in (("dev", 1.0), ("holdout", 0.9), ("all", 0.96)):
-        report["systems"]["production"][split]["no_answer_accuracy"] = value
-    failures = E.evaluate_gate(report, None)["failures"]
-    assert failures == [
-        "no-answer: production holdout no-answer accuracy 0.9000 is below 0.95"
-    ]
 
 
 def test_failing_case_ids_list_dev_cases_only() -> None:
@@ -714,7 +456,7 @@ def _fixture_shaped(report: dict[str, Any]) -> dict[str, Any]:
     for system in ("production", "bm25"):
         for split in ("dev", "holdout", "all"):
             shaped["systems"][system][split].update(
-                no_answer_cases=0, latency_p50_ms=None, latency_p95_ms=None
+                latency_p50_ms=None, latency_p95_ms=None
             )
         shaped["systems"][system]["categories"] = {}
     return shaped
@@ -731,9 +473,6 @@ def test_tier_a_and_tier_c_gate_without_a_reranker() -> None:
     )
     dropped = _report(0.7, 0.6)
     assert _regressions(E.evaluate_gate(dropped, baseline))
-    vague = _report(0.8, 0.6)
-    vague["systems"]["production"]["all"]["no_answer_accuracy"] = 0.9
-    assert any(f.startswith("no-answer") for f in E.evaluate_gate(vague, baseline)["failures"])
 
 
 def test_each_configuration_has_its_own_baseline_file(tmp_path: Path) -> None:
@@ -858,13 +597,6 @@ def test_fixture_report_carries_bootstrap_intervals(fixture_report: dict[str, An
     assert "Paired bootstrap" in E.render_summary(fixture_report)
 
 
-def test_fixture_report_has_answered_precision(fixture_report: dict[str, Any]) -> None:
-    for split in (*E.SPLITS, "all"):
-        value = fixture_report["systems"]["production"][split]["answered_precision"]
-        assert value is not None and 0.0 <= value <= 1.0
-    assert "ans-prec" in E.render_summary(fixture_report)
-
-
 def test_gate_fails_for_a_scope_leak(fixture_report: dict[str, Any]) -> None:
     target = next(r["id"] for r in fixture_report["cases"] if r["split"] == "holdout")
 
@@ -903,47 +635,21 @@ def test_gate_fails_for_a_big_holdout_drop(fixture_report: dict[str, Any]) -> No
     assert any(f.startswith("bm25-bootstrap") for f in gate["reported"])
 
 
-def test_dev_near_miss_no_answer_cases_are_not_answered(
-    fixture_report: dict[str, Any],
+@pytest.mark.parametrize(
+    ("execution", "reasons"),
+    [("failed", ["markdown_unavailable"]), ("partial", ["reranker_unavailable"])],
+)
+def test_the_run_fails_when_recall_does_not_run_as_requested(
+    monkeypatch: pytest.MonkeyPatch, execution: str, reasons: list[str]
 ) -> None:
-    # Contract v3 added near-miss no-answer cases to dev only. They name a
-    # subject that the corpus knows and ask for a fact that it does not hold.
-    # Contract v4 cases (no-answer-26 and later) are harder; the no-answer
-    # floor of the gate covers them.
-    dev = [
-        row for row in fixture_report["cases"]
-        if row["split"] == "dev" and row["category"] == "no_answer"
-        and int(row["id"].rsplit("-", 1)[1]) <= 25
-    ]
-    assert len(dev) == 15
-    answered = [row["id"] for row in dev if not row["production"]["no_answer_ok"]]
-    assert answered == []
+    def recall(self, query: str, **kwargs: Any) -> RecallResponse:
+        response = RecallResponse(intent="search", query=query)
+        response._execution_state = RecallExecutionState(execution=execution, reason_codes=reasons)
+        return response
 
-
-@pytest.mark.parametrize(("split", "flips"), [("dev", 12), ("holdout", 3)])
-def test_gate_fails_for_low_no_answer_accuracy(
-    fixture_report: dict[str, Any], split: str, flips: int
-) -> None:
-    # Twelve more dev errors (of 220) or three more holdout errors (of 50)
-    # put the split below the floor of 0.95, also from a perfect run. The
-    # counts include the scoped_no_answer cases of contract v5. The test
-    # reads only the row status, not the case content.
-    targets = [
-        r["id"] for r in fixture_report["cases"]
-        if r["kind"] == "no_answer" and r["split"] == split
-        and r["production"]["no_answer_ok"]
-    ][:flips]
-    assert len(targets) == flips
-
-    def answer(row: dict[str, Any]) -> None:
-        if row["id"] in targets:
-            row["production"]["no_answer_ok"] = False
-
-    gate = E.evaluate_gate(_mutated(fixture_report, answer), _current_baseline(fixture_report),
-        require_baseline=True)
-    assert any(
-        f.startswith("no-answer") and split in f for f in gate["failures"]
-    ), [f.split(":", 1)[0] for f in gate["failures"]]
+    monkeypatch.setattr(MemoryService, "recall", recall)
+    with pytest.raises(RuntimeError, match=f"did not run as requested.*{reasons[0]}"):
+        _fixture_report()
 
 
 def test_semantic_channel_carries_the_paraphrase_cases(

@@ -45,3 +45,5 @@ packages = ["src/ai_memory_mcp"]
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
+# The pytest defaults and the archive, whose tests import removed code.
+norecursedirs = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "archive"]

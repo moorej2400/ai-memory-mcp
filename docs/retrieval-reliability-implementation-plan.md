@@ -200,7 +200,7 @@ The benchmark records both routes so their latency measurements cannot be confus
 ### Files and integration points
 
 Modify `models.py`, `server.py`, `service.py`, and the worker boundary on the selected base.
-Use `tests/test_mcp.py`, `tests/test_answer_gate.py`, and new protocol regression tests.
+Use `tests/test_mcp.py`, `tests/test_paraphrase_ranking.py`, and new protocol regression tests.
 Any new worker test module is a proposed file, not an existing dependency.
 
 ### Request serialization
@@ -518,7 +518,7 @@ Explicit caller-supplied ticket and repository arguments remain unchanged.
 ### Files and integration points
 
 Modify `retrieval.py`, relevance configuration, and response adapters.
-Extend `tests/test_freshness.py`, `tests/test_lexical_scoring.py`, `tests/test_answer_gate.py`, and artifact retrieval tests.
+Extend `tests/test_freshness.py`, `tests/test_lexical_scoring.py`, `tests/test_paraphrase_ranking.py`, and artifact retrieval tests.
 
 ### Candidate fusion
 
@@ -843,7 +843,7 @@ python -m pytest -q tests/test_mcp.py tests/test_generations.py tests/test_artif
 Representation and ranking:
 
 ```sh
-python -m pytest -q tests/test_artifact_bursts.py tests/test_artifact_vector_index.py tests/test_index_and_text.py tests/test_freshness.py tests/test_answer_gate.py
+python -m pytest -q tests/test_artifact_bursts.py tests/test_artifact_vector_index.py tests/test_index_and_text.py tests/test_freshness.py tests/test_paraphrase_ranking.py
 ```
 
 Portability and public-file privacy:

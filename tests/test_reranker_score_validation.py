@@ -16,24 +16,17 @@ from ai_memory_mcp.service import MemoryService
 class Fixed:
     name = "gte"
 
-    def __init__(self, values: list[float], pinned_value: float = 0.5) -> None:
+    def __init__(self, values: list[float]) -> None:
         self.values = values
-        self.pinned_value = pinned_value
-        self.calls = 0
 
     def score(self, query: str, documents: list[str]) -> list[float]:
-        # The first call scores the free hits, a second call the pinned hits.
-        self.calls += 1
-        if self.calls == 1:
-            return list(self.values)
-        return [self.pinned_value for _ in documents]
+        return list(self.values)
 
 
-def _hit(name: str, reasons: list[str] | None = None) -> SearchHit:
+def _hit(name: str) -> SearchHit:
     return SearchHit(
         memory_id=f"mem-{name}", source_id="core", path=f"core/{name}.md",
         title=name, heading="", text=f"text {name}", score=0.5, ranks={"lexical": 1},
-        reasons=list(reasons or []),
     )
 
 
@@ -41,12 +34,6 @@ def _hit(name: str, reasons: list[str] | None = None) -> SearchHit:
 def test_an_invalid_probability_is_a_score_error(bad: float) -> None:
     with pytest.raises(RerankerScoreError):
         rerank_hits("q", [_hit("a"), _hit("b")], Fixed([0.2, bad]), depth=10, limit=5)
-
-
-def test_an_invalid_pinned_probability_is_a_score_error() -> None:
-    hits = [_hit("a"), _hit("p", ["exact identifier: AB-12"])]
-    with pytest.raises(RerankerScoreError):
-        rerank_hits("q", hits, Fixed([0.2], pinned_value=math.nan), depth=10, limit=5)
 
 
 def test_edge_probabilities_are_valid() -> None:
@@ -74,9 +61,7 @@ def test_service_falls_back_when_the_reranker_returns_nan(
         embedding_provider="hashed", audit_logging_enabled=False, log_dir=tmp_path / "logs",
     )
     assert MemoryService(settings).sync().ok
-    # A question, so the reranker scores every hit, pinned hits included.
     query = "what is the harbor crane schedule?"
-    first_stage = MemoryService(settings).recall(query, limit=2)
 
     class NaNReranker:
         name = "gte"
@@ -88,5 +73,4 @@ def test_service_falls_back_when_the_reranker_returns_nan(
     response = MemoryService(settings).recall(query, limit=2)
     assert response._diagnostics["second_stage_rerank"]["applied"] is False
     assert response._diagnostics["second_stage_rerank"]["error"] == "RerankerScoreError"
-    assert response.status == first_stage.status
     assert any("is not available" in warning for warning in response.warnings)

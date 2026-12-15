@@ -229,8 +229,7 @@ def render(
 
 # The key words of a secret value. Each item is a sequence of words. In
 # text, the words of one key join with a space, "_", "-", or nothing, as in
-# API key, api_key, api-key, apiKey, or APIKEY. is_secret_request in text.py
-# uses the same key words to find a query that asks for a secret value.
+# API key, api_key, api-key, apiKey, or APIKEY.
 SECRET_KEY_TERMS: tuple[tuple[str, ...], ...] = (
     ("password",),
     ("passwd",),

@@ -48,6 +48,8 @@ from .text import (
 # every chunk, separates the identifiers of superseded and archived sections
 # (INELIGIBLE_IDENTIFIER_PRIORITY), and omits a copied claim (own_preface).
 SCHEMA_VERSION = 17
+# The identity priorities of a title, and of a file name or an alias.
+NAME_PRIORITIES = (2, 3)
 # The identity priority of an identifier that the frontmatter declares or an
 # active section holds. Lower values are the memory ID, the path, the title,
 # the file name, and the aliases.
@@ -997,13 +999,16 @@ class MemoryIndex:
         *,
         excluded_source_ids: tuple[str, ...] = (),
         eligible_identifiers_only: bool = False,
+        unique_name_only: bool = False,
     ) -> dict[str, object] | None:
         """Return the document with an identity, or None.
 
         An identity is a memory ID, a path, a title, a file name, an alias,
         or an identifier that occurs in the note. With
         ``eligible_identifiers_only``, an identifier counts only when the
-        frontmatter declares it or an active section holds it.
+        frontmatter declares it or an active section holds it. With
+        ``unique_name_only``, a title, a file name, or an alias counts only
+        when no other note in the scope has the same name.
         """
         where, parameters = scope_sql(
             scope or ScopeFilter(status=""),
@@ -1015,14 +1020,14 @@ class MemoryIndex:
         )
         scope_clause = where.replace("WHERE", "AND", 1) if where else ""
         with self.connection() as connection:
-            row = connection.execute(
+            rows = connection.execute(
                 f"""
-                SELECT d.* FROM document_identity_aliases i
+                SELECT i.priority, d.* FROM document_identity_aliases i
                 JOIN documents d USING(memory_id)
                 WHERE i.identity = ? COLLATE NOCASE AND i.priority <= ?
                 {scope_clause}
                 ORDER BY i.priority, length(d.path)
-                LIMIT 1
+                LIMIT 2
                 """,
                 (
                     identity,
@@ -1031,8 +1036,14 @@ class MemoryIndex:
                     else INELIGIBLE_IDENTIFIER_PRIORITY,
                     *parameters,
                 ),
-            ).fetchone()
-        return decode_document(row) if row else None
+            ).fetchall()
+        if not rows or (
+            unique_name_only
+            and len(rows) == 2
+            and all(row["priority"] in NAME_PRIORITIES for row in rows)
+        ):
+            return None
+        return decode_document(rows[0])
 
     def mentioned_documents(
         self,

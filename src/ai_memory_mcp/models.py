@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, RootModel
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer
 
 
 @dataclass(slots=True)
@@ -96,9 +96,6 @@ class SearchHit:
     parent_artifact_uri: str | None = None
     occurred_at: str | None = None
     artifact_kind: str | None = None
-    external_id: str | None = None
-    # A provider alias of a raw artifact that the identity lookup matched.
-    matched_identity: str = ""
     segment_id: str | None = None
     segment_start: int | None = None
     segment_end: int | None = None
@@ -118,15 +115,15 @@ class SearchHit:
 @dataclass(slots=True)
 class EvidencePacket:
     query: str
-    answer_status: str
     results: list[SearchHit]
     plan: dict[str, Any]
     diagnostics: dict[str, Any]
+    # A note matches the query well. Otherwise, a raw message can lead.
+    notes_match: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "query": self.query,
-            "answer_status": self.answer_status,
             "results": [result.to_dict() for result in self.results],
             "plan": self.plan,
             "diagnostics": self.diagnostics,
@@ -137,7 +134,22 @@ class StrictOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class RecallEvidence(StrictOutput):
+class CompactOutput(StrictOutput):
+    @model_serializer(mode="wrap")
+    def _omit_empty_fields(self, handler):  # type: ignore[no-untyped-def]
+        """Leave out each optional field that has no value."""
+        fields = type(self).model_fields
+        return {
+            name: value
+            for name, value in handler(self).items()
+            # The number 0 is a value when the default is null, as in segment_start.
+            if value
+            or fields[name].is_required()
+            or (value == 0 and fields[name].default is None)
+        }
+
+
+class RecallEvidence(CompactOutput):
     memory_id: str
     source_id: str
     heading: str
@@ -165,33 +177,16 @@ class RecallEvidence(StrictOutput):
     supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 
-class RecallCitation(StrictOutput):
+class RecallCitation(CompactOutput):
+    """The source of the evidence at the same position."""
+
     memory_id: str
-    source_id: str
+    slice_id: str = ""
     path: str
     title: str
-    evidence_class: Literal["distilled", "raw", "burst"] = "distilled"
-    artifact_uri: str | None = None
-    source_label: str | None = None
-    source_instance: str | None = None
-    author_name: str = ""
-    parent_artifact_uri: str | None = None
-    occurred_at: str | None = None
-    segment_id: str | None = None
-    segment_start: int | None = Field(default=None, ge=0)
-    segment_end: int | None = Field(default=None, ge=0)
-    meeting_artifact_uri: str | None = None
-    continuation: bool = False
-    slice_id: str = ""
-    slice_kind: str = "fact"
-    slice_status: str = "active"
-    slice_sha256: str = ""
-    line_start: int = 0
-    line_end: int = 0
-    supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 
-class RecallRelationship(StrictOutput):
+class RecallRelationship(CompactOutput):
     source_memory_id: str | None = None
     source_path: str | None = None
     source_label: str | None = None
@@ -227,10 +222,9 @@ class RecallExecutionState(StrictOutput):
 
 
 class RecallResponse(StrictOutput):
-    # This state travels in the private worker envelope, not the V1 wire schema.
+    # This state travels in the private worker envelope.
     _execution_state: RecallExecutionState = PrivateAttr(default_factory=RecallExecutionState)
     _diagnostics: dict[str, Any] = PrivateAttr(default_factory=dict)
-    status: Literal["answered", "no_answer"]
     intent: Literal["exact", "relationship", "search"]
     query: str
     evidence: list[RecallEvidence] = Field(default_factory=list)
@@ -239,15 +233,10 @@ class RecallResponse(StrictOutput):
     warnings: list[str] = Field(default_factory=list)
 
 
-class RecallResponseV2(StrictOutput):
-    response_version: Literal["2"] = "2"
+class RecallToolResponse(StrictOutput):
+    response_version: Literal["3"] = "3"
     execution: Literal["complete", "partial", "failed"]
     result_kind: Literal["exact", "ranked", "empty"]
-    # The answer status of the first result, and the rule that set it. Both
-    # are null when the recall failed. The decision is also null on a route
-    # that does not use the answer rules.
-    status: Literal["answered", "no_answer"] | None = None
-    decision: str | None = None
     intent: Literal["exact", "relationship", "search"]
     query: str
     evidence: list[RecallEvidence] = Field(default_factory=list)
@@ -256,11 +245,6 @@ class RecallResponseV2(StrictOutput):
     reason_codes: list[str] = Field(default_factory=list)
     coverage: RecallCoverage = Field(default_factory=RecallCoverage)
     warnings: list[str] = Field(default_factory=list)
-
-
-class RecallToolResponse(RootModel[RecallResponse | RecallResponseV2]):
-    """Validate either flat wire contract without a framework result wrapper."""
-    model_config = ConfigDict(json_schema_extra={"type": "object"})
 
 
 class IndexParseError(StrictOutput):

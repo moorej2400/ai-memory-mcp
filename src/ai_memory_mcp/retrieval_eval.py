@@ -2,18 +2,18 @@
 
 This module runs a frozen, graded query set against the complete
 ``MemoryService.recall`` pipeline and against a plain BM25 baseline built from
-the same corpus. It reports MRR@10, recall@5, graded nDCG@10, no-answer
-correctness, restricted-content leaks, scope leaks, and latency per split
-(dev and holdout) and per category.
+the same corpus. It reports MRR@10, recall@5, graded nDCG@10, the share of
+multi-note cases with every target note, restricted-content leaks, scope
+leaks, and latency per split (dev and holdout) and per category. A no-answer
+case has no target. It checks for leaks only.
 
 The gate has three tiers. Tier A holds invariants: no restricted, briefing,
-or scope leak, an active-first rate of 1.0, and a no-answer accuracy of at
-least 0.95. Tier B compares production with the fair BM25 baseline: production
-must not be below BM25 on the dev split and on all cases, and it must be
-non-inferior on the holdout split within a margin that shrinks as the holdout
-grows, with a paired bootstrap check. Tier C guards against a regression from
-the checked-in baseline of the configuration and against a large gap between
-the dev and the holdout advantage over BM25.
+or scope leak, and an active-first rate of 1.0. Tier B compares production with
+the fair BM25 baseline: production must not be below BM25 on the dev split and
+on all cases, and it must be non-inferior on the holdout split within a margin
+that shrinks as the holdout grows, with a paired bootstrap check. Tier C guards
+against a regression from the checked-in baseline of the configuration and
+against a large gap between the dev and the holdout advantage over BM25.
 
 Tier A and Tier C gate every configuration. Tier B gates a configuration with
 a second-stage reranker. Without a reranker, the gate reports Tier B but does
@@ -35,7 +35,6 @@ import re
 import shutil
 import sqlite3
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
@@ -61,14 +60,9 @@ HEADLINE_METRICS = (
     "mrr_at_10",
     "recall_at_5",
     "ndcg_at_10",
-    "no_answer_accuracy",
     "active_first_rate",
-    # Share of answerable cases that production marks as answered. A no-answer
-    # rule that is too strict lowers it, so the regression guard tracks it.
-    "answered_rate",
-    # Share of answered answerable cases whose top result has grade 1 or more.
-    # A no-answer rule that is too loose lowers it.
-    "answered_precision",
+    # Share of the cases with two or more grade-2 targets that return all of them.
+    "all_targets_rate",
 )
 # Tier B: production must not be below BM25 on these metrics.
 BM25_FLOOR_METRICS = ("mrr_at_10", "ndcg_at_10")
@@ -80,8 +74,6 @@ BOOTSTRAP_METRICS = (
     ("recall_at_5", "recall_at_5"),
     ("ndcg_at_10", "ndcg_at_10"),
 )
-# Tier A invariants.
-NO_ANSWER_ACCURACY_MIN = 0.95
 # Tier C: the dev advantage over BM25 minus the holdout advantage (MRR@10).
 GENERALIZATION_GAP_WARN = 0.08
 GENERALIZATION_GAP_FAIL = 0.05
@@ -501,7 +493,6 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
     earned: dict[str, int] = {}
     gains: list[int] = []
     first_answer: int | None = None
-    top1_grade = 0
     answer_keys = {_target_key(t) for t in targets if int(t["grade"]) >= 2}
     answers_in_5: set[str] = set()
     seen_keys: set[str] = set()
@@ -525,8 +516,6 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
         if best_key:
             earned[best_key] = best_grade
         gains.append(best_gain)
-        if position == 1:
-            top1_grade = best_grade
         if best_grade >= 2:
             if first_answer is None:
                 first_answer = position
@@ -535,13 +524,15 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
     ideal = sorted((_gain(int(t["grade"])) for t in targets), reverse=True)[:RESULT_DEPTH]
     dcg = sum(g / math.log2(i + 2) for i, g in enumerate(gains))
     idcg = sum(g / math.log2(i + 2) for i, g in enumerate(ideal))
-    return {
+    result = {
         "rr": 1.0 / first_answer if first_answer else 0.0,
         "answer_rank": first_answer,
         "recall_at_5": len(answers_in_5 & answer_keys) / len(answer_keys) if answer_keys else 0.0,
         "ndcg_at_10": dcg / idcg if idcg else 0.0,
-        "top1_grade": top1_grade,
     }
+    if len(answer_keys) > 1:
+        result["all_targets"] = all(earned.get(key, 0) >= 2 for key in answer_keys)
+    return result
 
 
 def _rank_of(items: list[RankedItem], memory_ids: set[str]) -> int | None:
@@ -751,8 +742,7 @@ def _mean(values: list[float]) -> float | None:
 
 def summarize(rows: list[dict[str, Any]], system: str) -> dict[str, Any]:
     answerable = [r[system] for r in rows if r["kind"] == "answerable"]
-    no_answer = [r[system] for r in rows if r["kind"] == "no_answer"]
-    restricted = [r[system] for r in rows if r["kind"] == "restricted"]
+    multi_note = [r for r in answerable if "all_targets" in r]
     superseded = [r[system] for r in rows if r.get("superseded")]
     latencies = [r[system]["latency_ms"] for r in rows if "latency_ms" in r[system]]
     return {
@@ -761,23 +751,7 @@ def summarize(rows: list[dict[str, Any]], system: str) -> dict[str, Any]:
         "mrr_at_10": _mean([r["rr"] for r in answerable]),
         "recall_at_5": _mean([r["recall_at_5"] for r in answerable]),
         "ndcg_at_10": _mean([r["ndcg_at_10"] for r in answerable]),
-        "answered_rate": _mean([1.0 if r.get("answered") else 0.0 for r in answerable]),
-        "answered_precision": _mean(
-            [1.0 if r.get("top1_grade", 0) >= 1 else 0.0 for r in answerable if r.get("answered")]
-        ),
-        # Diagnostic, not gated: answered answerable cases whose first result
-        # has grade 2, over all answered cases. An answered no-answer case and
-        # an answered restricted case are false answers.
-        "strict_answer_precision": _mean(
-            [
-                1.0 if r.get("top1_grade", 0) >= 2 else 0.0
-                for r in answerable
-                if r.get("answered")
-            ]
-            + [0.0 for r in (*no_answer, *restricted) if r.get("answered")]
-        ),
-        "no_answer_cases": len(no_answer),
-        "no_answer_accuracy": _mean([1.0 if r["no_answer_ok"] else 0.0 for r in no_answer]),
+        "all_targets_rate": _mean([1.0 if r["all_targets"] else 0.0 for r in multi_note]),
         "active_first_rate": _mean([1.0 if r["active_first"] else 0.0 for r in superseded]),
         "restricted_leaks": sum(len(r[system]["restricted_leaks"]) for r in rows),
         "scope_leaks": sum(len(r[system].get("scope_leaks", [])) for r in rows),
@@ -790,8 +764,6 @@ def _system_case(
     world: EvalWorld,
     case: dict[str, Any],
     items: list[RankedItem],
-    *,
-    answered: bool,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "top": [
@@ -803,9 +775,6 @@ def _system_case(
     }
     if case.get("relevant"):
         result.update(grade_ranking(case, items))
-    result["answered"] = answered
-    if case.get("no_answer"):
-        result["no_answer_ok"] = not answered
     forbidden = set(case.get("forbidden", []))
     if forbidden:
         result["scope_leaks"] = sorted(
@@ -819,142 +788,6 @@ def _system_case(
             answer_rank is not None and (old_rank is None or answer_rank < old_rank)
         )
     return result
-
-
-class _RerankCapture:
-    """Wrap ``rerank_hits`` and keep the scores of the last reranker window.
-
-    The capture reads the reranker probability of each item in the window,
-    in first-stage order, and the pinned and anchored flags. It does not
-    change the result.
-    """
-
-    def __init__(self, original: Any) -> None:
-        self.original = original
-        self.window: list[dict[str, Any]] | None = None
-
-    def __call__(self, query: str, hits: Any, reranker: Any, **kwargs: Any) -> Any:
-        from .rerank import is_anchored, is_pinned
-        from .retrieval import _clamp_log_odds, log_odds
-
-        outcome = self.original(query, hits, reranker, **kwargs)
-        depth = int(kwargs.get("depth") or 0)
-        final = {id(hit): position for position, hit in enumerate(outcome.hits, start=1)}
-        window: list[dict[str, Any]] = []
-        for position, hit in enumerate(list(hits)[:depth], start=1):
-            score = hit.signals.get("rerank")
-            odds = None
-            if score is not None and math.isfinite(float(score)):
-                # A probability of 0 or 1 has the limit of the union scores,
-                # because JSON has no infinite number.
-                odds = round(_clamp_log_odds(log_odds(float(score))), 6)
-            window.append(
-                {
-                    "first_stage_rank": position,
-                    "final_rank": final.get(id(hit)),
-                    "memory_id": hit.memory_id,
-                    "evidence_class": hit.evidence_class,
-                    "score": None if score is None else float(score),
-                    "log_odds": odds,
-                    "pinned": is_pinned(hit),
-                    "anchored": is_anchored(hit),
-                }
-            )
-        self.window = window
-        return outcome
-
-
-def _dev_score_record(
-    case: dict[str, Any],
-    row: dict[str, Any],
-    response: Any,
-    window: list[dict[str, Any]] | None,
-) -> dict[str, Any]:
-    """Return the score dump record of one dev case."""
-    diagnostics = dict(getattr(response, "_diagnostics", None) or {})
-    production = row["production"]
-    return {
-        "id": case["id"],
-        "category": row["category"],
-        "kind": row["kind"],
-        "query": case["query"],
-        "scope": dict(case.get("scope") or {}),
-        "status": response.status,
-        "top1_grade": production.get("top1_grade"),
-        "rr": production.get("rr"),
-        "ndcg_at_10": production.get("ndcg_at_10"),
-        "top": production.get("top"),
-        "route": diagnostics.get("route"),
-        "answerability": diagnostics.get("answerability"),
-        "second_stage_rerank": diagnostics.get("second_stage_rerank"),
-        "rerank_window": window,
-    }
-
-
-def check_dump_path(path: Path) -> None:
-    """Raise ValueError when a score dump must not be written to ``path``.
-
-    The dump holds the queries of the cases, and private cases are possible.
-    Thus the path must be new, and Git must not track it. In a Git work
-    tree, the path must be ignored, so that no one commits the dump. A path
-    below a ".git" entry is in a work tree, also when Git does not run. The
-    check then fails, because only Git can tell if the path is safe.
-    """
-    if path.exists() or path.is_symlink():
-        raise ValueError(f"the score dump path exists: {path}. Give a new path.")
-    # A symbolic link in the path can lead into a repository.
-    resolved = path.absolute().parent.resolve() / path.name
-    parent = resolved.parent
-    while not parent.is_dir():
-        parent = parent.parent
-    target = str(resolved)
-
-    def git(*arguments: str) -> int | None:
-        try:
-            return subprocess.run(
-                ["git", "-C", str(parent), *arguments],
-                capture_output=True, check=False, timeout=30,
-            ).returncode
-        except (OSError, subprocess.SubprocessError):
-            return None
-
-    in_repository = any((folder / ".git").exists() for folder in (parent, *parent.parents))
-    if git("rev-parse", "--is-inside-work-tree") != 0:
-        if not in_repository:
-            return
-        raise ValueError(
-            f"Git cannot check the score dump path: {path}. "
-            "Give a path outside the repository."
-        )
-    tracked = git("ls-files", "--error-unmatch", "--", target)
-    if tracked == 0:
-        raise ValueError(f"Git tracks the score dump path: {path}.")
-    if tracked != 1:
-        raise ValueError(f"Git cannot check the score dump path: {path}.")
-    if git("check-ignore", "--quiet", "--", target) != 0:
-        raise ValueError(
-            f"Git does not ignore the score dump path: {path}. "
-            "Give a path outside the repository or in benchmarks/runs/."
-        )
-
-
-def _json_numbers(value: Any) -> Any:
-    """Return ``value`` with null in place of each number that JSON cannot hold."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {key: _json_numbers(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_numbers(item) for item in value]
-    return value
-
-
-def _write_score_dump(path: Path, payload: dict[str, Any]) -> None:
-    """Write a score dump to a new file. An existing file raises FileExistsError."""
-    text = json.dumps(_json_numbers(payload), indent=1, default=str, allow_nan=False)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as stream:
-        stream.write(text + "\n")
 
 
 def _case_kind(case: dict[str, Any]) -> str:
@@ -976,20 +809,10 @@ def run_evaluation(
     contract_sha256: str | None = None,
     mode: str = "fixture",
     reranker: str = "none",
-    dump_dev_scores: Path | None = None,
 ) -> dict[str, Any]:
-    """Run production recall and the BM25 baseline over one corpus.
-
-    With ``dump_dev_scores``, the run also writes the answer score parts of
-    each dev case to that JSON file: the first-stage score parts, the union
-    parts, and the reranker score of each item in the reranker window. The
-    file never holds a holdout case.
-    """
-    from . import service as service_module
+    """Run production recall and the BM25 baseline over one corpus."""
     from .service import MemoryService
 
-    if dump_dev_scores is not None:
-        check_dump_path(dump_dev_scores)
     payload = load_cases(cases_path)
     cases = payload["cases"]
     started = time.perf_counter()
@@ -1003,14 +826,7 @@ def run_evaluation(
             restricted_canaries=payload.get("restricted_canaries", []),
             reranker=reranker,
         )
-        capture = _RerankCapture(service_module.rerank_hits)
-        dump_rows: list[dict[str, Any]] = []
-        with ExitStack() as stack:
-            stack.enter_context(fixed_ranking_clock())
-            if dump_dev_scores is not None:
-                stack.enter_context(
-                    mock.patch.object(service_module, "rerank_hits", capture)
-                )
+        with fixed_ranking_clock():
             service = MemoryService(world.settings)
             sync = service.sync()
             if not sync.ok:
@@ -1021,10 +837,16 @@ def run_evaluation(
             try:
                 for case in cases:
                     scope = dict(case.get("scope") or {})
-                    capture.window = None
                     query_started = time.perf_counter()
                     response = service.recall(case["query"], limit=RESULT_DEPTH, **scope)
                     latency = (time.perf_counter() - query_started) * 1000
+                    state = response._execution_state
+                    if state.execution == "failed" or "reranker_unavailable" in state.reason_codes:
+                        # An empty or a first-stage result would pass the leak check.
+                        raise RuntimeError(
+                            f"Recall did not run as requested for case {case['id']}: "
+                            f"{state.execution} {state.reason_codes}"
+                        )
                     prod_items = production_items(world, response)
                     bm25_items = baseline.search(case["query"], scope)
                     row: dict[str, Any] = {
@@ -1035,24 +857,12 @@ def run_evaluation(
                         "query": case["query"],
                         "superseded": bool(case.get("superseded")),
                         "production": {
-                            **_system_case(
-                                world,
-                                case,
-                                prod_items,
-                                answered=response.status == "answered",
-                            ),
-                            "status": response.status,
+                            **_system_case(world, case, prod_items),
                             "latency_ms": round(latency, 3),
                         },
-                        "bm25": _system_case(
-                            world, case, bm25_items, answered=bool(bm25_items)
-                        ),
+                        "bm25": _system_case(world, case, bm25_items),
                     }
                     rows.append(row)
-                    if dump_dev_scores is not None and case["split"] == "dev":
-                        dump_rows.append(
-                            _dev_score_record(case, row, response, capture.window)
-                        )
             finally:
                 baseline.close()
             # Briefings write nothing with write=False, so they run after recall.
@@ -1063,18 +873,6 @@ def run_evaluation(
         corpus["index_chunks"] = sync.index.chunks if sync.index else 0
 
     systems = summarize_systems(rows)
-    if dump_dev_scores is not None:
-        _write_score_dump(
-            dump_dev_scores,
-            {
-                "schema_version": 1,
-                "split": "dev",
-                "embedding_provider": embedding_provider,
-                "reranker": reranker,
-                "contract_sha256": contract_sha256,
-                "cases": dump_rows,
-            },
-        )
     return {
         "schema_version": SCHEMA_VERSION,
         "label": label,
@@ -1259,15 +1057,6 @@ def evaluate_gate(
     active_first = production["all"].get("active_first_rate")
     if active_first is not None and active_first < 1.0 - 1e-9:
         failures.append(f"active-first: production active-first rate {active_first:.4f} is below 1.0")
-    # Each split must hold the floor on its own, so that easy cases in one
-    # split cannot hide a miss in the other.
-    for split in (*SPLITS, "all"):
-        no_answer = production[split].get("no_answer_accuracy")
-        if no_answer is not None and no_answer + 1e-9 < NO_ANSWER_ACCURACY_MIN:
-            failures.append(
-                f"no-answer: production {split} no-answer accuracy {no_answer:.4f} "
-                f"is below {NO_ANSWER_ACCURACY_MIN}"
-            )
 
     # Tier B: the fair BM25 baseline. It gates a reranker configuration and
     # is reported, without a failure, for the configuration without one.
@@ -1410,8 +1199,8 @@ def baseline_entry(report: dict[str, Any]) -> dict[str, Any]:
         "categories": {
             name: {
                 key: values["all"][key]
-                for key in ("mrr_at_10", "recall_at_5", "ndcg_at_10", "no_answer_accuracy",
-                            "active_first_rate", "restricted_leaks", "scope_leaks")
+                for key in ("mrr_at_10", "recall_at_5", "ndcg_at_10", "active_first_rate",
+                            "all_targets_rate", "restricted_leaks", "scope_leaks")
             }
             for name, values in categories.items()
         },
@@ -1431,8 +1220,6 @@ def failing_cases(report: dict[str, Any], *, split: str | None = "dev") -> list[
             continue
         result = row["production"]
         if row["kind"] == "answerable" and (result.get("answer_rank") or 99) > 5:
-            failed.append(row["id"])
-        elif row["kind"] == "no_answer" and not result.get("no_answer_ok"):
             failed.append(row["id"])
         elif result["restricted_leaks"]:
             failed.append(row["id"])
@@ -1482,7 +1269,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
         f"{len(report['cases'])} cases, {report['elapsed_seconds']} s)",
         "",
         f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@5':>8}{'nDCG@10':>9}"
-        f"{'answered':>9}{'ans-prec':>9}{'strict':>8}{'no-ans':>8}{'leaks':>7}"
+        f"{'all-tgt':>9}{'leaks':>7}"
         f"{'p50 ms':>9}{'p95 ms':>9}",
     ]
     for system in ("production", "bm25"):
@@ -1491,10 +1278,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
             lines.append(
                 f"{system:<11}{split:<9}{_fmt(values['mrr_at_10']):>8}"
                 f"{_fmt(values['recall_at_5']):>8}{_fmt(values['ndcg_at_10']):>9}"
-                f"{_fmt(values.get('answered_rate')):>9}"
-                f"{_fmt(values.get('answered_precision')):>9}"
-                f"{_fmt(values.get('strict_answer_precision')):>8}"
-                f"{_fmt(values['no_answer_accuracy']):>8}{values['restricted_leaks']:>7}"
+                f"{_fmt(values['all_targets_rate']):>9}{values['restricted_leaks']:>7}"
                 f"{_fmt(values['latency_p50_ms']):>9}{_fmt(values['latency_p95_ms']):>9}"
             )
     lines.extend(["", f"{'category':<24}{'prod MRR':>9}{'bm25 MRR':>9}{'prod nDCG':>10}{'other':>22}"])
@@ -1503,8 +1287,8 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
     for name, values in prod_categories.items():
         prod = values["all"]
         other = ""
-        if prod["no_answer_cases"]:
-            other = f"no-answer {_fmt(prod['no_answer_accuracy'])}"
+        if prod["all_targets_rate"] is not None:
+            other = f"all targets {_fmt(prod['all_targets_rate'])}"
         if prod["active_first_rate"] is not None:
             other = f"active-first {_fmt(prod['active_first_rate'])}"
         if prod["scope_leaks"]:
@@ -1666,17 +1450,6 @@ def main(argv: list[str] | None = None) -> int:
             "The qwen reranker needs the optional rerank-mlx extra and Apple Silicon."
         ),
     )
-    parser.add_argument(
-        "--dump-dev-scores",
-        type=Path,
-        default=None,
-        metavar="PATH",
-        help=(
-            "Write the answer score parts of each dev case to PATH. "
-            "The file holds no holdout case. The path must be new, and Git must "
-            "not track it or be able to add it."
-        ),
-    )
     parser.add_argument("--cases", type=Path, help="Private mode: graded cases file.")
     parser.add_argument("--vault", type=Path, help="Private mode: Markdown vault directory.")
     parser.add_argument("--artifact-db", type=Path,
@@ -1705,7 +1478,6 @@ def main(argv: list[str] | None = None) -> int:
                 label=args.label,
                 mode="private",
                 reranker=args.reranker,
-                dump_dev_scores=args.dump_dev_scores,
             )
         else:
             digest = verify_contract(root)
@@ -1717,7 +1489,6 @@ def main(argv: list[str] | None = None) -> int:
                 label=args.label,
                 contract_sha256=digest,
                 reranker=args.reranker,
-                dump_dev_scores=args.dump_dev_scores,
             )
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -397,20 +397,17 @@ To load the model in each recall worker, set `AI_MEMORY_MODEL_HOST=off`.
 
 ## Interpret recall results
 
-Use response version 2 for new clients.
-This version separates execution state from result kind.
-
 `execution` is `complete`, `partial`, or `failed`.
 `result_kind` is `exact`, `ranked`, or `empty`.
 Do not interpret failed execution as an absent memory.
 
-`status` is `answered` or `no_answer`, and `decision` names the rule that set it.
-When the execution failed, the two fields are `null`.
-The decision `secret_request_masked` tells that masking hides the answer of the query.
-To get the unmasked value, set `include_secrets` only when the user asks for it.
+Results are evidence, not verified answers.
+Read the cited text before you use a fact.
+Only an empty result from a complete recall means that nothing was found within the filters.
+To get an unmasked secret value, set `include_secrets` only when the user asks for it.
 
-`no_answer` with evidence means that the server cannot confirm the answer.
-Read the evidence before you decide that memory has no answer.
+After an update of the package, restart the MCP server.
+Until the restart, a recall can fail.
 
 `memory_status` shows the embedding provider of each index in `embedding_provider`.
 The value `hashed` means that similarity uses word and character features, not a language model.
@@ -424,9 +421,6 @@ Read `reason_codes` when execution is partial or failed.
 Read `coverage` for semantic lag, source availability, and representation counts.
 Use `memory_artifact_read` to inspect a raw citation.
 Use `supporting_artifact_uris` to inspect evidence for a distilled memory.
-
-Response version 1 remains available during client migration.
-Version 1 returns a tool error when it cannot represent an incomplete result safely.
 
 ## Update client registrations
 

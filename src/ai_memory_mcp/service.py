@@ -4,7 +4,6 @@ import importlib.metadata
 import hashlib
 import json
 import platform
-import re
 import sqlite3
 import threading
 import time
@@ -32,7 +31,6 @@ from .rerank import (
     Reranker,
     RerankerUnavailable,
     create_reranker,
-    is_pinned,
     rerank_hits,
 )
 from .config import Settings
@@ -51,7 +49,6 @@ from .index import MemoryIndex, current_index_path, index_schema_matches
 from .freshness import markdown_freshness, publish_markdown_freshness, reconcile_markdown
 from .models import (
     ArtifactIndexResult,
-    EvidencePacket,
     CanonicalMemoryStatus,
     ArtifactDatabaseStatus,
     ArtifactVectorStatus,
@@ -75,20 +72,12 @@ from .models import (
 from .retrieval import (
     RAW_ARTIFACT_WARNING,
     RetrievalEngine,
-    _first_stage_basis,
-    exact_lookup_decides,
-    is_marked_question,
     merge_artifact_evidence,
-    rerank_answer_status,
-    rerank_answer_threshold,
-    union_notes_returned,
 )
 from .recall_masking import RecallMasker, Sources
 from .slices import active_sections
 from .text import (
     deduplicate_leading_heading,
-    is_secret_request,
-    redaction_hides_answer,
     tokenize,
 )
 
@@ -101,10 +90,6 @@ RELATIONSHIP_TERMS = {
     "related",
     "relationship",
 }
-NO_ANSWER_WARNING = (
-    "The server cannot confirm that this evidence answers the query. "
-    "Read it before you decide that memory has no answer."
-)
 MASKING_WARNING = (
     "Secret-like values are masked as [REDACTED_...]. "
     "Set include_secrets only when the user asks for the value."
@@ -127,41 +112,9 @@ _SLICE_FIELDS = (
 )
 
 
-# Diagnostics keys that hold query words. The digest-only retrieval log keeps
-# only their counts. The opt-in query trace keeps the full values.
-_QUERY_TEXT_DIAGNOSTICS = (
-    "unmatched_identifiers",
-    "unmatched_query_concepts",
-    "first_note_unmatched_identifiers",
-)
-
-
 def _identity_digest(value: Any) -> str:
     """Return the SHA-256 digest of a memory ID, as the audit evidence uses."""
     return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
-
-
-def _digest_safe_diagnostics(value: Any) -> Any:
-    """Return a copy of recall diagnostics without query words or memory IDs.
-
-    Each list under a key of ``_QUERY_TEXT_DIAGNOSTICS`` becomes a count
-    under the key ``<name>_count``, at every depth. Each ``memory_id`` value
-    becomes its SHA-256 digest under the key ``identity_sha256``, at every
-    depth, as in the evidence of ``_audit_recall_payload``.
-    """
-    if isinstance(value, dict):
-        result: dict[str, Any] = {}
-        for key, item in value.items():
-            if key in _QUERY_TEXT_DIAGNOSTICS and isinstance(item, (list, tuple)):
-                result[f"{key}_count"] = len(item)
-            elif key == "memory_id":
-                result["identity_sha256"] = _identity_digest(item)
-            else:
-                result[key] = _digest_safe_diagnostics(item)
-        return result
-    if isinstance(value, list):
-        return [_digest_safe_diagnostics(item) for item in value]
-    return value
 
 
 def _has_text(body: str) -> bool:
@@ -732,23 +685,16 @@ class MemoryService:
                     pinned=pinned,
                     execution_state=execution_state,
                 )
-                redacted = self._postprocess_recall_response(
+                if diagnostics["route"] in {"exact", "relationship"}:
+                    supporting, warnings = self._supporting_artifact_references(response.evidence)
+                    for item in response.evidence:
+                        item.supporting_artifact_uris = supporting.get(item.memory_id, [])
+                    response.warnings.extend(warnings)
+                self._postprocess_recall_response(
                     response,
-                    diagnostics,
                     include_secrets=include_secrets,
                     sources=pinned.sources,
                 )
-                # A failed recall has no evidence, so it has no status.
-                if execution_state.completed_providers:
-                    self._apply_secret_request_rule(
-                        query,
-                        response,
-                        diagnostics,
-                        redacted=redacted,
-                        include_secrets=include_secrets,
-                    )
-                if response.status == "no_answer" and response.evidence:
-                    response.warnings.append(NO_ANSWER_WARNING)
                 if pinned.engine is not None and "markdown" in execution_state.completed_providers:
                     if pinned.engine.provider_warning:
                         execution_state.reason_codes.append("semantic_unavailable")
@@ -756,7 +702,7 @@ class MemoryService:
                         execution_state.reason_codes.append("search_budget_exhausted")
                 if execution_state.completed_providers == ["artifact_exact"]:
                     # Canonical identity lookup does not use derived indexes.
-                    # Their lag or absence must not reject valid V1 citations.
+                    # Their lag or absence must not make the result partial.
                     execution_state.reason_codes.clear()
                 execution_state.reason_codes = list(dict.fromkeys(execution_state.reason_codes))
                 execution_state.execution = (
@@ -811,7 +757,7 @@ class MemoryService:
                     (time.perf_counter() - started) * 1000,
                     3,
                 ),
-                "diagnostics": _digest_safe_diagnostics(diagnostics),
+                "diagnostics": diagnostics,
                 "response": audit_response,
             },
         )
@@ -920,7 +866,6 @@ class MemoryService:
                     warnings.append("Artifact database is not available.")
                 return (
                     RecallResponse(
-                        status="no_answer",
                         intent="exact",
                         query=query,
                         warnings=warnings,
@@ -950,7 +895,6 @@ class MemoryService:
                 execution_state.reason_codes.append("artifact_unavailable")
                 return (
                     RecallResponse(
-                        status="no_answer",
                         intent="exact",
                         query=query,
                         warnings=["Artifact database is not available."],
@@ -1142,7 +1086,7 @@ class MemoryService:
             warnings = []
             if not index_available and not artifact_filters:
                 warnings.append(
-                    "Memory retrieval providers are unavailable. This no_answer "
+                    "Memory retrieval providers are unavailable. This empty "
                     "result does not mean the memory is absent. Call memory_sync."
                 )
             if artifact_warning:
@@ -1152,7 +1096,6 @@ class MemoryService:
             warnings.extend(pinned.warnings)
             return (
                 RecallResponse(
-                    status="no_answer",
                     intent="search",
                     query=query,
                     warnings=warnings,
@@ -1170,7 +1113,7 @@ class MemoryService:
                 exact = self.engine.get(self._identity_candidate(query), scope)
                 if exact["found"] and scope.status == "active":
                     # Recall of active notes shows no superseded or archived
-                    # section. A note without other text cannot answer.
+                    # section. A note without other text is not evidence.
                     exact["memory"]["body"], complete = active_sections(
                         str(exact["memory"]["body"])
                     )
@@ -1187,12 +1130,6 @@ class MemoryService:
                         response,
                         {
                             "route": "exact",
-                            # The identity route answers without a score.
-                            "answerability": {
-                                "decision": "exact_route",
-                                "answer_basis": "exact",
-                                "first_result": "markdown",
-                            },
                             "graph": self.engine.graph.health(),
                             "generation_id": pinned.generation_id,
                         },
@@ -1240,37 +1177,7 @@ class MemoryService:
         )
         rerank_diagnostics: dict[str, Any] | None = None
         reranker_warning: str | None = None
-        first_stage_top = packet.results[0] if packet.results else None
-        first_stage_decision = (packet.diagnostics.get("answerability") or {}).get(
-            "decision"
-        )
-        answer_details: dict[str, Any] = {
-            "answer_basis": _first_stage_basis(
-                packet.answer_status, first_stage_top, first_stage_decision
-            )
-        }
         if not isinstance(reranker, NullReranker):
-            # The reranker reorders the list. The answer status then uses the
-            # reranker probability of the new first result. Without a usable
-            # reranker, the first-stage answer status stays.
-            note_text_of = (
-                self.engine.note_text_for(scope) if markdown_packet is not None else None
-            )
-            threshold, _ = rerank_answer_threshold(
-                reranker.name,
-                self.settings.reranker_model,
-                self.settings.rerank_answer_threshold,
-            )
-            # Pinned hits keep the lead, so the first pinned hit of the
-            # window is the new first result. A pinned score can change the
-            # status only when a threshold applies and the exact branch
-            # does not decide.
-            first_pinned = next(
-                (hit for hit in packet.results[:search_limit] if is_pinned(hit)), None
-            )
-            score_pinned = threshold is not None and not exact_lookup_decides(
-                query, first_pinned, note_text_of
-            )
             try:
                 outcome = rerank_hits(
                     query,
@@ -1278,7 +1185,6 @@ class MemoryService:
                     reranker,
                     depth=search_limit,
                     limit=requested_limit,
-                    score_pinned=score_pinned,
                 )
             except (RerankerUnavailable, OSError) as exc:
                 # A missing extra or a failed model load must not fail
@@ -1298,46 +1204,6 @@ class MemoryService:
                 }
             else:
                 packet.results = outcome.hits
-                first_stage_status = packet.answer_status
-                # In a narrow scope, the first distinct notes of the
-                # reranked list can answer together. Only an exact lookup
-                # whose first result holds every identifier answers without
-                # them (see exact_lookup_decides).
-                reranked_top = packet.results[0] if packet.results else None
-                union = (
-                    self.engine.scoped_union(query, packet.results, scope=scope)
-                    if markdown_packet is not None
-                    and self.engine.is_narrow_scope(scope)
-                    and not exact_lookup_decides(query, reranked_top, note_text_of)
-                    else None
-                )
-                packet.answer_status, rerank_details = rerank_answer_status(
-                    query,
-                    packet.results,
-                    reranker.name,
-                    first_stage_status=first_stage_status,
-                    first_stage_top=first_stage_top,
-                    note_text=note_text_of,
-                    model=self.settings.reranker_model,
-                    threshold_override=self.settings.rerank_answer_threshold,
-                    union=union,
-                    first_stage_decision=first_stage_decision,
-                )
-                rerank_details["first_stage_status"] = first_stage_status
-                # The top-level details describe the new first result.
-                answer_details = {
-                    "answer_basis": rerank_details.pop("answer_basis"),
-                    "decision": rerank_details["decision"],
-                    "unmatched_identifiers": rerank_details["unmatched_identifiers"],
-                    "first_result": (
-                        None
-                        if not packet.results
-                        else "markdown"
-                        if packet.results[0].evidence_class == "distilled"
-                        else "raw"
-                    ),
-                    "rerank": rerank_details,
-                }
                 rerank_diagnostics = {
                     "reranker": reranker.name,
                     "applied": outcome.applied,
@@ -1346,17 +1212,6 @@ class MemoryService:
                     "depth": search_limit,
                 }
                 artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
-        answerability = dict(packet.diagnostics.get("answerability") or {})
-        if "rerank" in answer_details:
-            # The first-stage parts (score, threshold, union, decision)
-            # describe the list before the reranker. They move under
-            # "first_stage", so that the top level describes only the
-            # reranked decision. The reranked union is in
-            # answerability["rerank"]["union"].
-            answerability = {"first_stage": answerability}
-        answerability.update(answer_details)
-        self._check_union_evidence(packet, answerability)
-        packet.diagnostics = {**packet.diagnostics, "answerability": answerability}
         response, diagnostics = self._packet_response(
             query,
             packet,
@@ -1387,100 +1242,18 @@ class MemoryService:
         return response, diagnostics
 
     @staticmethod
-    def _check_union_evidence(
-        packet: EvidencePacket, answerability: dict[str, Any]
-    ) -> None:
-        """Remove a union answer whose counted notes are not all returned.
-
-        A first-stage union can count notes that the limit or the reranked
-        order then removes from the results, for example with limit=1 or
-        when the reranker is not available. The answer then has no
-        evidence for each of its notes, so the status is ``no_answer``.
-        """
-        if packet.answer_status != "answered":
-            return
-        if answerability.get("answer_basis") != "scoped_union":
-            return
-        rerank = answerability.get("rerank") or {}
-        first_stage = answerability.get("first_stage") or answerability
-        union = (
-            rerank.get("union")
-            if rerank.get("decision") == "scoped_union"
-            else first_stage.get("union")
-        )
-        if union_notes_returned(union, packet.results):
-            return
-        packet.answer_status = "no_answer"
-        answerability["answer_basis"] = None
-        answerability["decision"] = "scoped_union_truncated"
-
-    @staticmethod
-    def _apply_secret_request_rule(
-        query: str,
-        response: RecallResponse,
-        diagnostics: dict[str, Any],
-        *,
-        redacted: list[bool],
-        include_secrets: bool,
-    ) -> None:
-        """Give ``no_answer`` when masking removed the answer of a secret request.
-
-        Two signals select the decision ``secret_request_masked``, both only
-        without ``include_secrets``:
-
-        - The query asks for a secret value (see ``is_secret_request``).
-        - The query names a secret key and masking changed the returned top
-          evidence (see ``redaction_hides_answer``). ``redacted`` has one
-          flag for each evidence item.
-
-        The evidence stays in the response, with masked values. With
-        ``include_secrets``, the normal answer status applies.
-        """
-        if include_secrets:
-            return
-        answerability = dict(diagnostics.get("answerability") or {})
-        # A scoped union answers from its first notes together.
-        top = 3 if answerability.get("answer_basis") == "scoped_union" else 1
-        if is_secret_request(query):
-            signal = "request"
-        elif any(
-            redaction_hides_answer(query, item.text)
-            for item, changed in zip(response.evidence[:top], redacted)
-            if changed
-        ):
-            signal = "redacted_evidence"
-        else:
-            return
-        answerability["secret_request"] = True
-        answerability["secret_request_signal"] = signal
-        answerability["unmasked_status"] = response.status
-        answerability["unmasked_decision"] = answerability.get("decision")
-        answerability["decision"] = "secret_request_masked"
-        answerability["answer_basis"] = None
-        diagnostics["answerability"] = answerability
-        response.status = "no_answer"
-
-    @staticmethod
     def _postprocess_recall_response(
         response: RecallResponse,
-        diagnostics: dict[str, Any] | None = None,
         *,
         include_secrets: bool,
         sources: Callable[[list[str]], Sources] = lambda _: {},
-    ) -> list[bool]:
-        """Mask the response and return the redaction flag of each evidence item."""
+    ) -> None:
         for item in response.evidence:
             item.text = deduplicate_leading_heading(item.text)
         if include_secrets:
-            return []
-        masker = RecallMasker(
-            response,
-            diagnostics if diagnostics is not None else {},
-            sources=sources,
-        )
-        if masker.apply():
+            return
+        if RecallMasker(response, sources=sources).apply():
             response.warnings.append(MASKING_WARNING)
-        return masker.redacted
 
     @query_stage("response_assembly")
     def _packet_response(
@@ -1523,23 +1296,9 @@ class MemoryService:
         citations = [
             RecallCitation(
                 memory_id=hit.memory_id,
-                source_id=hit.source_id,
+                slice_id=hit.slice_id,
                 path=hit.path,
                 title=hit.title,
-                evidence_class=hit.evidence_class,
-                artifact_uri=hit.artifact_uri,
-                source_label=hit.source_label,
-                source_instance=hit.source_instance,
-                author_name=hit.author_name,
-                parent_artifact_uri=hit.parent_artifact_uri,
-                occurred_at=hit.occurred_at,
-                segment_id=hit.segment_id,
-                segment_start=hit.segment_start,
-                segment_end=hit.segment_end,
-                meeting_artifact_uri=hit.meeting_artifact_uri,
-                continuation=hit.continuation,
-                **_slice_fields(hit),
-                supporting_artifact_uris=supporting.get(hit.memory_id, []),
             )
             for hit in packet.results
         ]
@@ -1565,7 +1324,6 @@ class MemoryService:
             warnings.append(RAW_ARTIFACT_WARNING)
         return (
             RecallResponse(
-                status=packet.answer_status,
                 intent=intent,
                 query=query,
                 evidence=evidence,
@@ -1581,7 +1339,7 @@ class MemoryService:
 
     def _supporting_artifact_references(
         self,
-        hits: list[SearchHit],
+        hits: list[SearchHit] | list[RecallEvidence],
     ) -> tuple[dict[str, list[str]], list[str]]:
         discovered: dict[str, list[str]] = {}
         engine = self._pinned_engine.get()
@@ -1707,7 +1465,6 @@ class MemoryService:
         protect_query: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         payload: dict[str, Any] = {
-            "status": response.status,
             "intent": response.intent,
             "evidence_count": len(response.evidence),
             "citation_count": len(response.citations),
@@ -2214,10 +1971,7 @@ class MemoryService:
     @staticmethod
     def _should_attempt_exact(query: str) -> bool:
         words = query.split()
-        # A question uses the answer score, also when its text is the title
-        # of a note. The word limit of is_exact_lookup does not apply here: a
-        # query that is equal to a long title names that note.
-        if not words or is_marked_question(query):
+        if not words:
             return False
         lowered = tuple(word.casefold().strip(":") for word in words)
         explicit_prefixes = (
@@ -2234,7 +1988,7 @@ class MemoryService:
             return True
         # Broad exact pre-scans delay normal questions. IDs and short names do not
         # need question punctuation or more than a small phrase.
-        return len(query) <= 160 and len(words) <= 10
+        return len(query) <= 160 and len(words) <= 10 and not query.endswith("?")
 
     @staticmethod
     def _identity_candidate(query: str) -> str:
@@ -2293,7 +2047,6 @@ class MemoryService:
             scope,
         )
         return RecallResponse(
-            status="answered",
             intent="exact",
             query=query,
             evidence=[
@@ -2309,7 +2062,6 @@ class MemoryService:
             citations=[
                 RecallCitation(
                     memory_id=memory_id,
-                    source_id=str(document["source_id"]),
                     path=path,
                     title=title,
                 )
@@ -2353,7 +2105,6 @@ class MemoryService:
             warnings.append("No relationship path was found.")
         documents = (source, target)
         return RecallResponse(
-            status="answered" if relationships else "no_answer",
             intent="relationship",
             query=query,
             evidence=[
@@ -2374,7 +2125,6 @@ class MemoryService:
             citations=[
                 RecallCitation(
                     memory_id=str(document["memory_id"]),
-                    source_id=str(document["source_id"]),
                     path=str(document["path"]),
                     title=str(document["title"]),
                 )

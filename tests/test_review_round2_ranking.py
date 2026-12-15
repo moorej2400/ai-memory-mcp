@@ -77,8 +77,8 @@ def _note(
     )
 
 
-def _packet(status: str, notes: list[SearchHit]) -> EvidencePacket:
-    return EvidencePacket(query="", answer_status=status, results=notes, plan={}, diagnostics={})
+def _packet(match: bool, notes: list[SearchHit]) -> EvidencePacket:
+    return EvidencePacket(query="", notes_match=match, results=notes, plan={}, diagnostics={})
 
 
 def _raw(
@@ -221,7 +221,6 @@ def _report(
             "mrr_at_10": mrr,
             "recall_at_5": mrr,
             "ndcg_at_10": mrr,
-            "no_answer_accuracy": 1.0,
             "active_first_rate": active_first,
             "restricted_leaks": 0,
             "scope_leaks": leaks,
@@ -339,7 +338,7 @@ def test_raw_path_match_respects_slash_boundaries() -> None:
     assert _raw_exact_reason("where is config/app.yaml", exact) == "exact identifier"
 
 
-def test_slash_word_in_chat_does_not_beat_an_answered_note(tmp_path: Path) -> None:
+def test_slash_word_in_chat_does_not_beat_a_matching_note(tmp_path: Path) -> None:
     note = _note(
         "mem-deploy",
         "Configure CI/CD deployments in the pipeline settings file.",
@@ -347,14 +346,13 @@ def test_slash_word_in_chat_does_not_beat_an_answered_note(tmp_path: Path) -> No
     )
     merged = merge_artifact_evidence(
         "how do we configure CI/CD deployments?",
-        _packet("answered", [note]),
+        _packet(True, [note]),
         [_raw("burst-lol", "lol is CI/CD down?", evidence_class="burst")],
         settings=_settings(tmp_path),
         now=NOW,
         limit=5,
     )
     assert merged.results[0].memory_id == "mem-deploy"
-    assert merged.answer_status == "answered"
     assert all("exact identifier" not in hit.reasons for hit in merged.results)
 
 
@@ -375,7 +373,7 @@ def test_technical_phrases_do_not_trigger_message_intent(query: str) -> None:
     note = _note("mem-a", "Some unrelated text.")
     reason = _raw_band_trigger_reason(
         query,
-        _packet("answered", [note]),
+        _packet(True, [note]),
         [note],
         [SearchHit(memory_id="raw", source_id="artifact", path="", title="", heading="",
                    text="hello there", score=0.1, evidence_class="raw")],
@@ -383,14 +381,14 @@ def test_technical_phrases_do_not_trigger_message_intent(query: str) -> None:
     assert reason != "intent"
 
 
-def test_zero_coverage_raw_never_hides_an_answered_note(tmp_path: Path) -> None:
+def test_zero_coverage_raw_never_hides_a_matching_note(tmp_path: Path) -> None:
     note = _note(
         "tool-keyring",
         "Keyring Sync rotates the signing keys for push notifications on the phone app.",
     )
     merged = merge_artifact_evidence(
         "what did the team say in chat about signing key rotation?",
-        _packet("answered", [note]),
+        _packet(True, [note]),
         [
             _raw("raw-a", "Lunch is at noon on the third floor today, see you there."),
             _raw("raw-b", "Can somebody water the plants this weekend, please?"),
@@ -400,16 +398,13 @@ def test_zero_coverage_raw_never_hides_an_answered_note(tmp_path: Path) -> None:
         limit=5,
     )
     assert merged.results[0].memory_id == "tool-keyring"
-    assert merged.answer_status == "answered"
 
 
-def test_a_raw_lead_is_not_answered_by_the_note_that_follows(tmp_path: Path) -> None:
-    # The status describes the first result. A non-exact raw message is a
-    # lead, so an answered note at rank 2 does not make the packet answered.
+def test_a_requested_message_leads_the_matching_note(tmp_path: Path) -> None:
     note = _note("mem-cutover", "The cutover moved to Friday after the review.")
     merged = merge_artifact_evidence(
         "what did Alex say in chat about the cutover?",
-        _packet("answered", [note]),
+        _packet(True, [note]),
         [_raw("raw-cutover", "Heads up: the cutover moved to Friday, not Thursday.")],
         settings=_settings(tmp_path),
         now=NOW,
@@ -417,7 +412,6 @@ def test_a_raw_lead_is_not_answered_by_the_note_that_follows(tmp_path: Path) -> 
     )
     assert merged.results[0].evidence_class == "raw"
     assert merged.results[1].memory_id == "mem-cutover"
-    assert merged.answer_status == "no_answer"
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +427,7 @@ def test_limit_one_returns_a_full_coverage_raw_lead(tmp_path: Path) -> None:
     raw = _raw("raw-warmup", "In chat: the cache warmup now takes ten minutes after deploy.")
     merged = merge_artifact_evidence(
         "what was said in chat about the cache warmup?",
-        _packet("answered", [note]),
+        _packet(True, [note]),
         [raw],
         settings=_settings(tmp_path),
         now=NOW,
@@ -441,15 +435,15 @@ def test_limit_one_returns_a_full_coverage_raw_lead(tmp_path: Path) -> None:
     )
     assert [hit.memory_id for hit in merged.results] == ["raw-warmup"]
 
-    no_answer = merge_artifact_evidence(
+    weak = merge_artifact_evidence(
         "cache warmup duration",
-        _packet("no_answer", [_note("mem-other", "The release train leaves every Tuesday.")]),
+        _packet(False, [_note("mem-other", "The release train leaves every Tuesday.")]),
         [_raw("raw-warmup", "The cache warmup duration is ten minutes after each deploy.")],
         settings=_settings(tmp_path),
         now=NOW,
         limit=1,
     )
-    assert [hit.memory_id for hit in no_answer.results] == ["raw-warmup"]
+    assert [hit.memory_id for hit in weak.results] == ["raw-warmup"]
 
 
 # ---------------------------------------------------------------------------
@@ -530,15 +524,6 @@ def test_frontmatter_identifier_is_exact_evidence(tmp_path: Path) -> None:
     top = packet.results[0]
     assert top.memory_id == "cor-handbook"
     assert any(reason.startswith("exact identifier") for reason in top.reasons)
-    # A question keeps the exact match at rank 1, but the answer score sets
-    # its status. A lookup with the same identifier answers without it.
-    answerability = packet.diagnostics["answerability"]
-    assert answerability["exact"] is True
-    assert answerability["decision"] in {"score", "scoped_union"}
-    lookup = RetrievalEngine(settings).search("COR-120 tracking", limit=5)
-    assert lookup.results[0].memory_id == "cor-handbook"
-    assert lookup.answer_status == "answered"
-    assert lookup.diagnostics["answerability"]["decision"] == "exact"
 
 
 # ---------------------------------------------------------------------------
