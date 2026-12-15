@@ -200,10 +200,16 @@ The report gives these metrics for each split and each category:
 - Graded nDCG@10
 - Answered rate
 - Answered precision
+- Strict answer precision
 - No-answer accuracy
 - Restricted leak count, for recall results and briefing output
 - Scope leak count
 - Latency p50 and p95
+
+Answered precision accepts a first result with grade 1 or grade 2, and it uses only the answerable cases.
+Strict answer precision is the share of all `answered` results that have a grade 2 first result.
+Each answered no-answer case and each answered `restricted` case also decreases this value.
+Strict answer precision is a diagnostic metric, so the gate does not use it.
 
 The default embedding provider is `hashed`, which gives the same result on each run.
 The runner also uses a fixed ranking clock, so freshness scores do not change over time.
@@ -217,6 +223,16 @@ The `gte` reranker needs the optional `rerank` extra and the model files.
 Use `--reranker qwen` to add the Qwen3-Reranker on an Apple Silicon Mac.
 The `qwen` reranker needs the optional `rerank-mlx` extra and the model files.
 The pytest gate uses `none`, so the gate needs no model.
+
+Use `--dump-dev-scores <path>` to write the answer score parts of each dev case to a JSON file.
+The file contains the first-stage score parts, the reranker scores of the window, and the union scores.
+Use this file to calibrate an answer threshold.
+The file contains no holdout case.
+The path must be new, because the runner does not replace a file.
+In a Git work tree, Git must ignore the path and must not track it.
+If Git cannot check a path in a repository, the runner refuses the path.
+The runner checks the path before the run.
+The file is valid JSON, and a log-odds value has the limits -50 and 50.
 
 ## Gate
 
@@ -341,7 +357,6 @@ The answer status section in [Architecture](../../docs/architecture.md#answer-st
 Each configuration has a split-conformal threshold from the 220 dev no-answer cases of version 5.
 The dev no-answer cases are 200 `no_answer` cases and 20 `scoped_no_answer` cases.
 The rule gives rank 217 of 220, from low to high.
-Without a reranker, the threshold uses rank 219, for the reason below.
 Without a reranker, the score is the answer score of the first note.
 With a reranker, the score is the log-odds of the reranker score of the first result.
 In a narrow scope, the score is the larger of that score and the scoped union score.
@@ -356,12 +371,13 @@ The holdout has a larger share of `scoped_no_answer` cases than the dev split: 1
 Thus, the rule also calculates a stratified risk.
 For this risk, the cases are exchangeable only in the same category, and each category has its own Beta-Binomial count.
 If the stratified risk is more than 20%, the rule uses a larger rank.
+The stratified risk is an estimate and not a limit, because one threshold applies to the two categories.
 The stratified risk at rank 217 is 15.3% without a reranker, 15.3% with `gte`, and 7.9% with `qwen`.
 Thus, the rule keeps rank 217 for each configuration.
-At rank 217 without a reranker, the frozen case `missing-secret` in `benchmarks/cases.json` gets a false answer.
-Rank 219 is the smallest rank that gives `no_answer` for this case, so the threshold without a reranker uses rank 219.
-At rank 219, the risk is 2.1%, and the stratified risk is 7.9%.
-The thresholds are 1.2316 without a reranker, 3.3495 with `gte`, and 7.0626 with `qwen`.
+The thresholds are 1.1099 without a reranker, 3.3495 with `gte`, and 7.0626 with `qwen`.
+
+The evaluation uses the default value `False` of `include_secrets`.
+Thus, a case that asks for a secret value gives `no_answer`, and its score is minus infinity.
 
 An exact match of a lookup query gives a score of plus infinity, and the identifier rule gives minus infinity.
 These cases stay in the calibration set.
@@ -372,43 +388,40 @@ The scoped union rule applies to a recall with a `repository`, `project`, `ticke
 The first two or three distinct notes can then answer together.
 With `gte`, the union score is the maximum of the note log-odds.
 With `qwen`, the union score is the noisy-OR of the reranker probabilities of the counted notes.
-The dev cross-validation of the earlier calibration compared three combinations of the note scores.
-The next table shows the out-of-fold dev results, leave-one-out and five folds with five repeats:
+The next table compares three combinations of the note scores with the current rules.
+It shows the out-of-fold dev results, leave-one-out and five folds with five repeats:
 
 | Configuration | Combination | No-answer | Answered | `scoped_multi_note` answered |
 |---|---|---|---|---|
-| `gte` | Maximum | 0.982, 0.982 | 0.283, 0.170 | 0.05, 0.03 |
-| `gte` | Noisy-OR | 0.982, 0.982 | 0.258, 0.165 | 0.20, 0.20 |
-| `gte` | Sum of log-odds | 0.982, 0.982 | 0.258, 0.167 | 0.20, 0.20 |
-| `qwen` | Maximum | 0.982, 0.984 | 0.317, 0.180 | 0.15, 0.10 |
-| `qwen` | Noisy-OR | 0.982, 0.984 | 0.425, 0.233 | 0.80, 0.42 |
-| `qwen` | Sum of log-odds | 0.982, 0.984 | 0.408, 0.227 | 0.70, 0.38 |
+| `gte` | Maximum | 0.982, 0.985 | 0.292, 0.293 | 0.00, 0.00 |
+| `gte` | Noisy-OR | 0.986, 0.989 | 0.358, 0.358 | 0.80, 0.80 |
+| `gte` | Sum of log-odds | 0.986, 0.986 | 0.392, 0.382 | 0.80, 0.80 |
+| `qwen` | Maximum | 0.995, 0.994 | 0.258, 0.258 | 0.10, 0.10 |
+| `qwen` | Noisy-OR | 0.995, 0.994 | 0.358, 0.358 | 0.70, 0.70 |
+| `qwen` | Sum of log-odds | 0.995, 0.994 | 0.350, 0.350 | 0.65, 0.65 |
 
-With `gte`, the noisy-OR adds the high logits of related notes that do not answer.
-This sum increases the threshold, so the total answered rate decreases.
-Thus, `gte` uses the maximum, and `qwen` uses the noisy-OR.
 The answered precision was 1.00 in all rows.
+An earlier calibration selected the maximum for `gte` and the noisy-OR for `qwen`.
+With the current rules, the maximum is not the best dev combination for `gte`.
+The combination is a separate design decision, so this calibration did not change it.
 
-The next table compares the current rules with the earlier rules on the dev split.
+#### Calibration history
+
+This section is history only, and no current rule uses rank 219.
+The next table compares the current thresholds with the thresholds before the last calibration.
 Each cell shows leave-one-out, then five folds with five repeats.
 The folds keep the share of each kind and category.
-For rank 219, each fold uses the rank of the rule plus 2.
+The earlier calibration without a reranker used rank 219, so each fold then uses the rank of the rule plus 2.
+The results of the reranker configurations did not change.
 
-| Configuration | Rules | No-answer | Answered | Precision | `scoped_multi_note` answered |
+| Configuration | Calibration | No-answer | Answered | Precision | `scoped_multi_note` answered |
 |---|---|---|---|---|---|
-| No reranker | Earlier | 0.982, 0.984 | 0.250, 0.120 | 1.00, 1.00 | 0.10, 0.03 |
+| No reranker | Earlier, rank 219 | 0.995, 0.997 | 0.200, 0.178 | 1.00, 1.00 | 0.05, 0.04 |
 | No reranker | Current, rank 217 | 0.982, 0.983 | 0.250, 0.248 | 1.00, 1.00 | 0.15, 0.15 |
-| No reranker | Current, rank 219 | 0.991, 0.995 | 0.200, 0.200 | 1.00, 1.00 | 0.05, 0.05 |
-| `gte` | Earlier | 0.982, 0.985 | 0.258, 0.137 | 1.00, 1.00 | 0.20, 0.16 |
-| `gte` | Current | 0.982, 0.985 | 0.292, 0.293 | 1.00, 1.00 | 0.00, 0.00 |
-| `qwen` | Earlier | 0.982, 0.985 | 0.425, 0.205 | 1.00, 1.00 | 0.80, 0.40 |
-| `qwen` | Current | 0.995, 0.994 | 0.358, 0.358 | 1.00, 1.00 | 0.70, 0.70 |
+| `gte` | Earlier and current | 0.982, 0.985 | 0.292, 0.293 | 1.00, 1.00 | 0.00, 0.00 |
+| `qwen` | Earlier and current | 0.995, 0.994 | 0.358, 0.358 | 1.00, 1.00 | 0.70, 0.70 |
 
-The earlier five-fold answered rate is low because of the three dev cases with the score plus infinity.
-In each fold with all three cases in the calibration part, the threshold was plus infinity.
-With `gte`, the maximum gives no `scoped_multi_note` answers, but the total answered rate increases.
-With `qwen`, questions with an exact match now need a reranker score more than the threshold.
-Thus, some exact-match questions that have an answer now give `no_answer`.
+#### Baselines and the test suite
 
 The regression guard of each baseline includes the answered rate.
 The fixture test `test_fixture_run_has_no_regression_against_the_baseline` runs the configuration without a reranker.

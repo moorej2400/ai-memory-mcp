@@ -45,6 +45,7 @@ The command reads Markdown from all configured memory sources.
 The command publishes one Markdown SQLite snapshot.
 The command does not change the Markdown files.
 The command skips publication when no Markdown file changed.
+If a note has a read error or a parse error, the command publishes nothing and exits with status 1.
 
 This maintenance command does not publish a coordinated generation.
 
@@ -402,6 +403,22 @@ This version separates execution state from result kind.
 `execution` is `complete`, `partial`, or `failed`.
 `result_kind` is `exact`, `ranked`, or `empty`.
 Do not interpret failed execution as an absent memory.
+
+`status` is `answered` or `no_answer`, and `decision` names the rule that set it.
+When the execution failed, the two fields are `null`.
+The decision `secret_request_masked` tells that masking hides the answer of the query.
+To get the unmasked value, set `include_secrets` only when the user asks for it.
+
+`no_answer` with evidence means that the server cannot confirm the answer.
+Read the evidence before you decide that memory has no answer.
+
+`memory_status` shows the embedding provider of each index in `embedding_provider`.
+The value `hashed` means that similarity uses word and character features, not a language model.
+Recall does not repeat this information.
+
+An ID or a path with the label `[REDACTED_SECRET]` contains a secret value.
+Other tools reject this ID or path.
+To get the full ID, recall again with `include_secrets=True`.
 
 Read `reason_codes` when execution is partial or failed.
 Read `coverage` for semantic lag, source availability, and representation counts.

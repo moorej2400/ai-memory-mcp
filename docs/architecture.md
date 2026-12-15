@@ -278,6 +278,11 @@ Each H2 or H3 section of a note is one slice.
 A later H1 section after the first H2 or H3 section is also one slice.
 H4, H5, and H6 headings stay inside their parent slice.
 A note without H2 or H3 headings has one preface slice with the anchor `#_overview`.
+The text between the title and the first section is also a slice with this anchor.
+`memory_remember` writes a claim only in its section.
+Earlier releases also copied the first claim line below the title.
+If a section contains all of that text, the index, the exact route, and the briefings ignore the copy.
+A replace removes the copy of the old claim from the note.
 The parser gives each slice a unique identifier, for example `#notes`, `#notes-2`, and `#notes-3`.
 The `line_start` and `line_end` values are 1-based line numbers of the Markdown file.
 
@@ -305,6 +310,7 @@ Before a replace, the server appends the old section text to `.history/<memory_i
 The indexer skips directories that start with a dot, so recall never returns this history.
 A supersede writes the `%% slice: ... status=superseded superseded_by=... %%` comment under the old heading.
 
+If a note has sections, the slice ID `#_overview` opens the complete note in `memory_read`.
 `memory_read` finds a note by `memory_id` before the next sync.
 The server first checks the recent capture record.
 Then it scans the vault with the same folder rules as the indexer, up to a fixed file limit.
@@ -313,9 +319,52 @@ Then it scans the vault with the same folder rules as the indexer, up to a fixed
 
 `memory_recall` masks secret-like values in returned snippets by default.
 Callers set `include_secrets=True` only when they explicitly request unmasked values.
+
+The module `src/ai_memory_mcp/masking.py` finds the parts of the original text that recall redacts.
+It uses two groups of rules and redacts the union of their results:
+
+- The base rules find known token formats and the values of usual secret keys. They are a fixed contract.
+- The extended rules find more key forms. They can only redact more text, and never less.
+
+Examples of the extended key forms are `API key`, `private key`, `passphrase`, `DEPLOY_TOKEN`, and `sampleApiKey`.
+The extended rules do not redact plain words or a number of fewer than eight digits, as in `API key: missing` or `MAX_TOKEN=100000`.
+A passphrase of two or more words in quotes is an exception.
+A value after a usual secret key is also an exception, as in a `password` line below a `secret` line.
+A quoted value of a password key, or a value after `=`, has no plain-word exception.
+After `=`, the password value continues to the end of the line, as in `DB_PASSWORD=lunar river`.
+After `:`, an unquoted password value is one word.
+The extended rules also find a key in Markdown emphasis, a Basic authorization header, and a YAML block below a key.
+The base rules redact each value of six characters or more, also a plain word.
+All rules have linear run time on long text.
+
+Recall returns an excerpt of a note or a raw message.
+The rules read the complete text first, and then the excerpt shows the masked form of its lines.
+Thus, a cut or a hidden section cannot remove the key or the quote that shows a secret value.
+
+A secret value can also be in metadata that comes from the text, such as a slice ID from a heading.
+The module `src/ai_memory_mcp/recall_masking.py` removes the redacted values from all fields of the response.
+These fields include IDs, paths, titles, headings, relationship labels, and diagnostics.
+A plain word, a number, or a secret key word is removed only from the metadata of its own note.
+The same module masks the briefings and the results of `memory_feedback` and `memory_remember`.
+`memory_read` returns unmasked text.
+
+Known limit: a relationship or the diagnostics can name a note that recall does not return.
+For such a note, recall reads only the title or the label and the path to find secret values.
+If only the body of that note has the key of a secret value, the value can stay visible in the path or the ID.
+
+The stored IDs do not change.
+Only an ID that holds a secret value looks different in a default response, as in `mem-door#password-[REDACTED_SECRET]`.
+`memory_read`, `memory_feedback`, and `memory_remember` reject such an ID or path.
+The error tells the caller to recall again with `include_secrets=True` to get the full ID.
+
+The answer status agrees with the masked response.
+A query that asks for a secret value gives `no_answer` when `include_secrets` is `False`.
+The section [Secret requests](#secret-requests) describes this rule.
+
 The server never copies raw local coding transcripts into `artifacts.sqlite3`.
 
 `memory_feedback` records outcome signals in derived feedback rollups.
+The tool rejects a memory ID that no note has.
 Supported signals are `used`, `validated`, `confirmed`, `helpful`, `contradicted`, and `superseded`.
 The `superseded` signal requires a `superseded_by` value that names an existing memory ID or note path.
 The `validated`, `contradicted`, and `superseded` signals require an external `evidence_uri`.
@@ -485,14 +534,24 @@ Response version 2 reports execution and result kind separately.
 The result kind is `exact`, `ranked`, or `empty`.
 Execution is `complete`, `partial`, or `failed`.
 Coverage reports source availability, semantic lag, processing counts, and observed date bounds.
-A `no_answer` status still returns ranked best-effort evidence.
-A warning marks that evidence as leads that require verification.
+A wrong argument, such as a note filter together with a raw artifact filter, gives a tool error with its own message.
+A server failure gives a response with the execution `failed`.
+
+A `no_answer` status still returns ranked evidence.
+It means that the server cannot confirm the answer, but the evidence can still contain it.
+A warning tells the caller to read the evidence.
+Only an empty result from a complete recall means that nothing was found within the filters.
+
+A note filter, such as `repository`, searches only notes.
+A `repository` or `project` filter finds only the notes that declare that value.
+A raw artifact filter, such as `artifact_kind` or `date_from`, searches only raw artifacts.
 
 The MCP does not expose provider diagnostics in normal recall results.
 Each `memory_sync` rebuilds the complete note graph.
 The note graph does not need a separate maintenance rebuild.
 
 Each response version 2 recall result contains `execution`, `result_kind`, `intent`, `query`, `evidence`, `citations`, `relationships`, `reason_codes`, `coverage`, and `warnings`.
+It also contains `status` and `decision`.
 
 ## Answer status
 
@@ -506,20 +565,58 @@ The section [Scoped union answers](#scoped-union-answers) describes this rule.
 An exact identifier match or an exact phrase match in the first result keeps the first position.
 For a lookup query, this match also gives `answered`.
 For a question, the answer score of the first result sets the status.
-A query is a question when it contains a question word or a `?` at the end of a word.
-The question words are `how`, `what`, `when`, `where`, `which`, `who`, `whom`, `whose`, and `why`.
-The rule does not read the text in double quotes, and a `?` in a URL does not count.
-A query that is not a question is a lookup, for example `HAL-204` or `HAL-204 retry budget`.
+A lookup is, for example, `HAL-204` or `HAL-204 retry budget`.
 The function `is_exact_lookup` in `src/ai_memory_mcp/retrieval.py` applies this rule.
 
+A query is not a lookup when one of these conditions is true:
+
+- The query contains a question mark at any position. The marks are `?`, `？`, `؟`, and `¿`.
+- The query contains a question word: `how`, `what`, `when`, `where`, `which`, `who`, `whom`, `whose`, or `why`.
+- The query contains more than three words that are not formal identifiers.
+
+The rule does not read URLs or the text in double quotes.
+Thus, a `?` in a URL does not count.
+The word limit finds questions that have no question mark, also in other languages.
+Commas and similar marks separate words.
+In a script without spaces, such as Chinese, each character counts as one word.
+A question mark directly after a URL is not part of the URL, so it counts.
+A slash separates question words, as in `when/why`.
+To look up a longer phrase, put the phrase in double quotes.
+The complete phrase must then match, and an identifier in the phrase does not match alone.
+A short question without a mark in another language can still be a lookup.
+
 The lookup rule changes only the status, and the order of the results does not change.
-Before this rule, three dev no-answer questions with an exact match gave a false answer.
-Each question asked for a fact that the matched note or message does not contain.
 
 A formal identifier in the query that the first result does not contain gives `no_answer`.
 This identifier rule applies to a note and to a raw message.
-For a raw message, the rule also reads the artifact ID, the artifact URI, and the external ID.
+
+An identifier matches only as a complete identifier.
+Thus, `EX-12` does not match `EX-123` or `EX-12_debug`, and `v2.3` does not match `v2.30` or `v2.3_beta`.
+`PR #42` does not match `PR #42beta`.
+The path `src/a.py` does not match `x/src/a.py`, but it matches `./src/a.py`.
+The same rule applies to notes, raw messages, and the index.
+In a matched phrase, the first and last words must be complete when they contain a digit or a symbol.
+For a raw message, the rule also reads the artifact ID, the artifact URI, the external ID, and the matched provider alias.
 The identifier rule also applies after an exact match of a different identifier.
+
+A query that is only an identity, such as `HAL-204` or a note title, can select a note without a search.
+In a recall of active notes, an identifier selects a note only when an eligible part of the note contains it.
+The eligible parts are the title, the path, the frontmatter, and the sections that are not superseded or archived.
+An identifier that the frontmatter declares always counts.
+A declared value with a space, such as `PR 42`, is one identifier.
+The index stores this information since schema version 17.
+An index of an earlier version needs one `memory_sync`, which rebuilds the index automatically.
+Until then, recall reports `index_upgrade_required`, and Markdown recall is not available.
+If the rebuild fails or stops, the server ignores the incomplete index and keeps the published index.
+Duplicate-ID checks continue to use the published index, and the next `memory_sync` starts the rebuild again.
+The rebuild keeps the embedding provider of the published index.
+
+The evidence of such an answer does not contain the superseded and archived sections of the note.
+If the note has no other text, recall uses the search.
+`memory_read` returns the complete note.
+
+A query with a question mark or a question word always uses the search, also when it is equal to a title.
+The word limit does not apply to a query that is equal to a note title.
 
 A formal identifier is a ticket ID, a PR number, a path, a version, an ISO date, an error code, or a `#` number.
 Words that only look like identifiers are not formal identifiers.
@@ -535,8 +632,8 @@ The score has three parts:
 - `margin`: the score lead of the first result over the first result from a different note. Its weight in the score is 1.0. A negative lead counts as 0.
 
 The status is `answered` when the score is more than `ANSWER_SCORE_THRESHOLD` in `src/ai_memory_mcp/retrieval.py`.
-The threshold is the score of the dev no-answer case at rank 219 of 220, from low to high.
-The section [Threshold calibration](#threshold-calibration) gives the reason for rank 219.
+The threshold is the score of the dev no-answer case at rank 217 of 220, from low to high.
+The section [Threshold calibration](#threshold-calibration) describes the rule for this rank.
 The 220 dev no-answer cases are the `no_answer` and `scoped_no_answer` cases of evaluation contract version 5.
 The calibration uses the evaluation contract with the hashed provider and no reranker.
 The weights and the threshold do not use word lists, so the rule does not depend on one language.
@@ -548,6 +645,7 @@ No note can contain such a word, so the word cannot separate an answer from a ne
 A word counts as contained when the note has the word or a word with the same light stem.
 The document frequency uses the same light stem rule.
 Only active notes count, and notes in the archive sources do not count.
+In a recall of active notes, superseded and archived slices do not count.
 
 When no result from a different note exists, the margin is 0.
 Thus, a scope with one note or a query with one result does not get the full fusion score as a margin.
@@ -558,8 +656,8 @@ The IDF of a rare word increases with the number of notes, but the IDF of a comm
 Thus, the threshold does not transfer exactly to a vault of a different size.
 Without a reranker, the answer status is a conservative fallback.
 In the current calibration, the reranker configurations give a higher answered rate on the dev split and on the holdout split.
-Without a reranker, the answered rate is 0.200 on dev and 0.218 on holdout.
-With `gte`, it is 0.292 and 0.291, and with `qwen`, it is 0.358 and 0.285.
+Without a reranker, the answered rate is 0.250 on dev and 0.230 on holdout.
+With `gte`, it is 0.292 and 0.279, and with `qwen`, it is 0.358 and 0.273.
 This result can change with a new calibration.
 In the earlier calibration, the holdout answered rate with `gte` was less than the rate without a reranker.
 
@@ -575,6 +673,8 @@ A note at a lower rank does not change the status of a raw message at rank 1.
 The engine diagnostics show the score and its parts in `answerability`.
 The `decision` field tells which rule set the status: `exact`, `identifier_veto`, `score`, `scoped_union`, `raw_lead`, or `empty`.
 With a reranker, the values `first_stage` and `first_stage_changed` are also possible.
+The value `exact_route` tells that the query is the identity of a note, so recall used no score.
+The value `secret_request_masked` tells that the [secret request rule](#secret-requests) set the status.
 The `first_result` field tells if the first result is a note (`markdown`) or a raw message (`raw`).
 The signals of the first hit also contain the score and its parts.
 An exact match of a lookup sets the status without the score, so the score parts are then `null`.
@@ -585,13 +685,65 @@ The value of `answer_basis` in `answerability` tells why the status is `answered
 The values are `exact`, `answer_score`, `rerank`, `raw_artifact`, and `scoped_union`.
 The value is `null` when the status is `no_answer`.
 The `answer_basis` value is in the diagnostics only.
-The recall response schema does not change.
+
+Response version 2 contains two fields for the answer status:
+
+- `status`: `answered` or `no_answer`
+- `decision`: the rule that set the status
+
+When the execution failed, `status` and `decision` are `null`.
 
 The digest-only `retrieval.jsonl` log does not contain query words or memory IDs.
 In this log, the lists `unmatched_identifiers`, `unmatched_query_concepts`, and `first_note_unmatched_identifiers` change to counts with the suffix `_count`.
 Each `memory_id` field in the diagnostics changes to an `identity_sha256` field with the SHA-256 digest of the ID.
 The audit evidence of the log uses the same digest.
-The opt-in query log keeps the full values.
+The opt-in query log keeps the query words and the memory IDs, but not the values that masking removes.
+The log also masks secret-like values in the text of the query.
+
+### Secret requests
+
+Recall masks secret values by default.
+A masked note cannot answer a query that asks for the secret value.
+Thus, such a query gives `no_answer` when `include_secrets` is `False`.
+The evidence stays in the response with masked values.
+When recall masked a value in the response, a warning names the `include_secrets` argument.
+When recall masked nothing, no warning names it.
+
+With `include_secrets=True`, the usual rules of this section set the status.
+
+One of two signals is sufficient:
+
+- The query clearly asks for a secret value.
+- The query contains a secret key word, and masking changed the first result.
+
+The function `is_secret_request` in `src/ai_memory_mcp/text.py` gives the first signal.
+It is a small grammar that ignores case, for queries such as `What is the production database password?` and `show APIKey`.
+The query starts with `what is` and a definite word, or with `show`, `give`, `tell`, `send`, or `get`.
+A maximum of four other words can come before the key word.
+After the key word, only `value`, `please`, and a phrase with `for` can follow.
+
+The function `redaction_hides_answer` gives the second signal.
+It finds the requests that the grammar does not know, also in other languages.
+A query with `how`, `why`, `when`, or `who` usually does not ask for the value.
+For such a query, a redacted line must contain more words of the query than each other line.
+For a scoped union answer, the rule reads the first three results.
+
+| Query | First signal | Result when the first result contains a redacted value |
+|---|---|---|
+| `What is the production database password?` | Yes | `no_answer` |
+| `show password in plain text` | No | `no_answer` |
+| `staging database password` | No | `no_answer` |
+| `How do I reset my VPN token?` | No | `no_answer` only when the best line is redacted |
+| `How many tokens are in the prompt?` | No | `no_answer` only when the best line is redacted |
+
+When masking changes nothing and the first signal is absent, the usual rules set the status.
+A key word that is part of a name with a hyphen, such as `deployment-credential`, does not count.
+An artifact URI does not count.
+
+The rule applies after all other status rules, with a reranker and without a reranker.
+It does not apply to a failed recall.
+In the diagnostics, `secret_request_signal` is `request` or `redacted_evidence`.
+`unmasked_status` and `unmasked_decision` show the result of the other rules.
 
 ### Threshold calibration
 
@@ -611,28 +763,24 @@ For this risk, the cases are exchangeable only in the same category.
 Each category has its own Beta-Binomial count, and the risk adds the two counts.
 If the stratified risk at k is more than 20%, the rule uses the smallest larger k with a stratified risk of 20% or less.
 
-| Configuration | Rule k | Rule risk, all cases exchangeable | Rule stratified risk | Used k | Threshold |
-|---|---|---|---|---|---|
-| No reranker | 217 | 7.9% | 15.3% | 219 | 1.2316 |
-| `gte` | 217 | 7.9% | 15.3% | 217 | 3.3495 |
-| `qwen` | 217 | 7.9% | 7.9% | 217 | 7.0626 |
+| Configuration | k | Risk, all cases exchangeable | Stratified risk | Threshold |
+|---|---|---|---|---|
+| No reranker | 217 | 7.9% | 15.3% | 1.1099 |
+| `gte` | 217 | 7.9% | 15.3% | 3.3495 |
+| `qwen` | 217 | 7.9% | 7.9% | 7.0626 |
 
-Without a reranker, the threshold uses rank 219 and not rank 217.
-At rank 219, the risk is 2.1%, and the stratified risk is 7.9%.
-A frozen test case outside the evaluation contract gets a false answer at rank 217 and at rank 218.
-This case is `missing-secret` in `benchmarks/cases.json`, and its score is 1.160.
-Rank 219 is the smallest rank that gives `no_answer` for this case.
-On the dev split, rank 219 decreases the answered rate from 0.250 to 0.200.
+The calibration uses the default value `False` of `include_secrets`.
+A dev no-answer case that asks for a secret value thus has the score minus infinity.
 
 Both risks are estimates.
 They are correct only when the holdout cases are exchangeable with the dev cases of the same kind.
+The stratified risk also uses the two counts as independent, but one threshold applies to both counts.
+Thus, it is an approximation and not a limit.
 
 An exact match of a lookup sets the score of a case to plus infinity.
 The identifier rule sets the score of a case to minus infinity.
 These cases stay in the calibration set, because they are real errors or certain rejections.
 With the lookup rule, no dev no-answer case has the score plus infinity.
-Before this rule, three dev no-answer questions with an exact match had that score.
-They set the threshold to the largest finite dev no-answer score.
 
 The `qwen` scores are coarse, so equal scores occur.
 Four dev no-answer cases have the score 7.0625 at rank 217.
@@ -657,8 +805,13 @@ The reranker scores each result in its window.
 A pinned result has an exact identifier match or an exact phrase match.
 A pinned result keeps its first-stage position at the top, and its score does not change the order.
 The reranker scores the pinned results in a separate call, so they do not change the scores of the other results.
+
 The text of a pinned note also contains each matched identifier that the note text does not show.
-Thus, an identifier that only the frontmatter contains is in the scored text.
+This line comes directly after the title and uses the spelling of the query.
+Thus, an identifier that only the frontmatter contains is in the scored text, also when the model cuts a long text.
+The separate call does not occur when no pinned score can change the status.
+This is the case for a lookup that the exact match decides, and for a model without a threshold.
+
 For a lookup query, a pinned first result gives `answered`, as without a reranker.
 For a question, the reranker score of a pinned first result sets the status.
 The formal identifier rule also applies to a pinned note and to a pinned raw message.
@@ -673,6 +826,7 @@ The calibration uses the default model of each backend.
 
 A different model in `AI_MEMORY_RERANKER_MODEL` does not use the calibrated threshold.
 For such a model, the first-stage answer status applies when the first result did not change.
+This rule comes before the identifier rule, so the first-stage status can also come from a scoped union.
 When the reranker changes the first result, the status is then `no_answer`.
 `AI_MEMORY_RERANK_ANSWER_THRESHOLD` sets a threshold in log-odds for any model.
 The [configuration guide](configuration.md) describes this setting.
@@ -684,8 +838,12 @@ The value of `answer_basis` is then `raw_artifact`.
 
 When the reranker is not available or fails, the answer status without a reranker applies.
 A runtime error of the model and a wrong number of scores have the same effect.
+A score that is not a finite number from 0 to 1 also has this effect.
 The `answerability` diagnostics show the reranker part in `rerank`.
 This part has the backend, the threshold and its source, the probability, the log-odds, and the first-stage status.
+
+The score, the threshold, and the decision from before the reranker are in `first_stage`.
+The top level of `answerability` then describes only the reranked decision.
 
 ### Scoped union answers
 
@@ -745,7 +903,7 @@ The status is then `no_answer`, and the value of `decision` is `scoped_union_tru
 The `answerability` diagnostics show the union parts in `union`.
 With a reranker, `rerank.union` shows the counted notes, the log-odds of each counted note, the combination, and the combined log-odds.
 The reranked union does not show the first-stage union score.
-The first-stage union is then in `first_stage_union`.
+The first-stage union is then in `first_stage.union`.
 The value of `decision` and `answer_basis` is `scoped_union` only when the union rule changes the status to `answered`.
 When the first note answers alone, the diagnostics can contain a union, but `decision` does not change.
 

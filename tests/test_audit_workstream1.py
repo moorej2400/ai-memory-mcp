@@ -597,7 +597,10 @@ def test_postprocess_masks_headings_titles_and_relationship_labels() -> None:
     assert "topsecretvalue1" not in response.citations[0].title
     assert "xoxb-1234567890-abcdefghij" not in (response.relationships[0].source_label or "")
     assert "ASIA1234567890ABCDEF" not in (response.relationships[0].target_label or "")
-    assert any("Secret-like values were masked" in w for w in response.warnings)
+    assert response.warnings == [
+        "Secret-like values are masked as [REDACTED_...]. "
+        "Set include_secrets only when the user asks for the value."
+    ]
 
 
 def test_memory_sync_is_async_and_compact_status_skips_vault_walk(

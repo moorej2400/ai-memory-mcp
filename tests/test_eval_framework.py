@@ -39,10 +39,8 @@ def test_meta_eval_catches_unmasked_secret_regression(
 ) -> None:
     """Meta-test: disabling secret masking MUST cause the evaluator to FAIL."""
     settings = build_realistic_eval_world(tmp_path, embedding_provider="hashed")
-    monkeypatch.setattr(
-        "ai_memory_mcp.text.mask_secrets_in_text",
-        lambda text: (text, False),
-    )
+    # Every masking path reads the spans from this function.
+    monkeypatch.setattr("ai_memory_mcp.masking.secret_spans", lambda text: [])
 
     report = run_realistic_evaluation(settings)
 

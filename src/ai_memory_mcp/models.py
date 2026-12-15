@@ -97,6 +97,8 @@ class SearchHit:
     occurred_at: str | None = None
     artifact_kind: str | None = None
     external_id: str | None = None
+    # A provider alias of a raw artifact that the identity lookup matched.
+    matched_identity: str = ""
     segment_id: str | None = None
     segment_start: int | None = None
     segment_end: int | None = None
@@ -241,6 +243,11 @@ class RecallResponseV2(StrictOutput):
     response_version: Literal["2"] = "2"
     execution: Literal["complete", "partial", "failed"]
     result_kind: Literal["exact", "ranked", "empty"]
+    # The answer status of the first result, and the rule that set it. Both
+    # are null when the recall failed. The decision is also null on a route
+    # that does not use the answer rules.
+    status: Literal["answered", "no_answer"] | None = None
+    decision: str | None = None
     intent: Literal["exact", "relationship", "search"]
     query: str
     evidence: list[RecallEvidence] = Field(default_factory=list)
@@ -395,6 +402,7 @@ class ArtifactVectorStatus(StrictOutput):
     missing_absolute_time: int = Field(default=0, ge=0)
     observed_from: str | None = None
     observed_to: str | None = None
+    embedding_provider: str | None = None
     ann_backend: str | None = None
     byte_count: int = Field(default=0, ge=0)
     age_seconds: float | None = Field(default=None, ge=0.0)

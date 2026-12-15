@@ -295,7 +295,7 @@ def test_parse_document_normalizes_status(
 def test_supersedes_redirect_forward_reverse_and_cycle_safe(
     tmp_path: Path,
 ) -> None:
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION == 17
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "OldPolicy.md").write_text(

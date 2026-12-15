@@ -23,7 +23,14 @@ from .artifacts.schema import ClosingSQLiteConnection
 from .audit import file_lock
 from .capture import safe_memory_path
 from .config import Settings
-from .text import FENCE_RE, HEADING_RE, content_hash, query_identifiers
+from .recall_masking import reject_masked_references
+from .text import (
+    FENCE_RE,
+    HEADING_RE,
+    _strip_slice_comments,
+    content_hash,
+    query_identifiers,
+)
 
 
 class SliceNotFoundError(LookupError):
@@ -42,6 +49,8 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 PREFACE_SLICE_ANCHOR = "_overview"
 LEGACY_PREFACE_ANCHOR = "overview"
 SLICE_BOUNDARY_LEVELS = (1, 2, 3)
+H1_LINE_RE = re.compile(r"#\s+")
+_INACTIVE_SLICE_STATUSES = frozenset({"superseded", "archived"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +275,41 @@ def parse_markdown_slices(
     return slices
 
 
+def own_preface(body: str, slices: list[MarkdownSlice], *, line_offset: int = 0) -> str:
+    """Return the text between the title and the first section.
+
+    Earlier releases copied the first claim line there. Text that a section
+    also holds is such a copy. It belongs to the section, and takes its
+    status, so the result is then empty.
+    """
+    if not slices:
+        return ""
+    lines = body.splitlines()[: slices[0].line_start - 1 - line_offset]
+    text = _strip_slice_comments(
+        "\n".join(line for line in lines if not H1_LINE_RE.match(line)), SLICE_COMMENT_RE
+    )
+    return "" if any(text in item.body for item in slices) else text
+
+
+def active_sections(body: str) -> tuple[str, bool]:
+    """Return a note body without its superseded and archived sections.
+
+    The second value is True when the body has no such section. The body then
+    comes back unchanged.
+    """
+    slices = parse_markdown_slices("", "", body)
+    active = [item for item in slices if item.status not in _INACTIVE_SLICE_STATUSES]
+    if len(active) == len(slices):
+        return body, True
+    lines = body.splitlines(keepends=True)
+    kept = lines[: slices[0].line_start - 1]
+    if not own_preface(body, slices):
+        kept = [line for line in kept if H1_LINE_RE.match(line)]
+    for item in active:
+        kept.extend(lines[item.line_start - 1 : item.line_end])
+    return "".join(kept), False
+
+
 def _split_frontmatter_with_offset(raw: str) -> tuple[list[str], int, str]:
     """Return `(all_lines, body_start_idx, body_text)` with exact line alignment."""
     lines = raw.splitlines()
@@ -355,17 +399,6 @@ def _find_unindexed_memory_id(
     return None
 
 
-def _summary_line_for_claim(clean_claim: str, clean_topic: str) -> str:
-    first_line = clean_claim.splitlines()[0].strip() if clean_claim else ""
-    if first_line and not HEADING_RE.match(first_line):
-        return first_line[:240]
-    for line in clean_claim.splitlines():
-        stripped = line.strip()
-        if stripped and not HEADING_RE.match(stripped):
-            return stripped[:240]
-    return f"Notes on {clean_topic}."[:240]
-
-
 def read_memory_note(
     settings: Settings,
     *,
@@ -379,6 +412,7 @@ def read_memory_note(
 
     if not memory_id and not path:
         raise ValueError("Provide memory_id or path to memory_read.")
+    reject_masked_references(memory_id, path, slice_id)
 
     resolved_path: Path | None = None
     source_id = settings.primary_source_id
@@ -424,7 +458,7 @@ def read_memory_note(
                         break
 
     if resolved_path is None:
-        index_path = current_index_path(settings)
+        index_path = current_index_path(settings, any_schema=True)
         if index_path is not None:
             with sqlite3.connect(
                 index_path.resolve().as_uri() + "?mode=ro",
@@ -471,7 +505,11 @@ def read_memory_note(
                             full_rel,
                             primary_source_id=source_id,
                         )
-                        if cand.is_file():
+                        # After the last sync, another note can take this path.
+                        if cand.is_file() and memory_id in (
+                            None,
+                            parse_document(cand, base.resolve(), source_id=source_id).memory_id,
+                        ):
                             resolved_path = cand
                             rel_path = cand.relative_to(base.resolve()).as_posix()
 
@@ -503,7 +541,10 @@ def read_memory_note(
         line_offset=body_start,
     )
 
-    if slice_id:
+    # In a note with sections, the preface is not a section. Its ID opens the
+    # complete note.
+    wants_preface = (slice_id or "").strip().rpartition("#")[2] == PREFACE_SLICE_ANCHOR
+    if slice_id and (not wants_preface or any(map(_is_preface_slice, slices))):
         matched = _find_matching_slice(slices, slice_id)
         if matched is None:
             raise SliceNotFoundError(
@@ -562,9 +603,6 @@ HISTORY_DIR_NAME = ".history"
 def default_remember_mode(kind: str | None) -> str:
     """Return the write mode that `memory_remember` uses when no mode is given."""
     return "replace" if kind in _REPLACE_DEFAULT_KINDS else "append"
-
-
-_INACTIVE_SLICE_STATUSES = frozenset({"superseded", "archived"})
 
 
 def _is_preface_slice(doc_slice: MarkdownSlice) -> bool:
@@ -710,6 +748,7 @@ def _remember_slice_locked(
             f"Invalid mode '{mode}'. Expected one of {sorted(VALID_REMEMBER_MODES)}."
         )
 
+    reject_masked_references(slice_id, supersedes_slice_id, relative_path)
     explicit_slice_id = (slice_id or "").strip()
     bare_explicit = explicit_slice_id.lstrip("#")
     if mode is not None:
@@ -818,7 +857,6 @@ def _remember_slice_locked(
             sort_keys=False,
             allow_unicode=True,
         ).rstrip("\n")
-        summary_line = _summary_line_for_claim(clean_claim, clean_topic)
         markdown = "\n".join(
             [
                 "---",
@@ -826,8 +864,6 @@ def _remember_slice_locked(
                 "---",
                 "",
                 f"# {clean_topic}",
-                "",
-                summary_line,
                 "",
                 slice_block,
                 "",
@@ -1048,15 +1084,13 @@ def _remember_slice_locked(
                 replacement.append(header_line)
             replacement.extend(["", clean_claim, ""])
             edits.append((file_start, file_end, replacement))
-            # New notes copy the first claim line into the summary under the
-            # H1. Keep that summary in step so the old claim does not linger.
-            old_summary = _summary_line_for_claim(base_slice.body, existing_doc.title)
-            new_summary = _summary_line_for_claim(clean_claim, existing_doc.title)
-            first_section = min(s.line_start for s in existing_slices) - 1
-            for idx in range(body_start, first_section):
-                if out[idx].strip() == old_summary and old_summary != new_summary:
-                    out[idx] = new_summary
-                    break
+            # Earlier releases copied the first claim line below the title. Blank
+            # the copy, so that the line numbers of the sections do not change.
+            claim_lines = (line.strip()[:240] for line in base_slice.body.splitlines())
+            copied = next((x for x in claim_lines if x and not x.startswith(("#", "%%"))), "")
+            for idx in range(body_start, existing_slices[0].line_start - 1):
+                if out[idx].strip() == copied:
+                    out[idx] = ""
         # Apply span edits in reverse line order so earlier edits never shift later spans.
         for start_idx, end_idx, new_lines in sorted(edits, key=lambda item: item[0], reverse=True):
             out[start_idx:end_idx] = new_lines

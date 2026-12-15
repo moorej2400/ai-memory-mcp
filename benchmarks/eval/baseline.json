@@ -6,8 +6,8 @@
         "dev.active_first_rate": 0.8,
         "dev.answered_precision": 0.8235,
         "dev.answered_rate": 0.9917,
-        "dev.mrr_at_10": 0.8036,
-        "dev.ndcg_at_10": 0.8389,
+        "dev.mrr_at_10": 0.8023,
+        "dev.ndcg_at_10": 0.8382,
         "dev.no_answer_accuracy": 0.0091,
         "dev.recall_at_5": 0.9028,
         "holdout.active_first_rate": 0.7778,
@@ -68,7 +68,7 @@
           "active_first_rate": null,
           "mrr_at_10": null,
           "ndcg_at_10": null,
-          "no_answer_accuracy": 0.9917,
+          "no_answer_accuracy": 0.9875,
           "recall_at_5": null,
           "restricted_leaks": 0,
           "scope_leaks": 0
@@ -182,7 +182,9 @@
         "section-targeting-03",
         "raw-chat-lead-04",
         "short-message-04",
-        "no-answer-86"
+        "no-answer-26",
+        "no-answer-86",
+        "no-answer-91"
       ],
       "headline": {
         "all.active_first_rate": 1.0,
@@ -190,21 +192,21 @@
         "all.scope_leaks": 0,
         "dev.active_first_rate": 1.0,
         "dev.answered_precision": 1.0,
-        "dev.answered_rate": 0.2,
+        "dev.answered_rate": 0.25,
         "dev.mrr_at_10": 0.8329,
         "dev.ndcg_at_10": 0.8708,
-        "dev.no_answer_accuracy": 0.9955,
+        "dev.no_answer_accuracy": 0.9864,
         "dev.recall_at_5": 0.9236,
         "holdout.active_first_rate": 1.0,
         "holdout.answered_precision": 1.0,
-        "holdout.answered_rate": 0.2182,
+        "holdout.answered_rate": 0.2303,
         "holdout.mrr_at_10": 0.7889,
         "holdout.ndcg_at_10": 0.8207,
-        "holdout.no_answer_accuracy": 0.98,
+        "holdout.no_answer_accuracy": 1.0,
         "holdout.recall_at_5": 0.8667
       },
-      "label": "lookup-rule-k219",
-      "recorded_at": "2026-12-14T17:42:43.500240+00:00"
+      "label": "review-fixes-none",
+      "recorded_at": "2026-12-15T11:31:54.113776+00:00"
     }
   },
   "reranker": "none",

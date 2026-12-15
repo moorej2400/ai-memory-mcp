@@ -809,11 +809,11 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
                 force=False,
                 publish_pointer=False,
             )
-            if markdown.get("parse_errors"):
-                raise RuntimeError("Markdown indexing reported parse errors.")
             markdown_path = Path(str(markdown["snapshot"]))
             if markdown_path != current_index_path(settings):
                 owned_paths.add(markdown_path)
+            if markdown.get("parse_errors"):
+                raise RuntimeError("Markdown indexing reported parse errors.")
             markdown_metrics = _sqlite_metrics(
                 markdown_path,
                 "SELECT count(*) FROM chunks",

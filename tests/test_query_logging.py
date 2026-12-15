@@ -116,6 +116,23 @@ def test_content_logging_is_explicit_and_does_not_change_digest_audit(benchmark_
         assert stat.S_IMODE((directory / "requests.jsonl").stat().st_mode) == 0o600
 
 
+@pytest.mark.parametrize("transport", ("library", "mcp"))
+def test_the_content_log_masks_a_secret_in_the_query(benchmark_settings, tmp_path, transport):
+    settings = replace(benchmark_settings, log_dir=tmp_path / "logs", query_log_content=True)
+    query = "gateway password: samplevalue9876"
+    if transport == "mcp":
+        arguments = {"query": query}
+        response = asyncio.run(_execute_recall(settings, arguments, "2"))
+        assert arguments == {"query": query}
+    else:
+        response = MemoryService(settings).recall(query)
+    # The caller gets its own query back.
+    assert response.query == query
+    logged = records(settings)
+    assert "gateway password: [REDACTED_SECRET]" in json.dumps(logged)
+    assert "samplevalue9876" not in json.dumps(logged)
+
+
 def test_digest_log_holds_no_unmatched_query_identifier(benchmark_settings, tmp_path):
     # The query names a version that no note holds. The answer details list
     # it, but the digest-only retrieval log keeps only the count.

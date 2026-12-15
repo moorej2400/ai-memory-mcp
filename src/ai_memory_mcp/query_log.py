@@ -15,6 +15,7 @@ from typing import Any
 
 from .audit import _rotate_recoverably, file_lock, utc_now
 from .config import Settings
+from .recall_masking import note_masker
 
 
 _MAX_PENDING_BYTES = 32 * 1024 * 1024
@@ -180,6 +181,8 @@ class QueryTrace:
         if not self.enabled:
             return
         try:
+            # The diagnostics can also repeat a secret value of the query.
+            payload = note_masker(str(self.arguments.get("query") or ""))(payload)
             encoded = (json.dumps({
                 "schema_version": 1, "timestamp": utc_now(), "event": event,
                 "request_id": self.request_id, "process_id": os.getpid(),

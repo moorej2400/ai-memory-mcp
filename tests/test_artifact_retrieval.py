@@ -664,7 +664,10 @@ def test_author_scope_reaches_recall_and_exact_lookup(artifact_settings):
     assert all(x.author_name == "Morgan, Casey" for x in result.citations)
     exact = service.recall(result.evidence[0].artifact_uri, author_name="Lee, Taylor")
     assert not exact.evidence
-    assert any("hashed" in w for w in result.warnings)
+    # The status shows the provider. A recall does not repeat it as a warning.
+    assert not any("hashed" in w for w in result.warnings)
+    status = service.status(include_quality=False)
+    assert status.artifact_vector.embedding_provider == "hashed"
 
 
 def test_conversation_filter_applies_before_lexical_limit(artifact_settings):

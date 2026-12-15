@@ -211,13 +211,14 @@ def test_pinned_first_result_keeps_the_exact_bypass() -> None:
     )
     assert status == "answered"
     assert details["answer_basis"] == "exact"
-    # The identifier veto still applies to a pinned note.
-    vetoed = _hit("b", "Notes for HAL-100.", reasons=["exact identifier: HAL-100"])
-    status, _ = rerank_answer_status(
+    # The identifier veto still applies to a pinned note with a high score.
+    vetoed = _hit("b", "Notes for HAL-100.", reasons=["exact identifier: HAL-100"],
+                  rerank=HIGH)
+    status, details = rerank_answer_status(
         "HAL-100 and HAL-999", [vetoed], "gte",
-        first_stage_status="answered", first_stage_top=vetoed,
+        first_stage_status="no_answer", first_stage_top=None,
     )
-    assert status == "no_answer"
+    assert (status, details["decision"]) == ("no_answer", "identifier_veto")
 
 
 def test_backend_without_a_threshold_uses_the_first_stage_status() -> None:
@@ -436,11 +437,12 @@ def test_raw_paraphrase_answers_with_a_reranker(
     artifact_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Without a reranker the same paraphrase stays a lead. See
-    # test_raw_paraphrase_is_a_lead_not_an_answer.
+    # test_raw_paraphrase_is_a_lead_not_an_answer. The query does not name a
+    # secret key word, so the secret request rule does not apply.
     ArtifactStore(artifact_settings).apply_batch(
-        _raw_batch(text="Change the credential with the documented rotation procedure.")
+        _raw_batch(text="Change the badge with the documented rotation procedure.")
     )
-    query = "How do we change the credential?"
+    query = "How do we change the badge?"
     without = MemoryService(artifact_settings).recall(query, source_label="chat-source")
     assert without.status == "no_answer"
     monkeypatch.setattr(
@@ -457,13 +459,13 @@ def test_raw_paraphrase_with_a_low_reranker_score_stays_a_lead(
     artifact_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ArtifactStore(artifact_settings).apply_batch(
-        _raw_batch(text="Change the credential with the documented rotation procedure.")
+        _raw_batch(text="Change the badge with the documented rotation procedure.")
     )
     monkeypatch.setattr(
         MemoryService, "_reranker", lambda self: ProbabilityReranker("absent-word")
     )
     response = MemoryService(artifact_settings).recall(
-        "How do we change the credential?", source_label="chat-source"
+        "How do we change the badge?", source_label="chat-source"
     )
     assert response.status == "no_answer"
     assert response.evidence[0].evidence_class == "raw"
@@ -591,8 +593,12 @@ def test_a_question_is_not_an_exact_lookup(query: str, lookup: bool) -> None:
 
 
 def test_the_question_words_come_from_the_coverage_stopwords() -> None:
-    words = retrieval_module.QUESTION_WORDS - {"whom", "whose"}
-    assert words <= retrieval_module._COVERAGE_STOPWORDS
+    assert retrieval_module.QUESTION_WORDS <= retrieval_module._COVERAGE_STOPWORDS
+    # "whom" and "whose" carry no topic, like the other question words.
+    assert "whose" not in retrieval_module._coverage_terms("whose change wins")
+    assert retrieval_module._unmatched_query_concepts(
+        "whose backup", set(), set()
+    ) == []
 
 
 @pytest.mark.parametrize(
@@ -624,7 +630,7 @@ def test_the_model_scores_pinned_hits_in_place_with_frontmatter_identifiers() ->
     assert outcome.hits[0].signals["rerank"] == LOW
     # One call for the other hits and one call for the pinned hits.
     assert len(reranker.calls) == 2
-    assert reranker.calls[1][0].endswith("Identifiers: hal-7")
+    assert reranker.calls[1][0].split("\n")[1] == "Identifiers: hal-7"
     assert "Identifiers" not in reranker.calls[0][0]
 
 

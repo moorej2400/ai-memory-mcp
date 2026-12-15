@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 from .models import SearchHit
+from .text import identifier_in
 
 DEFAULT_RERANK_DEPTH = 20
 DEFAULT_GTE_MODEL = "Alibaba-NLP/gte-reranker-modernbert-base"
@@ -45,11 +46,35 @@ class RerankerUnavailable(RuntimeError):
 
 
 class RerankerScoreError(RerankerUnavailable, ValueError):
-    """The reranker returned a wrong number of scores.
+    """The reranker returned a wrong number of scores or an invalid score.
 
-    Recall treats it as an unavailable reranker and keeps the first-stage
-    order.
+    A valid score is a finite probability from 0 through 1. Recall treats
+    this error as an unavailable reranker and keeps the first-stage order.
     """
+
+
+def _checked_scores(values: Sequence[float], expected: int) -> list[float]:
+    """Return the scores as floats, or raise RerankerScoreError.
+
+    The count must be ``expected``. Each score must be a finite probability
+    from 0 through 1. A NaN, an infinite value, or a value outside that
+    range would give a wrong answer status, so recall must not use it.
+    """
+    scores = list(values)
+    if len(scores) != expected:
+        raise RerankerScoreError("The reranker returned a wrong number of scores.")
+    checked: list[float] = []
+    for value in scores:
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as exc:
+            raise RerankerScoreError("The reranker returned a score that is not a number.") from exc
+        if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+            raise RerankerScoreError(
+                "The reranker returned a score that is not a probability from 0 through 1."
+            )
+        checked.append(number)
+    return checked
 
 
 # Runtime errors of an in-process model: a PyTorch or MPS runtime error, a
@@ -288,16 +313,24 @@ def pinned_document_text(
     """Return the scored text of a pinned hit.
 
     A note can match an identifier only in its frontmatter, so the slice
-    text does not show it. The text then ends with an "Identifiers:" line
-    that holds each matched identifier that the text does not show.
+    text does not show it. The text then has an "Identifiers:" line with
+    each matched identifier that the text does not show, in the spelling of
+    the query. The line comes right after the title line, so a model that
+    cuts a long text at its token limit still reads it. Without a title
+    line, the identifier line comes first.
     """
     text = to_text(hit)
-    folded = text.casefold()
-    missing = [value for value in matched_identifiers(hit) if value.casefold() not in folded]
+    missing = [value for value in matched_identifiers(hit) if not identifier_in(value, text)]
     if not missing:
         return text
-    line = f"\nIdentifiers: {', '.join(missing)}"[:DOCUMENT_MAX_CHARACTERS]
-    return text[: max(0, DOCUMENT_MAX_CHARACTERS - len(line))] + line
+    line = f"Identifiers: {', '.join(missing)}"[:DOCUMENT_MAX_CHARACTERS]
+    head, separator, rest = text.partition("\n")
+    title = (hit.title or "").strip()
+    if title and head.startswith(title):
+        combined = f"{head}\n{line}" + (f"\n{rest}" if separator else "")
+    else:
+        combined = f"{line}\n{text}"
+    return combined[:DOCUMENT_MAX_CHARACTERS]
 
 
 @dataclass(slots=True)
@@ -316,6 +349,7 @@ def rerank_hits(
     *,
     depth: int,
     limit: int,
+    score_pinned: bool = True,
 ) -> RerankOutcome:
     """Reorder the top ``depth`` hits with ``reranker`` and cut to ``limit``.
 
@@ -331,6 +365,11 @@ def rerank_hits(
     of the first hit. For a pinned hit, the scored text also holds each
     matched identifier that the text does not show, such as a frontmatter
     identifier (see ``pinned_document_text``).
+
+    With ``score_pinned=False``, the pinned hits get no score and the
+    separate call does not occur. The caller sets it when no pinned score
+    can change the answer status: an exact lookup decides, or no threshold
+    applies (see ``retrieval.exact_lookup_decides``). The order is the same.
     """
     items = list(hits)
     if isinstance(reranker, NullReranker) or not items or depth < 1:
@@ -349,20 +388,22 @@ def rerank_hits(
     started = time.perf_counter()
     scores: list[float] = []
     if ordered:
-        scores = list(reranker.score(query, [to_text(hit) for hit in ordered]))
-        if len(scores) != len(ordered):
-            raise RerankerScoreError("The reranker returned a wrong number of scores.")
-    if pinned:
+        scores = _checked_scores(
+            reranker.score(query, [to_text(hit) for hit in ordered]), len(ordered)
+        )
+    if pinned and score_pinned:
         # A separate call: a batch of other shape can change the low bits
         # of a score, so the pinned hits do not change the other scores.
-        pinned_scores = list(
-            reranker.score(query, [pinned_document_text(hit, to_text) for hit in pinned])
+        scores.extend(
+            _checked_scores(
+                reranker.score(
+                    query, [pinned_document_text(hit, to_text) for hit in pinned]
+                ),
+                len(pinned),
+            )
         )
-        if len(pinned_scores) != len(pinned):
-            raise RerankerScoreError("The reranker returned a wrong number of scores.")
-        scores.extend(pinned_scores)
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
-    scored = ordered + pinned
+    scored = ordered + (pinned if score_pinned else [])
     for hit, value in zip(scored, scores):
         hit.signals["rerank"] = float(value)
     free_scores = scores[: len(free)]

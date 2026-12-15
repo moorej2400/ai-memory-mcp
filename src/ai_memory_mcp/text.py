@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import re
@@ -10,6 +11,8 @@ from typing import Any, Iterable
 import yaml
 
 from .frontmatter import split_frontmatter
+from .masking import SECRET_KEY_TERMS
+from .masking import mask_secrets_in_text as mask_secrets_in_text
 from .models import MemoryChunk, MemoryDocument
 from .wikilinks import related_values
 
@@ -152,8 +155,86 @@ def compound_subtokens(value: str) -> list[str]:
     return list(parts)
 
 
+_PR_IDENTIFIER_RE = re.compile(r"PR\s*#?\s*(\d+)", re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=1024)
+def identifier_pattern(identifier: str) -> re.Pattern[str]:
+    """Return the pattern that finds a whole identifier in a text.
+
+    One matcher serves the index, notes, and raw messages. A letter, a
+    digit, "_", ".", or "-" next to the identifier makes it part of a longer
+    one, so EX-12 does not match EX-123 or EX-12_debug, #42 does not match
+    #420, and v2.3 does not match v2.30. A "." before an end of sentence does
+    not count. For a path, "/" is also part of the boundary, so src/a.py does
+    not match x/src/a.py. It matches ./src/a.py and /src/a.py. A ticket ID
+    next to "/", as in a URL, still matches. A PR number matches "PR 42",
+    "PR#42", and "PR #42". The match ignores case.
+    """
+    identifier = identifier.strip()
+    path = "/" in identifier or "\\" in identifier
+    if identifier.startswith("#"):
+        # The text before "#" names the tracker, as in PR#42 or sample#42.
+        before = ""
+    else:
+        before = r"(?<![\w/.-])(?:\.{0,2}/)?" if path else r"(?<![\w.-])"
+    after = r"(?![\w/\\-]|\.\w)" if path else r"(?![\w-]|\.\w)"
+    pr = _PR_IDENTIFIER_RE.fullmatch(identifier)
+    body = r"PR\s*#?\s*" + pr.group(1) if pr is not None else re.escape(identifier)
+    return re.compile(before + body + after, re.IGNORECASE)
+
+
+def identifier_in(identifier: str, text: str) -> bool:
+    """Return True when ``text`` holds ``identifier`` as a whole identifier."""
+    return bool(identifier.strip()) and identifier_pattern(identifier).search(text) is not None
+
+
+_IDENTIFIER_EDGE_RE = re.compile(r"[^A-Za-z\u2019'-]")
+
+
+def phrase_in(phrase: str, folded: str) -> bool:
+    """Return True when a case-folded text holds a case-folded phrase.
+
+    A first or last word of the phrase with a digit, "_", "/", or another
+    character that is not a letter can be an identifier. Such a word must be
+    whole at the matched position. Thus "release v2.3" does not match
+    "release v2.30; cancel v2.3", and "pr 42" does not match "pr 420".
+    """
+    words = phrase.split()
+    if not words:
+        return False
+    first, last = words[0], words[-1]
+    check_start = first[0].isalnum() and _IDENTIFIER_EDGE_RE.search(first) is not None
+    check_end = last[-1].isalnum() and _IDENTIFIER_EDGE_RE.search(last) is not None
+    before = (
+        r"(?:^|[^\w/.-])(?:\.{0,2}/)?$" if "/" in first or "\\" in first else r"(?:^|[^\w.-])$"
+    )
+    after = r"[\w/\\-]|\.\w" if "/" in last or "\\" in last else r"[\w-]|\.\w"
+    start = folded.find(phrase)
+    while start >= 0:
+        end = start + len(phrase)
+        if not (
+            check_start and re.search(before, folded[max(0, start - 4) : start]) is None
+        ) and not (check_end and re.match(after, folded[end : end + 2])):
+            return True
+        start = folded.find(phrase, start + 1)
+    return False
+
+
 def query_identifiers(value: str) -> list[str]:
-    return list(dict.fromkeys(match.group(0).strip() for match in IDENTIFIER_RE.finditer(value)))
+    """Return the whole identifiers of a text, in the spelling of the text.
+
+    A part of a longer identifier does not count, so EX-12-3 does not give
+    EX-12. A path keeps its full form.
+    """
+    found: dict[str, None] = {}
+    for match in IDENTIFIER_RE.finditer(value):
+        identifier = match.group(0).strip()
+        if "/" in identifier or "\\" in identifier or identifier_pattern(
+            identifier
+        ).match(value, match.start()):
+            found[identifier] = None
+    return list(found)
 
 
 def content_hash(value: str) -> str:
@@ -248,24 +329,18 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
     related = related_values(metadata.get("related"))
     scope_kind = str(metadata.get("scope_kind") or primary.get("kind") or "reference")
     scope_id = str(metadata.get("scope_id") or primary.get("id") or "")
-    identifiers = query_identifiers(raw)
-    identifiers.extend(
-        str(primary.get("id", "")).split()
-        if primary.get("id")
-        else []
-    )
     # Only the fields that declare identifiers describe the whole note.
     # Values in supersedes, aliases, repos, or provenance are not identifiers
-    # of this note's content.
+    # of this note's content. A value with spaces, as in "PR 42", is one
+    # identifier.
+    primary_id = str(primary.get("id") or "").strip()
     declared_identifiers = [
         value
-        for item in _as_strings(metadata.get("identifiers"))
-        for value in item.split()
+        for item in (*_as_strings(metadata.get("identifiers")), primary_id)
+        for value in (item.strip(), *query_identifiers(item))
         if value
     ]
-    declared_identifiers.extend(
-        str(primary.get("id", "")).split() if primary.get("id") else []
-    )
+    identifiers = [value for value in (*query_identifiers(raw), primary_id) if value]
     supersedes = [
         item.strip()
         for item in _as_strings(metadata.get("supersedes"))
@@ -312,96 +387,87 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
 
 FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 
-_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)",
-            re.DOTALL,
-        ),
-        "[REDACTED_PRIVATE_KEY]",
-    ),
-    (
-        re.compile(r"\b(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
-        "[REDACTED_TOKEN]",
-    ),
-    (
-        re.compile(
-            r"(?<![A-Za-z0-9_-])(?:"
-            r"sk_(?:live|test)_[A-Za-z0-9]{16,}"
-            r"|sk-[A-Za-z0-9_-]{20,}"
-            r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
-            r"|xox[baprs]-[A-Za-z0-9-]{10,}"
-            r"|AIza[0-9A-Za-z\-_]{35}"
-            r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-            r")(?![A-Za-z0-9_-])"
-        ),
-        "[REDACTED_TOKEN]",
-    ),
-    (
-        re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}"),
-        r"\1[REDACTED_SECRET]",
-    ),
-    (
-        re.compile(r"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)"),
-        r"\1[REDACTED_SECRET]\3",
-    ),
+_SECRET_QUERY_WORD_RE = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*(?:'s\b)?|[?!;\r\n]|[.:,](?=\s|$)")
+# Each key of SECRET_KEY_TERMS without separators, such as "apikey".
+_SECRET_KEY_WORDS = frozenset(
+    "".join(words) + ending for words in SECRET_KEY_TERMS for ending in ("", "s")
 )
-
-_KV_SECRET_RE = re.compile(
-    r"""(?ix)
-    (?P<prefix>
-        (?P<key_quote>['"`]?)
-        \b(?P<key>
-            password|passwd|pwd|client[_-]?secret|api[_-]?key|
-            access[_-]?token|refresh[_-]?token|actorToken|
-            secret[_-]?key|auth[_-]?token|secret|token
-        )\b
-        (?P=key_quote)
-        \s*[:=]\s*
-    )
+_SECRET_REQUEST_RE = re.compile(
+    rf"""(?x)
+    (?:please\ )?
     (?:
-        "(?P<dval>(?:[^"\\\r\n]|\\.){6,})"
-        | '(?P<sval>(?:[^'\\\r\n]|\\.){6,})'
-        | `(?P<bval>[^`\r\n]{6,})`
-        | (?P<uval>[^\s'"`,;}{]{6,})
+        what(?:'s|\ is|\ are)\ (?:(?:the|my|our|your)\ |(?=\S+'s\ ))
+        | (?:show|give|tell|send|get)(?:\ me|\ us)?\ (?:(?:the|my|our|your)\ )?
     )
+    (?:(?!(?:{"|".join(sorted(FTS_STOPWORDS))}|<key>)\ )\S+\ ){{0,4}}
+    <key>(?:\ values?)?(?:\ please)?(?:\ for\ .+)?
     """
 )
+_ANSWER_QUESTION_WORDS = frozenset({"how", "why", "when", "who", "whom", "whose"})
 
 
-def mask_secrets_in_text(text: str) -> tuple[str, bool]:
-    """Mask secret-like values in recall snippets while leaving stored data unchanged."""
-    if not text:
-        return text, False
-    masked = text
-    changed = False
-    for pattern, replacement in _SECRET_PATTERNS:
-        updated, count = pattern.subn(replacement, masked)
-        if count:
-            masked = updated
-            changed = True
+def _secret_query_words(query: str) -> list[str]:
+    """Return the words of a query in lower case, with ``<key>`` for a key.
 
-    def _replace_kv(match: re.Match[str]) -> str:
-        nonlocal changed
-        key = match.group("key").casefold()
-        for group_name, quote in (
-            ("dval", '"'),
-            ("sval", "'"),
-            ("bval", "`"),
-            ("uval", ""),
+    A key is a key of ``SECRET_KEY_TERMS`` as separate words (API key), as
+    one word in any spelling (api_key, APIKEY), or at the end of a name with
+    "_" (DEPLOY_TOKEN). A name with "-", such as deployment-credential, can
+    be an identifier, so it stays a word.
+    """
+    words: list[str] = []
+    for word in _SECRET_QUERY_WORD_RE.findall(query.casefold().replace("\u2019", "'")):
+        parts = re.split(r"[_-]", word)
+        joined = "".join(parts)
+        if (
+            joined in _SECRET_KEY_WORDS
+            or ("_" in word and {parts[-1], "".join(parts[-2:])} & _SECRET_KEY_WORDS)
         ):
-            value = match.group(group_name)
-            if value is not None:
-                if value.startswith("[REDACTED_") and value.endswith("]"):
-                    return match.group(0)
-                if key == "pwd" and value.startswith(("/", "./", "~/")):
-                    return match.group(0)
-                changed = True
-                return f"{match.group('prefix')}{quote}[REDACTED_SECRET]{quote}"
-        return match.group(0)
+            words.append("<key>")
+        elif words and words[-1] + word in _SECRET_KEY_WORDS:
+            words[-1] = "<key>"
+        else:
+            words.append(word)
+    return words
 
-    masked = _KV_SECRET_RE.sub(_replace_kv, masked)
-    return masked, changed
+
+def is_secret_request(query: str) -> bool:
+    """Return True when a query clearly asks for a secret value.
+
+    This is a small grammar for obvious requests: "what is" with a definite
+    word, or "show", "give", "tell", "send", or "get", and then a secret key,
+    as in "What is the production database password?" and "show APIKey". It
+    does not try to know each form. ``redaction_hides_answer`` finds the
+    other requests from the returned evidence.
+    """
+    if query.strip().casefold().startswith("artifact://"):
+        return False
+    clauses = re.split(r" ?[?!;\r\n.:,] ?", " ".join(_secret_query_words(query)))
+    return any(_SECRET_REQUEST_RE.fullmatch(clause.strip()) for clause in clauses)
+
+
+def redaction_hides_answer(query: str, masked_text: str) -> bool:
+    """Return True when the query names a secret key and masking hid its answer.
+
+    ``masked_text`` is returned evidence that masking changed. A query with
+    "how", "why", "when", or "who" does not ask for the value itself, so the
+    other text can answer it. Masking then hides the answer only when a
+    redacted line holds more words of the query than each other line.
+    """
+    if query.strip().casefold().startswith("artifact://"):
+        return False
+    words = _secret_query_words(query)
+    if "<key>" not in words:
+        return False
+    if not _ANSWER_QUESTION_WORDS & set(words):
+        return True
+    terms = set(words) - FTS_STOPWORDS - _ANSWER_QUESTION_WORDS
+    best = {True: 0, False: 0}
+    for line in masked_text.splitlines():
+        readable = re.sub(r"\[REDACTED_[A-Z_]+\]", " ", line)
+        redacted = readable != line
+        held = len(terms & set(_secret_query_words(readable)))
+        best[redacted] = max(best[redacted], held)
+    return best[True] > best[False]
 
 
 def deduplicate_leading_heading(text: str) -> str:
@@ -563,7 +629,12 @@ def chunk_document(document: MemoryDocument, provider) -> list[MemoryChunk]:
     sections are never coalesced across slice boundaries and slice metadata
     comments never leak into FTS, vectors, or snippets.
     """
-    from .slices import PREFACE_SLICE_ANCHOR, SLICE_COMMENT_RE, parse_markdown_slices
+    from .slices import (
+        PREFACE_SLICE_ANCHOR,
+        SLICE_COMMENT_RE,
+        own_preface,
+        parse_markdown_slices,
+    )
 
     line_offset = document.body_line_offset
     doc_slices = parse_markdown_slices(
@@ -579,16 +650,7 @@ def chunk_document(document: MemoryDocument, provider) -> list[MemoryChunk]:
     # Preserve substantive non-H1 preface text before the first H2/H3 heading
     # so document summaries remain searchable without coalescing into section 1.
     if doc_slices and doc_slices[0].line_start > line_offset + 1:
-        body_lines = document.body.splitlines()
-        preface_lines = body_lines[: doc_slices[0].line_start - 1 - line_offset]
-        non_h1_lines = [
-            line
-            for line in preface_lines
-            if not re.match(r"^#\s+", line)
-        ]
-        preface_clean = _strip_slice_comments(
-            "\n".join(non_h1_lines), SLICE_COMMENT_RE
-        )
+        preface_clean = own_preface(document.body, doc_slices, line_offset=line_offset)
         if preface_clean:
             preface_sha = content_hash(preface_clean)
             preface_slice_id = f"{document.memory_id}#{PREFACE_SLICE_ANCHOR}"

@@ -16,8 +16,9 @@ from typing import Any
 
 from .config import Settings
 from .feedback import count_distinct_episodes, feedback_db_path, load_feedback_rollups
-from .slices import parse_markdown_slices, slugify_heading
-from .text import mask_secrets_in_text, parse_document
+from .slices import active_sections, parse_markdown_slices, slugify_heading
+from .recall_masking import mask_text, note_masker
+from .text import parse_document
 
 MAX_GLOBAL_LINES = 200
 MAX_GLOBAL_BYTES = 20 * 1024
@@ -96,23 +97,10 @@ def scope_slug(scope: str) -> str:
     return slug
 
 
-def _mask(text: str) -> str:
-    masked, _ = mask_secrets_in_text(text)
-    return masked
-
-
-def _first_nonempty_line(text: str, fallback: str) -> str:
-    masked_text = _mask(text)
-    masked_fallback = _mask(fallback)
-    for raw in masked_text.splitlines():
-        cleaned = raw.strip()
-        if cleaned and not cleaned.startswith("#"):
-            return _mask(cleaned[:140])
-    for raw in masked_text.splitlines():
-        cleaned = raw.strip()
-        if cleaned:
-            return _mask(cleaned[:140])
-    return masked_fallback
+def _first_nonempty_line(masked_text: str, fallback: str) -> str:
+    lines = [line.strip() for line in masked_text.splitlines() if line.strip()]
+    body = [line for line in lines if not line.startswith(("#", "%%"))]
+    return next(iter(body or lines), fallback)[:140]
 
 
 def _frontmatter_lines(
@@ -218,8 +206,9 @@ def generate_global_memory_index(
             slices = parse_markdown_slices(
                 doc.memory_id, doc.title, doc.body, default_status=doc.status
             )
-            safe_title = _mask(doc.title)
-            best_summary = _first_nonempty_line(doc.body, safe_title)
+            mask = note_masker(doc.title, doc.body)
+            safe_title = mask(doc.title)
+            best_summary = _first_nonempty_line(mask(active_sections(doc.body)[0]), safe_title)
             pinned_slice_best: tuple[int, str] | None = None
             for s in slices:
                 if s.status != "active":
@@ -239,7 +228,7 @@ def generate_global_memory_index(
                 slice_validated = episode_counts.get((doc.memory_id, slice_key), 0)
                 if sr.pinned:
                     pinned = 1
-                    slice_summary = _first_nonempty_line(s.body, _mask(s.heading))
+                    slice_summary = _first_nonempty_line(mask(s.body), mask(s.heading))
                     if (
                         pinned_slice_best is None
                         or slice_validated > pinned_slice_best[0]
@@ -249,12 +238,18 @@ def generate_global_memory_index(
                         validated = slice_validated
                 elif slice_validated > validated:
                     validated = slice_validated
-                    best_summary = _first_nonempty_line(s.body, _mask(s.heading))
+                    best_summary = _first_nonempty_line(mask(s.body), mask(s.heading))
             if pinned_slice_best is not None:
                 best_summary = pinned_slice_best[1]
             if pinned or validated >= PROMOTION_MIN_VALIDATED_EPISODES:
                 candidates.append(
-                    (pinned, validated, safe_title, rel, _mask(best_summary))
+                    (
+                        pinned,
+                        validated,
+                        safe_title,
+                        mask(rel, reference=True),
+                        best_summary,
+                    )
                 )
 
     candidates.sort(key=lambda item: (-item[0], -item[1], item[2].casefold()))
@@ -281,7 +276,7 @@ def generate_global_memory_index(
     else:
         for pinned, validated, title, rel, summary in candidates:
             badge = "[pinned]" if pinned else f"[validated:{validated}]"
-            entry_lines.append(_mask(f"- {badge} [[{title}]] (`{rel}`): {summary}"))
+            entry_lines.append(f"- {badge} [[{title}]] (`{rel}`): {summary}")
 
     content, retained_count = _bound_sections(
         header_lines,
@@ -312,7 +307,7 @@ def generate_scoped_briefing(
     """Build bounded `Briefings/<scope>.md` (<=120 lines / <=12 KB)."""
     rollups = load_feedback_rollups(settings)
     slug = scope_slug(scope)
-    safe_scope = " ".join(_mask(scope).split()) or slug
+    safe_scope = " ".join(mask_text(scope).split()) or slug
     title_text = f"Briefing: {safe_scope}"
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     root = settings.memory_root
@@ -350,9 +345,10 @@ def generate_scoped_briefing(
                 [doc.title, doc.path, doc.scope_id or "", *doc.projects, *doc.repos]
             ).casefold()
             if needle in haystack:
-                safe_title = _mask(doc.title)
-                summary = _first_nonempty_line(doc.body, safe_title)
-                entry_lines.append(_mask(f"- [[{safe_title}]] (`{rel}`): {summary}"))
+                mask = note_masker(doc.title, doc.body)
+                safe_title = mask(doc.title)
+                summary = _first_nonempty_line(mask(active_sections(doc.body)[0]), safe_title)
+                entry_lines.append(f"- [[{safe_title}]] (`{mask(rel, reference=True)}`): {summary}")
 
     if not entry_lines:
         header_lines.append(f"- No active notes matched scope `{safe_scope}`.")
@@ -385,7 +381,7 @@ def read_briefing(settings: Settings, scope: str | None = None) -> dict[str, Any
         if target.is_file():
             raw = target.read_text(encoding="utf-8")
             content = _bound_markdown(
-                raw.splitlines(),
+                note_masker(raw)(raw).splitlines(),
                 max_lines=MAX_GLOBAL_LINES,
                 max_bytes=MAX_GLOBAL_BYTES,
             )
@@ -402,7 +398,7 @@ def read_briefing(settings: Settings, scope: str | None = None) -> dict[str, Any
     if target.is_file():
         raw = target.read_text(encoding="utf-8")
         content = _bound_markdown(
-            raw.splitlines(),
+            note_masker(raw)(raw).splitlines(),
             max_lines=MAX_SCOPED_LINES,
             max_bytes=MAX_SCOPED_BYTES,
         )

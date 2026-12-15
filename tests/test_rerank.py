@@ -24,7 +24,11 @@ from ai_memory_mcp.service import MemoryService
 
 
 class KeywordReranker:
-    """Deterministic fake: the score is the count of a keyword in the text."""
+    """Deterministic fake: the score grows with the count of a keyword.
+
+    The score is n / (n + 1) for n occurrences, so it is a probability, as
+    from a real backend.
+    """
 
     name = "fake"
 
@@ -34,7 +38,8 @@ class KeywordReranker:
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         self.calls.append((query, list(documents)))
-        return [float(document.casefold().count(self.keyword)) for document in documents]
+        counts = [document.casefold().count(self.keyword) for document in documents]
+        return [count / (count + 1) for count in counts]
 
 
 def _hit(name: str, text: str, *, reasons: list[str] | None = None,
@@ -77,7 +82,7 @@ def test_reranker_reorders_window_and_cuts_to_limit() -> None:
     assert [hit.memory_id for hit in outcome.hits] == ["mem-c", "mem-d", "mem-b"]
     assert outcome.applied is True
     assert outcome.scored == 4
-    assert outcome.hits[0].signals["rerank"] == 3.0
+    assert outcome.hits[0].signals["rerank"] == 0.75
 
 
 def test_ties_keep_first_stage_order() -> None:
@@ -280,7 +285,7 @@ def test_pinned_hit_leads_and_a_single_free_hit_is_scored() -> None:
     assert outcome.applied is True
     assert outcome.scored == 2
     assert outcome.pinned == 1
-    assert outcome.hits[1].signals["rerank"] == 1.0
+    assert outcome.hits[1].signals["rerank"] == 0.5
     assert outcome.hits[0].signals["rerank"] == 0.0
 
 

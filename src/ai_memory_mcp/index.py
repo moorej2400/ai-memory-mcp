@@ -44,7 +44,17 @@ from .text import (
 # Version 15 broadcasts only declared frontmatter identifiers to every chunk,
 # stores the indexed identifiers of each chunk for the reranker, and indexes
 # the parts of compound tokens such as snake_case keys.
-SCHEMA_VERSION = 16
+# Version 17 stores whole identifiers only, keeps each declared identifier on
+# every chunk, separates the identifiers of superseded and archived sections
+# (INELIGIBLE_IDENTIFIER_PRIORITY), and omits a copied claim (own_preface).
+SCHEMA_VERSION = 17
+# The identity priority of an identifier that the frontmatter declares or an
+# active section holds. Lower values are the memory ID, the path, the title,
+# the file name, and the aliases.
+IDENTIFIER_ALIAS_PRIORITY = 4
+# An identifier that only a superseded or archived section, or another
+# frontmatter field, holds. A recall of active notes does not use it.
+INELIGIBLE_IDENTIFIER_PRIORITY = 5
 _VECTOR_ITEM = struct.Struct("<He")
 _REPOSITORY_SCOPE_KINDS = frozenset({"repo", "repository"})
 
@@ -252,7 +262,14 @@ def _scope_alias_rows(document: MemoryDocument) -> list[tuple[str, str, str]]:
     ]
 
 
-def _identity_alias_rows(document: MemoryDocument) -> list[tuple[str, str, int]]:
+def _identity_alias_rows(
+    document: MemoryDocument, eligible_identifiers: set[str]
+) -> list[tuple[str, str, int]]:
+    """Return the identities of a note.
+
+    ``eligible_identifiers`` holds the case-folded identifiers that can
+    select the note in a recall of active notes.
+    """
     relative_path = document.path.split("/", 1)[-1]
     candidates = (
         (document.memory_id, 0),
@@ -261,7 +278,15 @@ def _identity_alias_rows(document: MemoryDocument) -> list[tuple[str, str, int]]
         (document.title, 2),
         (Path(document.path).stem, 3),
         *((alias, 3) for alias in document.aliases),
-        *((identifier, 4) for identifier in document.identifiers),
+        *(
+            (
+                identifier,
+                IDENTIFIER_ALIAS_PRIORITY
+                if identifier.casefold() in eligible_identifiers
+                else INELIGIBLE_IDENTIFIER_PRIORITY,
+            )
+            for identifier in (*document.identifiers, *document.declared_identifiers)
+        ),
     )
     priorities: dict[str, int] = {}
     for value, priority in candidates:
@@ -326,10 +351,6 @@ def _insert_document(
             "superseded_by": document.superseded_by,
         },
     )
-    connection.executemany(
-        "INSERT INTO document_identity_aliases VALUES (?, ?, ?)",
-        _identity_alias_rows(document),
-    )
     # Compact aliases keep scoped misses off document bodies and JSON fields.
     connection.executemany(
         "INSERT INTO document_scope_aliases VALUES (?, ?, ?)",
@@ -379,8 +400,13 @@ def _insert_document(
     # whole document, so every chunk keeps them searchable, as in schema v11.
     # Other frontmatter values name other notes or sources. Only the first
     # chunk has supersedes, aliases, and repos. Provenance is not indexed.
+    # A superseded or archived section does not count as the body here, so an
+    # identifier that only such a section repeats stays on the active chunks.
     body_identifiers = {
-        identifier.casefold() for identifier in query_identifiers(document.body)
+        identifier.casefold()
+        for chunk in chunks
+        if chunk.slice_status not in {"superseded", "archived"}
+        for identifier in query_identifiers(f"{chunk.heading}\n{chunk.text}")
     }
     document_identifiers = {
         identifier
@@ -392,6 +418,19 @@ def _insert_document(
         )
         if identifier and identifier.casefold() not in body_identifiers
     }
+    eligible_identifiers = {
+        identifier.casefold()
+        for identifier in (
+            *body_identifiers,
+            *document_identifiers,
+            *document.declared_identifiers,
+            *frontmatter_identifiers,
+        )
+    }
+    connection.executemany(
+        "INSERT INTO document_identity_aliases VALUES (?, ?, ?)",
+        _identity_alias_rows(document, eligible_identifiers),
+    )
     for chunk in chunks:
         chunk_identifiers = set(
             query_identifiers(f"{chunk.heading}\n{chunk.text}")
@@ -399,7 +438,8 @@ def _insert_document(
         chunk_identifiers.update(document_identifiers)
         if chunk.ordinal == 0:
             chunk_identifiers.update(frontmatter_identifiers)
-        identifiers = " ".join(sorted(chunk_identifiers))
+        # One identifier on each line, because an identifier can have spaces.
+        identifiers = "\n".join(sorted(chunk_identifiers))
         connection.execute(
             "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -465,38 +505,35 @@ def _remove_document(connection: sqlite3.Connection, memory_id: str) -> None:
     connection.execute("DELETE FROM documents WHERE memory_id = ?", (memory_id,))
 
 
-def current_index_path(settings: Settings) -> Path | None:
+def current_index_path(settings: Settings, *, any_schema: bool = False) -> Path | None:
+    """Return the published Markdown index, or None.
+
+    A build can fail or stop after it wrote a snapshot, so a snapshot that is
+    not published never counts. With ``any_schema``, the index of an earlier
+    release also counts. Its note IDs, paths, and metadata stay correct during
+    an upgrade.
+    """
     from .generation import generation_component_path
 
-    generated = generation_component_path(settings, "markdown_snapshot")
-    if generated is not None and _schema_matches(generated):
-        return generated
-    if settings.pointer_path.exists():
-        try:
-            payload = json.loads(settings.pointer_path.read_text(encoding="utf-8"))
-            candidate = settings.state_dir / payload["snapshot"]
-            if candidate.exists() and _schema_matches(candidate):
-                return candidate
-        except (json.JSONDecodeError, KeyError, OSError):
-            pass
-    snapshots = sorted(settings.state_dir.glob("index-*.sqlite"), reverse=True)
-    return next((path for path in snapshots if _schema_matches(path)), None)
+    candidates = [generation_component_path(settings, "markdown_snapshot")]
+    try:
+        pointer = json.loads(settings.pointer_path.read_text(encoding="utf-8"))
+        candidates.append(settings.state_dir / pointer["snapshot"])
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    return next(
+        (
+            path
+            for path in candidates
+            if path is not None and path.is_file() and (any_schema or index_schema_matches(path))
+        ),
+        None,
+    )
 
 
 def index_schema_matches(path: Path) -> bool:
     """Return whether a Markdown index snapshot uses the current schema."""
-    return _schema_matches(path)
-
-
-def _schema_matches(path: Path) -> bool:
-    try:
-        with _connect(path, read_only=True) as connection:
-            row = connection.execute(
-                "SELECT value FROM metadata WHERE key = 'schema_version'"
-            ).fetchone()
-            return bool(row and int(row["value"]) == SCHEMA_VERSION)
-    except (OSError, sqlite3.DatabaseError, TypeError, ValueError):
-        return False
+    return _index_metadata_value(path, "schema_version") == str(SCHEMA_VERSION)
 
 
 def _index_metadata_value(path: Path, key: str) -> str | None:
@@ -532,10 +569,11 @@ def _build_index(
         current = current_index_path(settings)
         provider_started = time.perf_counter()
         configured_provider = settings.embedding_provider
+        previous = current_index_path(settings, any_schema=True)
         if (
-            current
+            previous
             and configured_provider.casefold() == "auto"
-            and _index_metadata_value(current, "embedding_provider") == "model2vec"
+            and _index_metadata_value(previous, "embedding_provider") == "model2vec"
         ):
             # A missing model cache must not turn one-note incremental sync
             # into a full hashed-vector rebuild of an existing model2vec index.
@@ -618,7 +656,7 @@ def _build_index(
                 }
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         snapshot = settings.state_dir / f"index-{stamp}-{os.getpid()}.sqlite"
-        if current and not force and _schema_matches(current):
+        if current and not force and index_schema_matches(current):
             # SQLite backup produces a consistent new snapshot while preserving
             # every previously published snapshot for recovery and comparison.
             with _connect(current, read_only=True) as source, _connect(snapshot) as target:
@@ -796,7 +834,8 @@ def _build_index(
             if integrity != "ok":
                 raise RuntimeError(f"SQLite integrity check failed: {integrity}")
             connection.execute("VACUUM")
-        if publish_pointer:
+        # A snapshot with a missing note would hide its ID from the duplicate check.
+        if publish_pointer and not parse_errors:
             _publish_index_pointer(settings, snapshot)
     return {
         "snapshot": str(snapshot),
@@ -938,13 +977,34 @@ class MemoryIndex:
             }
         return current != indexed
 
+    def sources(self, memory_ids: list[str]) -> dict[str, tuple[str, str, str]]:
+        """Return the title, the path, and the body of each indexed note."""
+        with self.connection() as connection:
+            return {
+                str(row["memory_id"]): (str(row["title"]), str(row["path"]), str(row["body"]))
+                for row in connection.execute(
+                    "SELECT memory_id, title, path, body FROM documents WHERE memory_id IN ("
+                    + ", ".join("?" for _ in memory_ids)
+                    + ")",
+                    memory_ids,
+                )
+            }
+
     def document(
         self,
         identity: str,
         scope: ScopeFilter | None = None,
         *,
         excluded_source_ids: tuple[str, ...] = (),
+        eligible_identifiers_only: bool = False,
     ) -> dict[str, object] | None:
+        """Return the document with an identity, or None.
+
+        An identity is a memory ID, a path, a title, a file name, an alias,
+        or an identifier that occurs in the note. With
+        ``eligible_identifiers_only``, an identifier counts only when the
+        frontmatter declares it or an active section holds it.
+        """
         where, parameters = scope_sql(
             scope or ScopeFilter(status=""),
             excluded_source_ids=excluded_source_ids,
@@ -959,12 +1019,18 @@ class MemoryIndex:
                 f"""
                 SELECT d.* FROM document_identity_aliases i
                 JOIN documents d USING(memory_id)
-                WHERE i.identity = ? COLLATE NOCASE
+                WHERE i.identity = ? COLLATE NOCASE AND i.priority <= ?
                 {scope_clause}
                 ORDER BY i.priority, length(d.path)
                 LIMIT 1
                 """,
-                (identity, *parameters),
+                (
+                    identity,
+                    IDENTIFIER_ALIAS_PRIORITY
+                    if eligible_identifiers_only
+                    else INELIGIBLE_IDENTIFIER_PRIORITY,
+                    *parameters,
+                ),
             ).fetchone()
         return decode_document(row) if row else None
 

@@ -256,6 +256,22 @@ class ArtifactSearch:
         return [self._search_hit(row, query=query) for row in rows]
 
     @query_stage("artifact_identity")
+    def sources(self, artifact_ids: list[str]) -> dict[str, tuple[str, str, str]]:
+        """Return the title, the URI, and the complete text of each artifact."""
+        with self._connection() as connection:
+            return {
+                str(row["artifact_id"]): (
+                    str(row["title"]),
+                    artifact_uri(str(row["entity"]), str(row["artifact_id"])),
+                    str(row["text_content"]),
+                )
+                for row in connection.execute(
+                    "SELECT artifact_id, entity, title, text_content FROM artifacts "
+                    f"WHERE artifact_id IN ({', '.join('?' for _ in artifact_ids)})",
+                    artifact_ids,
+                )
+            }
+
     def find_identity(
         self,
         identity: str,

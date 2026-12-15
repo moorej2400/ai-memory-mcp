@@ -35,6 +35,7 @@ import re
 import shutil
 import sqlite3
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -751,6 +752,7 @@ def _mean(values: list[float]) -> float | None:
 def summarize(rows: list[dict[str, Any]], system: str) -> dict[str, Any]:
     answerable = [r[system] for r in rows if r["kind"] == "answerable"]
     no_answer = [r[system] for r in rows if r["kind"] == "no_answer"]
+    restricted = [r[system] for r in rows if r["kind"] == "restricted"]
     superseded = [r[system] for r in rows if r.get("superseded")]
     latencies = [r[system]["latency_ms"] for r in rows if "latency_ms" in r[system]]
     return {
@@ -762,6 +764,17 @@ def summarize(rows: list[dict[str, Any]], system: str) -> dict[str, Any]:
         "answered_rate": _mean([1.0 if r.get("answered") else 0.0 for r in answerable]),
         "answered_precision": _mean(
             [1.0 if r.get("top1_grade", 0) >= 1 else 0.0 for r in answerable if r.get("answered")]
+        ),
+        # Diagnostic, not gated: answered answerable cases whose first result
+        # has grade 2, over all answered cases. An answered no-answer case and
+        # an answered restricted case are false answers.
+        "strict_answer_precision": _mean(
+            [
+                1.0 if r.get("top1_grade", 0) >= 2 else 0.0
+                for r in answerable
+                if r.get("answered")
+            ]
+            + [0.0 for r in (*no_answer, *restricted) if r.get("answered")]
         ),
         "no_answer_cases": len(no_answer),
         "no_answer_accuracy": _mean([1.0 if r["no_answer_ok"] else 0.0 for r in no_answer]),
@@ -808,6 +821,142 @@ def _system_case(
     return result
 
 
+class _RerankCapture:
+    """Wrap ``rerank_hits`` and keep the scores of the last reranker window.
+
+    The capture reads the reranker probability of each item in the window,
+    in first-stage order, and the pinned and anchored flags. It does not
+    change the result.
+    """
+
+    def __init__(self, original: Any) -> None:
+        self.original = original
+        self.window: list[dict[str, Any]] | None = None
+
+    def __call__(self, query: str, hits: Any, reranker: Any, **kwargs: Any) -> Any:
+        from .rerank import is_anchored, is_pinned
+        from .retrieval import _clamp_log_odds, log_odds
+
+        outcome = self.original(query, hits, reranker, **kwargs)
+        depth = int(kwargs.get("depth") or 0)
+        final = {id(hit): position for position, hit in enumerate(outcome.hits, start=1)}
+        window: list[dict[str, Any]] = []
+        for position, hit in enumerate(list(hits)[:depth], start=1):
+            score = hit.signals.get("rerank")
+            odds = None
+            if score is not None and math.isfinite(float(score)):
+                # A probability of 0 or 1 has the limit of the union scores,
+                # because JSON has no infinite number.
+                odds = round(_clamp_log_odds(log_odds(float(score))), 6)
+            window.append(
+                {
+                    "first_stage_rank": position,
+                    "final_rank": final.get(id(hit)),
+                    "memory_id": hit.memory_id,
+                    "evidence_class": hit.evidence_class,
+                    "score": None if score is None else float(score),
+                    "log_odds": odds,
+                    "pinned": is_pinned(hit),
+                    "anchored": is_anchored(hit),
+                }
+            )
+        self.window = window
+        return outcome
+
+
+def _dev_score_record(
+    case: dict[str, Any],
+    row: dict[str, Any],
+    response: Any,
+    window: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Return the score dump record of one dev case."""
+    diagnostics = dict(getattr(response, "_diagnostics", None) or {})
+    production = row["production"]
+    return {
+        "id": case["id"],
+        "category": row["category"],
+        "kind": row["kind"],
+        "query": case["query"],
+        "scope": dict(case.get("scope") or {}),
+        "status": response.status,
+        "top1_grade": production.get("top1_grade"),
+        "rr": production.get("rr"),
+        "ndcg_at_10": production.get("ndcg_at_10"),
+        "top": production.get("top"),
+        "route": diagnostics.get("route"),
+        "answerability": diagnostics.get("answerability"),
+        "second_stage_rerank": diagnostics.get("second_stage_rerank"),
+        "rerank_window": window,
+    }
+
+
+def check_dump_path(path: Path) -> None:
+    """Raise ValueError when a score dump must not be written to ``path``.
+
+    The dump holds the queries of the cases, and private cases are possible.
+    Thus the path must be new, and Git must not track it. In a Git work
+    tree, the path must be ignored, so that no one commits the dump. A path
+    below a ".git" entry is in a work tree, also when Git does not run. The
+    check then fails, because only Git can tell if the path is safe.
+    """
+    if path.exists() or path.is_symlink():
+        raise ValueError(f"the score dump path exists: {path}. Give a new path.")
+    # A symbolic link in the path can lead into a repository.
+    resolved = path.absolute().parent.resolve() / path.name
+    parent = resolved.parent
+    while not parent.is_dir():
+        parent = parent.parent
+    target = str(resolved)
+
+    def git(*arguments: str) -> int | None:
+        try:
+            return subprocess.run(
+                ["git", "-C", str(parent), *arguments],
+                capture_output=True, check=False, timeout=30,
+            ).returncode
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    in_repository = any((folder / ".git").exists() for folder in (parent, *parent.parents))
+    if git("rev-parse", "--is-inside-work-tree") != 0:
+        if not in_repository:
+            return
+        raise ValueError(
+            f"Git cannot check the score dump path: {path}. "
+            "Give a path outside the repository."
+        )
+    tracked = git("ls-files", "--error-unmatch", "--", target)
+    if tracked == 0:
+        raise ValueError(f"Git tracks the score dump path: {path}.")
+    if tracked != 1:
+        raise ValueError(f"Git cannot check the score dump path: {path}.")
+    if git("check-ignore", "--quiet", "--", target) != 0:
+        raise ValueError(
+            f"Git does not ignore the score dump path: {path}. "
+            "Give a path outside the repository or in benchmarks/runs/."
+        )
+
+
+def _json_numbers(value: Any) -> Any:
+    """Return ``value`` with null in place of each number that JSON cannot hold."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _json_numbers(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_numbers(item) for item in value]
+    return value
+
+
+def _write_score_dump(path: Path, payload: dict[str, Any]) -> None:
+    """Write a score dump to a new file. An existing file raises FileExistsError."""
+    text = json.dumps(_json_numbers(payload), indent=1, default=str, allow_nan=False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(text + "\n")
+
+
 def _case_kind(case: dict[str, Any]) -> str:
     if case.get("no_answer"):
         return "no_answer"
@@ -827,10 +976,20 @@ def run_evaluation(
     contract_sha256: str | None = None,
     mode: str = "fixture",
     reranker: str = "none",
+    dump_dev_scores: Path | None = None,
 ) -> dict[str, Any]:
-    """Run production recall and the BM25 baseline over one corpus."""
+    """Run production recall and the BM25 baseline over one corpus.
+
+    With ``dump_dev_scores``, the run also writes the answer score parts of
+    each dev case to that JSON file: the first-stage score parts, the union
+    parts, and the reranker score of each item in the reranker window. The
+    file never holds a holdout case.
+    """
+    from . import service as service_module
     from .service import MemoryService
 
+    if dump_dev_scores is not None:
+        check_dump_path(dump_dev_scores)
     payload = load_cases(cases_path)
     cases = payload["cases"]
     started = time.perf_counter()
@@ -844,7 +1003,14 @@ def run_evaluation(
             restricted_canaries=payload.get("restricted_canaries", []),
             reranker=reranker,
         )
-        with fixed_ranking_clock():
+        capture = _RerankCapture(service_module.rerank_hits)
+        dump_rows: list[dict[str, Any]] = []
+        with ExitStack() as stack:
+            stack.enter_context(fixed_ranking_clock())
+            if dump_dev_scores is not None:
+                stack.enter_context(
+                    mock.patch.object(service_module, "rerank_hits", capture)
+                )
             service = MemoryService(world.settings)
             sync = service.sync()
             if not sync.ok:
@@ -855,6 +1021,7 @@ def run_evaluation(
             try:
                 for case in cases:
                     scope = dict(case.get("scope") or {})
+                    capture.window = None
                     query_started = time.perf_counter()
                     response = service.recall(case["query"], limit=RESULT_DEPTH, **scope)
                     latency = (time.perf_counter() - query_started) * 1000
@@ -882,6 +1049,10 @@ def run_evaluation(
                         ),
                     }
                     rows.append(row)
+                    if dump_dev_scores is not None and case["split"] == "dev":
+                        dump_rows.append(
+                            _dev_score_record(case, row, response, capture.window)
+                        )
             finally:
                 baseline.close()
             # Briefings write nothing with write=False, so they run after recall.
@@ -892,6 +1063,18 @@ def run_evaluation(
         corpus["index_chunks"] = sync.index.chunks if sync.index else 0
 
     systems = summarize_systems(rows)
+    if dump_dev_scores is not None:
+        _write_score_dump(
+            dump_dev_scores,
+            {
+                "schema_version": 1,
+                "split": "dev",
+                "embedding_provider": embedding_provider,
+                "reranker": reranker,
+                "contract_sha256": contract_sha256,
+                "cases": dump_rows,
+            },
+        )
     return {
         "schema_version": SCHEMA_VERSION,
         "label": label,
@@ -1299,7 +1482,8 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
         f"{len(report['cases'])} cases, {report['elapsed_seconds']} s)",
         "",
         f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@5':>8}{'nDCG@10':>9}"
-        f"{'answered':>9}{'ans-prec':>9}{'no-ans':>8}{'leaks':>7}{'p50 ms':>9}{'p95 ms':>9}",
+        f"{'answered':>9}{'ans-prec':>9}{'strict':>8}{'no-ans':>8}{'leaks':>7}"
+        f"{'p50 ms':>9}{'p95 ms':>9}",
     ]
     for system in ("production", "bm25"):
         for split in (*SPLITS, "all"):
@@ -1309,6 +1493,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
                 f"{_fmt(values['recall_at_5']):>8}{_fmt(values['ndcg_at_10']):>9}"
                 f"{_fmt(values.get('answered_rate')):>9}"
                 f"{_fmt(values.get('answered_precision')):>9}"
+                f"{_fmt(values.get('strict_answer_precision')):>8}"
                 f"{_fmt(values['no_answer_accuracy']):>8}{values['restricted_leaks']:>7}"
                 f"{_fmt(values['latency_p50_ms']):>9}{_fmt(values['latency_p95_ms']):>9}"
             )
@@ -1481,6 +1666,17 @@ def main(argv: list[str] | None = None) -> int:
             "The qwen reranker needs the optional rerank-mlx extra and Apple Silicon."
         ),
     )
+    parser.add_argument(
+        "--dump-dev-scores",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write the answer score parts of each dev case to PATH. "
+            "The file holds no holdout case. The path must be new, and Git must "
+            "not track it or be able to add it."
+        ),
+    )
     parser.add_argument("--cases", type=Path, help="Private mode: graded cases file.")
     parser.add_argument("--vault", type=Path, help="Private mode: Markdown vault directory.")
     parser.add_argument("--artifact-db", type=Path,
@@ -1509,6 +1705,7 @@ def main(argv: list[str] | None = None) -> int:
                 label=args.label,
                 mode="private",
                 reranker=args.reranker,
+                dump_dev_scores=args.dump_dev_scores,
             )
         else:
             digest = verify_contract(root)
@@ -1520,8 +1717,9 @@ def main(argv: list[str] | None = None) -> int:
                 label=args.label,
                 contract_sha256=digest,
                 reranker=args.reranker,
+                dump_dev_scores=args.dump_dev_scores,
             )
-    except (RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     comparison_warning = ""

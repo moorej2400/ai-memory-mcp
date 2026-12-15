@@ -333,7 +333,10 @@ def test_no_answer_returns_best_effort_leads(
     assert packet.status == "no_answer"
     assert packet.evidence, "low-confidence recall must still return leads"
     assert packet.citations
-    assert any("best-effort" in warning for warning in packet.warnings)
+    assert packet.warnings[-1] == (
+        "The server cannot confirm that this evidence answers the query. "
+        "Read it before you decide that memory has no answer."
+    )
 
 
 def test_candidate_limits_count_documents_not_repeated_chunks(

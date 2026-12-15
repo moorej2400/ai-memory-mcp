@@ -196,7 +196,7 @@ def _existing_identity_paths(
             graph_path=resolved_state / "graph.json",
             primary_source_id=primary_source_id,
         )
-        index_path = current_index_path(probe_settings)
+        index_path = current_index_path(probe_settings, any_schema=True)
 
     if index_path is not None and index_path.is_file():
         collisions: list[str] = []

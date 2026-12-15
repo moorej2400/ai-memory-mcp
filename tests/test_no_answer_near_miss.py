@@ -279,8 +279,7 @@ def test_formal_identifiers_of_a_query(query: str, expected: list[str]) -> None:
 def test_a_formal_identifier_matches_its_common_forms(
     identifier: str, text: str, present: bool
 ) -> None:
-    tokens = retrieval._document_vocabulary(text)[0]
-    assert retrieval._formal_identifier_present(identifier, tokens, text.casefold()) is present
+    assert retrieval._formal_identifier_present(identifier, text.casefold()) is present
 
 
 def test_an_absent_formal_identifier_vetoes_the_answer(
@@ -302,10 +301,21 @@ def test_an_exact_phrase_answers_below_the_threshold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(retrieval, "ANSWER_SCORE_THRESHOLD", 99.0)
-    packet = _service(tmp_path).engine.search("the local queue listens on port 7400")
+    packet = _service(tmp_path).engine.search('"the local queue listens on port 7400"')
     assert packet.results[0].memory_id == "proj-gantry-readme"
     assert packet.diagnostics["answerability"]["exact"] is True
     assert packet.answer_status == "answered"
+
+
+def test_a_long_phrase_without_quotes_uses_the_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # More than three plain words can be a question without a mark, so the
+    # exact phrase match keeps rank 1 but does not answer alone.
+    monkeypatch.setattr(retrieval, "ANSWER_SCORE_THRESHOLD", 99.0)
+    packet = _service(tmp_path).engine.search("the local queue listens on port 7400")
+    assert packet.results[0].memory_id == "proj-gantry-readme"
+    assert packet.answer_status == "no_answer"
 
 
 def test_the_answer_score_does_not_change_the_ranking_status(
@@ -520,7 +530,7 @@ def test_an_exact_match_does_not_read_document_frequencies(
         raise AssertionError("the exact path must not read document frequencies")
 
     monkeypatch.setattr(retrieval.RetrievalEngine, "_query_term_idf", fail)
-    packet = service.engine.search("the local queue listens on port 7400")
+    packet = service.engine.search('"the local queue listens on port 7400"')
     assert packet.diagnostics["answerability"]["exact"] is True
     assert packet.diagnostics["answerability"]["score"] is None
     assert packet.answer_status == "answered"

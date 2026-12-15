@@ -16,12 +16,21 @@ Read [artifact-distillation.md](references/artifact-distillation.md) before you 
 ## Startup Context and Recall
 
 1. At the start of a substantive task, call `memory_briefing` for global or scoped context.
-2. When prior knowledge can help, call `memory_recall` with the narrowest known filter.
-3. Check `execution` before you interpret `result_kind` in response version 2.
-4. Before you act on a ranked lead, call `memory_read` to inspect the full Markdown note or slice.
-5. When a result cites an `artifact://` URI, call `memory_artifact_read` to read ordered raw context.
-6. If the MCP server is unavailable, search canonical Markdown directly.
-7. State that fallback in the reply.
+2. When prior knowledge can help, call `memory_recall` without a filter.
+3. Add a filter only when the first result set is too wide.
+   - A `repository` or `project` filter finds only the notes that declare that value.
+   - A note filter searches only notes. A raw artifact filter searches only raw artifacts. Do not combine the two kinds.
+4. Check `execution` before you interpret `result_kind` in response version 2.
+5. Read the evidence before you read `status`.
+   - `answered` means that the first result probably answers the query.
+   - `no_answer` with evidence means that the server cannot confirm the answer. The answer can still be there.
+   - Only an empty result from a complete recall means that nothing was found within the filters.
+6. Before you act on a ranked lead, call `memory_read` to inspect the full Markdown note or slice.
+   - `memory_read` returns unmasked text. Do not copy a secret value into a reply.
+7. Set `include_secrets` only when the user asks for the value of a secret.
+8. When a result cites an `artifact://` URI, call `memory_artifact_read` to read ordered raw context.
+9. If the MCP server is unavailable, search canonical Markdown directly.
+10. State that fallback in the reply.
 
 ## Verification and Feedback
 

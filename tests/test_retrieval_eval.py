@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import subprocess
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -244,6 +245,214 @@ def test_answered_precision_counts_answered_answerable_cases_only() -> None:
     assert summary["no_answer_accuracy"] == 0.0
     none_answered = E.summarize([_precision_row("answerable", False, 2)], "production")
     assert none_answered["answered_precision"] is None
+
+
+def test_strict_answer_precision_counts_false_answers_on_no_answer_cases() -> None:
+    rows = [
+        _precision_row("answerable", True, 2),
+        _precision_row("answerable", True, 1),
+        _precision_row("answerable", False, 2),
+        _precision_row("no_answer", True),
+        _precision_row("no_answer", False),
+    ]
+    summary = E.summarize(rows, "production")
+    # One grade-2 answer over three answers: two answerable, one false.
+    assert summary["strict_answer_precision"] == pytest.approx(1 / 3, abs=1e-4)
+    assert summary["answered_precision"] == pytest.approx(1.0)
+    nothing = E.summarize([_precision_row("no_answer", False)], "production")
+    assert nothing["strict_answer_precision"] is None
+    # A diagnostic metric: the gate does not use it.
+    assert "strict_answer_precision" not in E.HEADLINE_METRICS
+
+
+def test_strict_answer_precision_counts_an_answered_restricted_case() -> None:
+    rows = [_precision_row("answerable", True, 2), _precision_row("restricted", True)]
+    assert E.summarize(rows, "production")["strict_answer_precision"] == pytest.approx(0.5)
+
+
+def _write_small_vault(vault: Path) -> None:
+    (vault / "Notes").mkdir(parents=True)
+    for slug, title, body in (
+        ("widget-port", "Widget Port", "The widget service listens on port 6123."),
+        ("gadget-cache", "Gadget Cache", "The gadget cache keeps entries for ten minutes."),
+    ):
+        (vault / "Notes" / f"{title}.md").write_text(
+            f"---\nmemory_id: mem-{slug}\ntitle: {title}\nstatus: active\n---\n\n"
+            f"# {title}\n\n{body}\n",
+            encoding="utf-8",
+        )
+
+
+def test_dev_score_dump_holds_dev_cases_only(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _write_small_vault(vault)
+    cases = tmp_path / "cases.json"
+    cases.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "id": "dev-port", "category": "paraphrase", "split": "dev",
+                        "query": "which port does the widget service use?",
+                        "relevant": [{"id": "mem-widget-port", "grade": 2}],
+                    },
+                    {
+                        "id": "holdout-cache", "category": "paraphrase", "split": "holdout",
+                        "query": "how long does the gadget cache keep entries?",
+                        "relevant": [{"id": "mem-gadget-cache", "grade": 2}],
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    dump = tmp_path / "dumps" / "dev-scores.json"
+    report = E.run_evaluation(cases_path=cases, vault=vault, dump_dev_scores=dump)
+    assert {row["id"] for row in report["cases"]} == {"dev-port", "holdout-cache"}
+    payload = json.loads(dump.read_text(encoding="utf-8"))
+    assert payload["split"] == "dev"
+    assert [row["id"] for row in payload["cases"]] == ["dev-port"]
+    record = payload["cases"][0]
+    assert record["status"] in {"answered", "no_answer"}
+    assert record["answerability"]["decision"]
+    # Without a reranker, the dump has no reranker window.
+    assert record["rerank_window"] is None
+
+
+def test_rerank_capture_records_the_window_scores() -> None:
+    from ai_memory_mcp.models import SearchHit
+    from ai_memory_mcp.rerank import rerank_hits
+
+    class Fixed:
+        name = "fixed"
+
+        def score(self, query: str, documents: list[str]) -> list[float]:
+            return [0.9 if "best" in document else 0.2 for document in documents]
+
+    def hit(memory_id: str, text: str, reasons: list[str] | None = None) -> SearchHit:
+        return SearchHit(
+            memory_id=memory_id, source_id="core", path=f"{memory_id}.md",
+            title=memory_id, heading="", text=text, score=1.0, ranks={"lexical": 1},
+            signals={}, reasons=list(reasons or []),
+        )
+
+    hits = [
+        hit("a", "plain"),
+        hit("b", "best"),
+        hit("c", "plain", ["exact identifier: AB-12"]),
+    ]
+    capture = E._RerankCapture(rerank_hits)
+    outcome = capture("q", hits, Fixed(), depth=20, limit=2)
+    assert [item.memory_id for item in outcome.hits] == ["c", "b"]
+    window = {row["memory_id"]: row for row in capture.window or []}
+    assert window["b"]["score"] == pytest.approx(0.9)
+    assert window["b"]["final_rank"] == 2
+    assert window["c"]["pinned"] is True
+    assert window["a"]["final_rank"] is None
+    assert window["a"]["log_odds"] == pytest.approx(-1.386294, abs=1e-5)
+
+
+def test_the_capture_and_the_dump_hold_only_json_numbers(tmp_path: Path) -> None:
+    from ai_memory_mcp.models import SearchHit
+    from ai_memory_mcp.rerank import rerank_hits
+
+    class Extreme:
+        name = "fixed"
+
+        def score(self, query: str, documents: list[str]) -> list[float]:
+            return [1.0 if "best" in document else 0.0 for document in documents]
+
+    hits = [
+        SearchHit(memory_id=name, source_id="core", path=f"{name}.md", title=name,
+                  heading="", text=text, score=1.0, ranks={"lexical": 1})
+        for name, text in (("a", "plain"), ("b", "best"))
+    ]
+    capture = E._RerankCapture(rerank_hits)
+    capture("q", hits, Extreme(), depth=20, limit=2)
+    path = tmp_path / "dump.json"
+    E._write_score_dump(
+        path, {"window": capture.window, "other": [float("inf"), float("-inf"), float("nan")]}
+    )
+
+    def reject(value: str) -> None:
+        raise AssertionError(f"not a JSON number: {value}")
+
+    payload = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject)
+    assert [row["log_odds"] for row in payload["window"]] == [-50.0, 50.0]
+    assert payload["other"] == [None, None, None]
+
+
+def test_the_dump_never_overwrites_a_file(tmp_path: Path) -> None:
+    existing = tmp_path / "scores.json"
+    existing.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError, match="exists"):
+        E.check_dump_path(existing)
+    link = tmp_path / "link.json"
+    link.symlink_to(tmp_path / "absent.json")
+    with pytest.raises(ValueError, match="exists"):
+        E.check_dump_path(link)
+    with pytest.raises(FileExistsError):
+        E._write_score_dump(existing, {})
+    assert existing.read_text(encoding="utf-8") == "keep"
+    E.check_dump_path(tmp_path / "new" / "scores.json")
+
+
+def test_the_dump_refuses_a_tracked_or_committable_path(tmp_path: Path) -> None:
+    def git(*arguments: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *arguments], check=True,
+                       capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / ".gitignore").write_text("runs/\n", encoding="utf-8")
+    tracked = tmp_path / "baseline.json"
+    tracked.write_text("{}", encoding="utf-8")
+    git("add", "baseline.json")
+    tracked.rename(tmp_path / "moved.json")
+    # The file is absent, but Git still tracks the path.
+    with pytest.raises(ValueError, match="Git"):
+        E.check_dump_path(tracked)
+    # Git could commit this new file.
+    with pytest.raises(ValueError, match="Git"):
+        E.check_dump_path(tmp_path / "scores.json")
+    E.check_dump_path(tmp_path / "runs" / "scores.json")
+
+
+@pytest.mark.parametrize("failure", ("missing", "timeout", "error"))
+def test_the_dump_check_fails_closed_without_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    def run(*arguments, **options):
+        if failure == "missing":
+            raise FileNotFoundError("git")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("git", 30)
+        return subprocess.CompletedProcess(arguments, 128)
+
+    repository = tmp_path / "repository"
+    (repository / ".git").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(repository)
+    monkeypatch.setattr(E.subprocess, "run", run)
+    for path in (repository / "new.json", repository / "runs" / "new.json",
+                 tmp_path / "link" / "new.json"):
+        with pytest.raises(ValueError, match="Git cannot check"):
+            E.check_dump_path(path)
+    E.check_dump_path(tmp_path / "outside" / "new.json")
+
+
+def test_the_command_refuses_an_existing_dump_before_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    existing = tmp_path / "scores.json"
+    existing.write_text("keep", encoding="utf-8")
+    vault = tmp_path / "vault"
+    _write_small_vault(vault)
+    cases = tmp_path / "cases.json"
+    cases.write_text('{"cases": []}', encoding="utf-8")
+    code = E.main(["--cases", str(cases), "--vault", str(vault),
+                   "--dump-dev-scores", str(existing)])
+    assert code == 2
+    assert "exists" in capsys.readouterr().err
+    assert existing.read_text(encoding="utf-8") == "keep"
 
 
 def test_answered_precision_is_a_guarded_headline_metric() -> None:

@@ -6,8 +6,8 @@
         "dev.active_first_rate": 0.8,
         "dev.answered_precision": 0.8235,
         "dev.answered_rate": 0.9917,
-        "dev.mrr_at_10": 0.8036,
-        "dev.ndcg_at_10": 0.8389,
+        "dev.mrr_at_10": 0.8023,
+        "dev.ndcg_at_10": 0.8382,
         "dev.no_answer_accuracy": 0.0091,
         "dev.recall_at_5": 0.9028,
         "holdout.active_first_rate": 0.7778,
@@ -191,15 +191,15 @@
         "dev.no_answer_accuracy": 0.9955,
         "dev.recall_at_5": 0.9722,
         "holdout.active_first_rate": 1.0,
-        "holdout.answered_precision": 0.9787,
-        "holdout.answered_rate": 0.2848,
+        "holdout.answered_precision": 0.9778,
+        "holdout.answered_rate": 0.2727,
         "holdout.mrr_at_10": 0.8823,
         "holdout.ndcg_at_10": 0.8902,
         "holdout.no_answer_accuracy": 0.96,
         "holdout.recall_at_5": 0.9424
       },
-      "label": "lookup-rule-qwen-noisyor-k217",
-      "recorded_at": "2026-12-14T17:44:54.750760+00:00"
+      "label": "review-fixes-qwen",
+      "recorded_at": "2026-12-15T11:35:03.896624+00:00"
     }
   },
   "reranker": "qwen",

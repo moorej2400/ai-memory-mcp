@@ -12,7 +12,10 @@ def index_main() -> None:
     parser = argparse.ArgumentParser(description="Build the derived AI-memory index")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(build_index(Settings.from_env(), force=args.force), indent=2))
+    result = build_index(Settings.from_env(), force=args.force)
+    print(json.dumps(result, indent=2))
+    if result["parse_errors"]:
+        raise SystemExit(1)
 
 
 def sync_main() -> None:

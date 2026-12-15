@@ -28,10 +28,11 @@ Existing records remain on disk.
 
 ## Protect the records
 
-The private log contains the original query, scope arguments, evidence text, citations, and returned relationships.
+The log masks secret-like values in each record, also when the request sets `include_secrets`.
+The private log contains the query, scope arguments, evidence text, citations, and returned relationships.
 Ordered artifact reads can include source payloads when the caller requests those payloads.
-Queries and results can contain private information or credentials.
-The private log does not redact these values.
+Queries and results can contain private information.
+Masking cannot find each credential, so a record can still contain one.
 
 Keep these records in private local storage.
 Do not commit these records or attach them to public issues.

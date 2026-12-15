@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import bisect
 import copy
+import functools
 import json
 import math
 import re
 import sqlite3
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +37,9 @@ from .text import (
     compound_subtokens,
     cosine_sparse,
     fts_expressions,
+    identifier_in,
+    identifier_pattern,
+    phrase_in,
     query_identifiers,
     query_windows,
     tokenize,
@@ -44,7 +48,6 @@ from .text import (
 RAW_LEAD_MIN_COVERAGE = 0.5
 FUSION_WEIGHTS = {"lexical": 1.0, "semantic": 1.0, "graph": 0.04}
 HASHED_SEMANTIC_WEIGHT = 0.5
-TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,12}-\d+\b", re.IGNORECASE)
 STOPWORDS = {
     "a",
     "an",
@@ -99,12 +102,12 @@ UNION_COMBINATION_DEFAULT = "max"
 # A log-odds value of a union note is clamped to this range, so a reranker
 # probability of exactly 0 or 1 gives a finite value that JSON can hold.
 UNION_LOG_ODDS_LIMIT = 50.0
-# Question words. A query with one of these words or with "?" is a question,
-# not a lookup. Only a lookup that an exact identifier or an exact phrase
-# matches answers without the answer score. A question with an exact match
-# keeps its first position, but the answer score or the reranker score then
-# decides its status. The words are the question words of
-# _COVERAGE_STOPWORDS and the forms "whom" and "whose".
+# Question words. A query with one of these words or with a question mark is
+# a question, not a lookup (see is_exact_lookup). Only a lookup that an exact
+# identifier or an exact phrase matches answers without the answer score. A
+# question with an exact match keeps its first position, but the answer score
+# or the reranker score then decides its status. The words are the question
+# words of _COVERAGE_STOPWORDS.
 QUESTION_WORDS = frozenset(
     {"how", "what", "when", "where", "which", "who", "whom", "whose", "why"}
 )
@@ -124,15 +127,17 @@ QUESTION_WORDS = frozenset(
 # cases (20% scoped, against 9% on dev). With exchangeability only inside
 # each stratum, stratum s has k_s = the dev cases of s with a score <= tau
 # and a holdout false-answer count BetaBinomial(m_s, n_s - k_s + 1, k_s);
-# the two counts are independent. When this stratified risk at k is more
+# the calculation adds the two counts as if they were independent. The same
+# threshold serves both strata, so this is an approximation, and the
+# stratified risk is an estimate, not a bound. When it is more
 # than 20%, the rule uses the smallest larger k that brings it to 20% or
 # less. At k = 217 the stratified risk is 15.3% (none), 15.3% (gte), and
-# 7.9% (qwen), so the rule keeps k = 217 for each configuration. The
-# configuration without a reranker uses a larger k (see below).
+# 7.9% (qwen), so the rule keeps k = 217 for each configuration.
 #
 # The score of a case is the larger of the single-note score and the union
 # score. A no-answer case that an exact lookup decides counts as +inf, and
-# a case that the identifier veto decides counts as -inf. With the lookup
+# a case that the identifier veto or the secret request rule (see
+# text.is_secret_request) decides counts as -inf. With the lookup
 # rule (see is_exact_lookup), no dev no-answer case is +inf in any
 # configuration; 54 (none), 35 (gte), and 34 (qwen) are -inf. A packet is
 # answered when its score is more than tau. The stored value is S_(k)
@@ -140,19 +145,11 @@ QUESTION_WORDS = frozenset(
 # value. Recalibrate when the score, the cases, the ranking, or the model
 # changes. Contract: eval contract v5, rerank depth 20, default models.
 #
-# Without a reranker, the rule gives k = 217 and S_(217) = 1.109826, but the
-# threshold uses k = 219: S_(219) = 1.231599. A larger k keeps both risks
-# below their limits (pooled 2.1%, stratified 7.9%). The reason is an
-# independent no-answer check outside the eval contract: the frozen case
-# "missing-secret" of benchmarks/cases.json (tests/test_retrieval.py) has
-# the score 1.160319, so k = 217 and k = 218 give it a false answer. k = 219
-# is the smallest k that rejects it. Out-of-fold dev results with k = rule
-# k + 2 (LOO; 5-fold x5, folds stratified by kind and category): no-answer
-# 0.991; 0.995, answered rate 0.200; 0.200, answered precision 1.00; 1.00,
-# scoped_multi_note answered 0.05; 0.05. With k = 217: 0.982; 0.983, 0.250;
-# 0.248, 1.00; 1.00, 0.15; 0.15.
-ANSWER_SCORE_THRESHOLD = 1.2316
-SCOPED_UNION_SCORE_THRESHOLD = ANSWER_SCORE_THRESHOLD
+# Without a reranker, S_(217) = 1.109826. Out-of-fold dev results (LOO;
+# 5-fold x5, folds stratified by kind and category): no-answer 0.982; 0.983,
+# answered rate 0.250; 0.248, answered precision 1.00; 1.00,
+# scoped_multi_note answered 0.15; 0.15.
+ANSWER_SCORE_THRESHOLD = 1.1099
 # Answer thresholds with a second-stage reranker. The answer score is the
 # log-odds of the reranker probability of the first result: the gte logit, or
 # the Qwen3-Reranker "yes" logit minus the "no" logit. Log-odds do not
@@ -255,8 +252,8 @@ _COVERAGE_STOPWORDS = frozenset(
         "me", "my", "no", "not", "of", "on", "or", "our", "out", "re", "s",
         "should", "so", "t", "that", "the", "their", "them", "then", "there",
         "these", "they", "this", "to", "up", "us", "ve", "was", "wasn", "we",
-        "were", "what", "when", "where", "which", "who", "why", "will", "with",
-        "would", "you", "your",
+        "were", "what", "when", "where", "which", "who", "whom", "whose", "why",
+        "will", "with", "would", "you", "your",
     }
 )
 # A union note counts only for a new query term that is not in this set.
@@ -269,19 +266,34 @@ RAW_ARTIFACT_WARNING = (
 )
 
 
+_QUOTED_SPAN_RE = re.compile(r'"[^"\r\n]*"|\u201c[^\u201d\r\n]*\u201d')
+
+
 def _quoted_phrases(query: str) -> list[str]:
-    return [
-        match.group(1).strip()
-        for match in re.finditer(r'"([^"\r\n]{1,2000})"', query)
-        if match.group(1).strip()
-    ]
+    spans = (span[1:-1].strip() for span in _QUOTED_SPAN_RE.findall(query))
+    return [span for span in spans if span]
+
+
+def _holds_phrase(phrase: str, texts: Iterable[str]) -> bool:
+    return any(phrase_in(phrase.casefold(), text.casefold()) for text in texts)
+
+
+def _matching_identifiers(query: str, texts: Iterable[str], identifiers: list[str]) -> list[str]:
+    """Return the identifiers that count as an exact match of one of ``texts``.
+
+    ``identifiers`` are those outside quotes. They count only when a text
+    holds each quoted phrase of the query.
+    """
+    if not all(_holds_phrase(phrase, texts) for phrase in _quoted_phrases(query)):
+        return []
+    return [item for item in identifiers if any(identifier_in(item, text) for text in texts)]
 
 
 # Raw chat is full of slash and hyphen words such as CI/CD, UTF-8, read/write,
 # a/b, and tier-1. In raw evidence, only ticket, PR, and build identifiers and
 # file paths count as exact identifiers.
 _RAW_TICKET_RE = re.compile(r"(?<![\w/.-])[A-Z][A-Z0-9]{1,12}-\d{2,}(?![\w/-]|\.\w)")
-_RAW_PR_RE = re.compile(r"(?<![\w/.-])PR\s*#\s*\d+\b", re.IGNORECASE)
+_RAW_PR_RE = re.compile(r"(?<![\w/.-])PR(?:\s*#\s*|\s+)\d+(?![\w-]|\.\w)", re.IGNORECASE)
 _RAW_PATH_RE = re.compile(
     r"(?<![\w/.-])(?:[\w.-]+/)+[\w-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?![\w/-]|\.\w)"
 )
@@ -304,19 +316,6 @@ def raw_query_identifiers(query: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _raw_identifier_pattern(identifier: str) -> re.Pattern[str]:
-    if _RAW_PR_RE.fullmatch(identifier):
-        number = re.sub(r"\D", "", identifier)
-        return re.compile(
-            r"(?<![\w/.-])PR\s*#?\s*" + number + r"(?!\d)", re.IGNORECASE
-        )
-    # "/" is part of the boundary, so a path never matches inside a longer path.
-    return re.compile(
-        r"(?<![\w/.-])" + re.escape(identifier) + r"(?![\w/-]|\.\w)",
-        re.IGNORECASE,
-    )
-
-
 def _raw_exact_reason(query: str, hit: ArtifactSearchHit) -> str | None:
     candidate = query.strip().strip('"').casefold()
     identifiers = {
@@ -332,11 +331,11 @@ def _raw_exact_reason(query: str, hit: ArtifactSearchHit) -> str | None:
     text = f"{hit.title}\n{hit.text}"
     searchable = text.casefold()
     # A ticket, build, PR, or path identifier from the query that appears as a
-    # whole token in the message is an exact match.
-    for identifier in raw_query_identifiers(query):
-        if _raw_identifier_pattern(identifier).search(text):
-            return "exact identifier"
-    if any(phrase.casefold() in searchable for phrase in _quoted_phrases(query)):
+    # whole token in the message is an exact match. Inside quotes, the complete
+    # phrase must match instead.
+    if _matching_identifiers(query, [text], raw_query_identifiers(_QUOTED_SPAN_RE.sub(" ", query))):
+        return "exact identifier"
+    if any(phrase_in(phrase.casefold(), searchable) for phrase in _quoted_phrases(query)):
         return "exact phrase"
     return None
 
@@ -522,6 +521,7 @@ def merge_artifact_evidence(
 
     raw_combined: dict[str, SearchHit] = {}
     raw_by_uri: dict[str, ArtifactSearchHit] = {}
+    records_by_uri: dict[str, list[ArtifactSearchHit]] = {}
     producer_ranks = {"artifact-fts": 0, "artifact-vector": 0}
     for raw in artifact_hits:
         # An exact identifier or quoted-phrase hit always survives the noise
@@ -571,11 +571,7 @@ def merge_artifact_evidence(
             continuation=raw.continuation,
         )
         existing = raw_combined.get(raw.artifact_uri)
-        prior_raw = raw_by_uri.get(raw.artifact_uri)
-        if prior_raw is None or raw.score > prior_raw.score or (
-            prior_raw.evidence_class != "raw" and raw.evidence_class == "raw"
-        ):
-            raw_by_uri[raw.artifact_uri] = raw
+        records_by_uri.setdefault(raw.artifact_uri, []).append(raw)
         if existing is None:
             raw_combined[raw.artifact_uri] = hit
             continue
@@ -596,14 +592,42 @@ def merge_artifact_evidence(
             producer, 0.0
         ):
             winner.signals[producer] = secondary.signals[producer]
-        if raw.score >= (prior_raw.score if prior_raw is not None else -1.0):
-            winner.text = hit.text
-            winner.segment_id = hit.segment_id
-            winner.segment_start = hit.segment_start
-            winner.segment_end = hit.segment_end
-            winner.meeting_artifact_uri = hit.meeting_artifact_uri
-            winner.continuation = hit.continuation
         raw_combined[raw.artifact_uri] = winner
+
+    # Each artifact shows one record: an excerpt with an exact match first,
+    # then the highest score, then a raw record before a burst. The exact
+    # reason comes from that record, so the reason and the shown text agree.
+    # A provider alias from the identity lookup (matched_identity) names the
+    # artifact, not an excerpt, so it stays evidence for every record.
+    for uri, records in records_by_uri.items():
+        alias = next(
+            (record.matched_identity for record in records if record.matched_identity), ""
+        )
+        candidates = [
+            record
+            if record.matched_identity or not alias
+            else record.model_copy(update={"matched_identity": alias})
+            for record in records
+        ]
+        shown = max(
+            enumerate(candidates),
+            key=lambda item: (
+                _raw_exact_reason(query, item[1]) is not None,
+                item[1].score,
+                item[1].evidence_class == "raw",
+                -item[0],
+            ),
+        )[1]
+        raw_by_uri[uri] = shown
+        winner = raw_combined[uri]
+        winner.matched_identity = alias
+        winner.title = shown.title or winner.title
+        winner.text = shown.text
+        winner.segment_id = shown.segment_id
+        winner.segment_start = shown.segment_start
+        winner.segment_end = shown.segment_end
+        winner.meeting_artifact_uri = shown.meeting_artifact_uri
+        winner.continuation = shown.continuation
 
     artifact_fusion_ms = round(
         (time.perf_counter() - fusion_started) * 1000,
@@ -860,6 +884,12 @@ def merge_artifact_evidence(
             ),
         }
     )
+    for hit in ranked:
+        # The ranking uses the raw record of an artifact. The result names the
+        # class of the record that gave the shown title and text.
+        shown = raw_by_uri.get(hit.artifact_uri or "")
+        if shown is not None and hit.evidence_class != "distilled":
+            hit.evidence_class = shown.evidence_class
     return EvidencePacket(
         query=query,
         answer_status=answer_status,
@@ -1032,48 +1062,44 @@ def _formal_identifiers(query: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _formal_identifier_present(identifier: str, tokens: set[str], folded: str) -> bool:
-    """Return True when a text holds a formal identifier of the query.
+def _formal_identifier_present(identifier: str, folded: str) -> bool:
+    """Return True when a case-folded text holds a formal identifier of the query.
 
-    ``tokens`` is the token set of the text and ``folded`` its case-folded
-    text. A PR number also matches "PR 42", "PR#42", "pull request 42", and
+    Only a whole identifier counts (see ``identifier_pattern``). A PR number also matches "PR 42", "PR#42", "pull request 42", and
     "#42". A "#" number also matches the bare number. A version also matches
     with or without the "v" prefix.
     """
-    if identifier in tokens or identifier in folded:
+    if identifier_in(identifier, folded):
         return True
     pr = _PR_NUMBER_RE.fullmatch(identifier)
     if pr is not None:
         number = pr.group(1)
         return bool(
-            re.search(
-                r"(?<![\w])(?:pr|pull request)\s*#?\s*" + number + r"(?!\d)", folded
+            identifier_in(f"#{number}", folded)
+            or re.search(
+                r"(?<![\w.-])pull request\s*#?\s*" + number + r"(?![\w-]|\.\w)", folded
             )
-            or re.search(r"#" + number + r"(?!\d)", folded)
         )
     if _HASH_NUMBER_RE.fullmatch(identifier):
-        return identifier[1:] in tokens
+        number = identifier[1:]
+        return identifier_in(number, folded) or identifier_in(f"pr {number}", folded)
     if _DOTTED_VERSION_RE.fullmatch(identifier):
         bare = identifier.removeprefix("v")
-        return bare in tokens or f"v{bare}" in tokens
+        return identifier_in(bare, folded) or identifier_in(f"v{bare}", folded)
     return False
 
 
-def _unmatched_identifiers_in(
-    query: str, tokens: set[str], folded: str
-) -> list[str]:
+def _unmatched_identifiers_in(query: str, folded: str) -> list[str]:
     return [
         identifier
         for identifier in _formal_identifiers(query)
-        if not _formal_identifier_present(identifier, tokens, folded)
+        if not _formal_identifier_present(identifier, folded)
     ]
 
 
 def _unmatched_formal_identifiers(query: str, text: str) -> list[str]:
     """Return the formal identifiers of ``query`` that ``text`` does not hold."""
-    return _unmatched_identifiers_in(
-        query, _document_vocabulary(text)[0], text.casefold()
-    )
+    return _unmatched_identifiers_in(query, text.casefold())
 
 
 def is_narrow_scope(
@@ -1105,22 +1131,74 @@ def is_narrow_scope(
     return not ("/" not in prefix and prefix.casefold() in sources)
 
 
-_QUOTED_SPAN_RE = re.compile(r'"[^"\r\n]*"')
-_QUESTION_MARK_RE = re.compile(r"\?(?=\s|$)")
+# The punctuation at the end of a URL is not part of it, so the "?" in
+# "(https://example.test/path)?" stays a question mark. A URL holds ASCII
+# characters only, so the rule also works before "\u2026" or "\uff1f".
+_URL_RE = re.compile(
+    r"\b(?:[a-z][a-z0-9+.-]*://|www\.)[!-~]*[a-z0-9/=&#%_~+@$*-]",
+    re.IGNORECASE,
+)
+# The question marks of Latin, CJK full-width, and Arabic script, and the
+# Spanish opening question mark.
+_QUESTION_MARKS = ("?", "\uff1f", "\u061f", "\u00bf")
+# A lookup has at most this many words that are not identifiers.
+LOOKUP_MAX_PLAIN_WORDS = 3
+_LOOKUP_WORD_RE = re.compile(r"[\w'\u2019./\\:@#+-]+")
+# Scripts without spaces between words. Each character counts as one word.
+_UNSPACED_SCRIPT_RE = re.compile(
+    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]"
+)
+
+
+def _without_quotes_and_urls(query: str) -> str:
+    return _URL_RE.sub(" ", _QUOTED_SPAN_RE.sub(" ", query))
+
+
+def is_marked_question(query: str) -> bool:
+    """Return True for a question mark or a question word in a query.
+
+    Quoted phrases, URLs, and the words of identifiers and paths do not
+    count. "/" separates words, so "when/why" has two question words.
+    """
+    unquoted = _without_quotes_and_urls(query)
+    if any(mark in unquoted for mark in _QUESTION_MARKS):
+        return True
+    for identifier in raw_query_identifiers(unquoted):
+        unquoted = unquoted.replace(identifier, " ")
+    return any(
+        part in QUESTION_WORDS for token in tokenize(unquoted) for part in token.split("/")
+    )
 
 
 def is_exact_lookup(query: str) -> bool:
     """Return True when a query is a lookup and not a question.
 
-    A query is a question when, outside its double-quoted phrases, it holds
-    a word of ``QUESTION_WORDS`` or a "?" at the end of a word. A "?" in a
-    URL query string does not count. Only for a lookup does an exact
-    identifier or exact phrase match answer without the answer score.
+    The rule reads the query without its quoted phrases and without URLs.
+    The query is a question when that text holds a question mark ("?",
+    the full-width "？", the Arabic "؟", or the opening "¿") at any place,
+    or a word of ``QUESTION_WORDS``. A "?" in a URL query string does not
+    count. A query with more than ``LOOKUP_MAX_PLAIN_WORDS`` words that are
+    not formal identifiers is not a lookup either, because a longer query
+    can be a question without a mark, also in another language. Commas and
+    similar marks separate words, and each character of a script without
+    spaces, such as Chinese, counts as one word. When the
+    rule is not sure, the query is not a lookup, so the score decides.
+
+    Only for a lookup does an exact identifier or exact phrase match answer
+    without the answer score.
     """
-    unquoted = _QUOTED_SPAN_RE.sub(" ", query)
-    if _QUESTION_MARK_RE.search(unquoted):
+    if is_marked_question(query):
         return False
-    return not any(token in QUESTION_WORDS for token in tokenize(unquoted))
+    unquoted = _without_quotes_and_urls(query)
+    identifier_words: set[str] = set()
+    for identifier in (*_formal_identifiers(unquoted), *query_identifiers(unquoted)):
+        identifier_words.update(word.casefold() for word in identifier.split())
+    plain = 0
+    for word in _LOOKUP_WORD_RE.findall(unquoted):
+        word = word.strip("'\u2019").rstrip(".:").casefold()
+        if any(character.isalnum() for character in word) and word not in identifier_words:
+            plain += max(1, len(_UNSPACED_SCRIPT_RE.findall(word)))
+    return plain <= LOOKUP_MAX_PLAIN_WORDS
 
 
 def union_combination(backend: str) -> str:
@@ -1179,8 +1257,7 @@ def scoped_union_parts(
     content = {term for term in weights if term not in _UNION_STOPWORDS}
     covered: set[str] = set()
     counted: list[SearchHit] = []
-    union_tokens: set[str] = set()
-    folded_texts: list[str] = []
+    counted_texts: list[str] = []
     notes: list[dict[str, Any]] = []
     first_note_identifiers = 0
     for position, hit in enumerate(first_hits):
@@ -1190,7 +1267,7 @@ def scoped_union_parts(
         if position == 0:
             identifiers = _formal_identifiers(query)
             first_note_identifiers = len(identifiers) - len(
-                _unmatched_identifiers_in(query, tokens, folded)
+                _unmatched_identifiers_in(query, folded)
             )
         held = {
             term
@@ -1204,8 +1281,7 @@ def scoped_union_parts(
         )
         if counts:
             counted.append(hit)
-            union_tokens |= tokens
-            folded_texts.append(folded)
+            counted_texts.append(folded)
             covered |= held
     idf_coverage = sum(weights[term] for term in covered) / total
     title_tokens: set[str] = set()
@@ -1229,7 +1305,16 @@ def scoped_union_parts(
         if runner_up is not None
         else 0.0
     )
-    unmatched = _unmatched_identifiers_in(query, union_tokens, " ".join(folded_texts))
+    # Each identifier must be in one counted note. A check on the joined
+    # text could find an identifier across the end of one note and the
+    # start of the next.
+    unmatched = [
+        identifier
+        for identifier in _formal_identifiers(query)
+        if not any(
+            _formal_identifier_present(identifier, folded) for folded in counted_texts
+        )
+    ]
     score = (
         idf_coverage
         + ANSWER_TITLE_WEIGHT * title_coverage
@@ -1401,8 +1486,8 @@ def _evidence_text(hit: SearchHit, note_text: Callable[[SearchHit], str] | None)
     """Return the text that the formal identifier veto reads for a hit.
 
     For a note this is every indexed slice of the note. For a raw message it
-    is the artifact ID and URI, the external ID, the title, the heading, and
-    the message text.
+    is the artifact ID and URI, the external ID, the matched provider alias,
+    the title, the heading, and the message text.
     """
     if hit.evidence_class == "distilled":
         if note_text is not None:
@@ -1411,9 +1496,29 @@ def _evidence_text(hit: SearchHit, note_text: Callable[[SearchHit], str] | None)
     return " ".join(
         part or ""
         for part in (
-            hit.memory_id, hit.path, hit.external_id, hit.title, hit.heading, hit.text
+            hit.memory_id, hit.path, hit.external_id, hit.matched_identity,
+            hit.title, hit.heading, hit.text,
         )
     )
+
+
+def exact_lookup_decides(
+    query: str,
+    top: SearchHit | None,
+    note_text: Callable[[SearchHit], str] | None = None,
+) -> bool:
+    """Return True when the exact branch sets the status of ``top``.
+
+    The first result must be pinned (an exact identifier or an exact
+    phrase), the query must be a lookup (see ``is_exact_lookup``), and the
+    first result must hold every formal identifier of the query. Then the
+    status is ``answered`` without a score, and neither a reranker score nor
+    a union can change it. In every other case, the score, the veto, the
+    union, or the first-stage fallback decides.
+    """
+    if top is None or not is_pinned(top) or not is_exact_lookup(query):
+        return False
+    return not _unmatched_formal_identifiers(query, _evidence_text(top, note_text))
 
 
 def rerank_answer_status(
@@ -1431,19 +1536,22 @@ def rerank_answer_status(
 ) -> tuple[str, dict[str, Any]]:
     """Return the answer status of a reranked packet and its details.
 
-    The status applies to the first result. A formal identifier of the query
-    that the first result does not hold vetoes it, for a note and for a raw
-    message. Otherwise a pinned first result (an exact identifier or an exact
-    phrase) answers when the query is a lookup (see ``is_exact_lookup``).
-    Any other first result, and a pinned first result of a question,
-    answers when the log-odds of its reranker probability is more than the
-    threshold. A raw message can answer this way. Its basis is then
-    ``raw_artifact``.
+    The status applies to the first result. The rules apply in this order:
 
-    Without a threshold (see ``rerank_answer_threshold``), or without a
-    reranker score for the first result, the first-stage status applies when
-    the first result did not change. The status does not change the order of
-    the results.
+    1. A pinned first result (an exact identifier or an exact phrase) of a
+       lookup that holds every formal identifier of the query answers (see
+       ``exact_lookup_decides``).
+    2. Without a threshold (see ``rerank_answer_threshold``), or without a
+       reranker score for the first result, the first-stage status applies
+       when the first result did not change. Otherwise the status is
+       ``no_answer``.
+    3. A formal identifier of the query that the first result does not hold
+       vetoes it, for a note and for a raw message.
+    4. The first result answers when the log-odds of its reranker
+       probability is more than the threshold. A raw message can answer
+       this way. Its basis is then ``raw_artifact``.
+
+    The status does not change the order of the results.
 
     In a narrow scope, ``union`` holds the parts of ``scoped_union_parts``
     over the reranked results. When the first result does not answer alone
@@ -1472,22 +1580,28 @@ def rerank_answer_status(
     distilled = top.evidence_class == "distilled"
     unmatched = _unmatched_formal_identifiers(query, _evidence_text(top, note_text))
     score = top.signals.get("rerank")
+    top_log_odds: float | None = None
     if score is not None:
+        top_log_odds = log_odds(float(score))
         details["score"] = round(float(score), 6)
-        details["log_odds"] = round(_clamp_log_odds(log_odds(float(score))), 6)
-    if unmatched:
-        status, decision, basis = "no_answer", "identifier_veto", None
-    elif is_pinned(top) and is_exact_lookup(query):
+        details["log_odds"] = round(_clamp_log_odds(top_log_odds), 6)
+    # The decision order (see exact_lookup_decides): an exact lookup, then
+    # the first-stage fallback without a threshold or a score, then the
+    # identifier veto, then the score. The fallback comes before the veto,
+    # because the first-stage status already applies the veto and the union.
+    if is_pinned(top) and is_exact_lookup(query) and not unmatched:
         status, decision, basis = "answered", "exact", "exact"
-    elif threshold is None or score is None:
+    elif threshold is None or top_log_odds is None:
         if top is first_stage_top:
             status, decision = first_stage_status, "first_stage"
             basis = _first_stage_basis(status, top, first_stage_decision)
         else:
             status, decision = "no_answer", "first_stage_changed"
             basis = None
+    elif unmatched:
+        status, decision, basis = "no_answer", "identifier_veto", None
     else:
-        answered = log_odds(float(score)) > threshold
+        answered = top_log_odds > threshold
         status = "answered" if answered else "no_answer"
         decision = "score"
         basis = "rerank" if distilled else "raw_artifact"
@@ -2217,50 +2331,91 @@ class RetrievalEngine:
             for row in rows
         }
 
-    def _note_text_cache_for(self, needed: int = 1) -> dict[str, str]:
-        cache: dict[str, str] | None = getattr(self, "_note_text_cache", None)
-        if cache is None or len(cache) + needed > NOTE_TEXT_CACHE_SIZE:
-            cache = {}
-            self._note_text_cache = cache
+    @property
+    def _note_text_cache(self) -> OrderedDict[tuple[str, bool], str]:
+        cache: OrderedDict[tuple[str, bool], str] | None = self.__dict__.get(
+            "_note_text_lru"
+        )
+        if cache is None:
+            cache = OrderedDict()
+            self.__dict__["_note_text_lru"] = cache
         return cache
 
-    def _load_note_slices(self, memory_ids: list[str]) -> None:
+    def _load_note_slices(
+        self, memory_ids: list[str], *, active_slices_only: bool = True
+    ) -> None:
         """Read the slice text of the notes that are not in the cache.
 
         One query reads all of them, in place of one query for each note.
-        """
-        cache = self._note_text_cache_for(len(memory_ids))
-        missing = [memory_id for memory_id in memory_ids if memory_id not in cache]
-        if not missing:
-            return
-        parts: dict[str, list[str]] = {memory_id: [] for memory_id in missing}
-        with self.index.connection() as connection:
-            rows = connection.execute(
-                "SELECT memory_id, title, heading, text, identifiers FROM chunks "
-                f"WHERE memory_id IN ({', '.join('?' for _ in missing)}) "
-                "ORDER BY memory_id, ordinal",
-                missing,
-            ).fetchall()
-        for row in rows:
-            parts[str(row["memory_id"])].extend(
-                str(row[key] or "") for key in ("title", "heading", "text", "identifiers")
-            )
-        for memory_id, values in parts.items():
-            cache[memory_id] = " ".join(values)
+        The cache is a bounded LRU cache. A load never removes a note of the
+        same load, so the caller can read each of them after the load.
 
-    def _note_text(self, hit: SearchHit) -> str:
-        """Return the text of every indexed slice of the hit's note.
+        With ``active_slices_only``, a superseded or archived slice does not
+        count, as in active retrieval (see ``scope_sql``).
+        """
+        cache = self._note_text_cache
+        requested = list(dict.fromkeys(memory_ids))
+        missing = [
+            memory_id
+            for memory_id in requested
+            if (memory_id, active_slices_only) not in cache
+        ]
+        if missing:
+            status_clause = (
+                "AND slice_status NOT IN ('superseded', 'archived') "
+                if active_slices_only
+                else ""
+            )
+            parts: dict[str, list[str]] = {memory_id: [] for memory_id in missing}
+            with self.index.connection() as connection:
+                rows = connection.execute(
+                    "SELECT memory_id, title, heading, text, identifiers FROM chunks "
+                    f"WHERE memory_id IN ({', '.join('?' for _ in missing)}) "
+                    f"{status_clause}ORDER BY memory_id, ordinal",
+                    missing,
+                ).fetchall()
+            for row in rows:
+                parts[str(row["memory_id"])].extend(
+                    str(row[key] or "")
+                    for key in ("title", "heading", "text", "identifiers")
+                )
+            for memory_id, values in parts.items():
+                cache[(memory_id, active_slices_only)] = " ".join(values)
+        for memory_id in requested:
+            cache.move_to_end((memory_id, active_slices_only))
+        # The notes of this load are at the end, so they stay.
+        while len(cache) > max(NOTE_TEXT_CACHE_SIZE, len(requested)):
+            cache.popitem(last=False)
+
+    def _note_text(self, hit: SearchHit, *, active_slices_only: bool = True) -> str:
+        """Return the text of every eligible indexed slice of the hit's note.
 
         One engine reads one index snapshot, so the engine keeps the slice
         text of recent notes. The search and the reranked answer status then
-        read the chunks of a note once.
+        read the chunks of a note once. With ``active_slices_only`` (the
+        default, as for a recall of active memory), a superseded or archived
+        slice does not count.
         """
-        cache = self._note_text_cache_for()
-        slices = cache.get(hit.memory_id)
+        cache = self._note_text_cache
+        key = (hit.memory_id, active_slices_only)
+        slices = cache.get(key)
         if slices is None:
-            self._load_note_slices([hit.memory_id])
-            slices = self._note_text_cache_for().get(hit.memory_id, "")
+            self._load_note_slices(
+                [hit.memory_id], active_slices_only=active_slices_only
+            )
+            slices = cache[key]
+        else:
+            cache.move_to_end(key)
         return " ".join((hit.memory_id, hit.path, hit.title, hit.heading, hit.text, slices))
+
+    def note_text_for(self, scope: ScopeFilter | None) -> Callable[[SearchHit], str]:
+        """Return the note text function for the slice eligibility of a scope.
+
+        A recall of active memory reads only active slices. A recall with
+        another status reads every slice, as retrieval does.
+        """
+        active_only = scope is None or scope.status == "active"
+        return functools.partial(self._note_text, active_slices_only=active_only)
 
     def _query_term_idf(self, terms: list[str]) -> dict[str, float]:
         """Return the BM25+ IDF of each query term over the active notes.
@@ -2291,6 +2446,9 @@ class RetrievalEngine:
         if archive:
             active += f" AND d.source_id NOT IN ({', '.join('?' for _ in archive)})"
             parameters.extend(archive)
+        # A term counts only in an eligible slice, as in active retrieval: a
+        # superseded or archived slice of an active note does not count.
+        eligible = f"{active} AND c.slice_status NOT IN ('superseded', 'archived')"
         result = {
             "": int(
                 connection.execute(
@@ -2333,7 +2491,7 @@ class RetrievalEngine:
                 f"SELECT {index} AS position, COUNT(DISTINCT c.memory_id) "
                 "FROM chunks_fts f JOIN chunks c ON c.chunk_id = f.chunk_id "
                 "JOIN documents d ON d.memory_id = c.memory_id "
-                f"WHERE chunks_fts MATCH ? AND {active}"
+                f"WHERE chunks_fts MATCH ? AND {eligible}"
                 for index in range(len(batch))
             )
             values: list[Any] = []
@@ -2350,7 +2508,7 @@ class RetrievalEngine:
                             "SELECT COUNT(DISTINCT c.memory_id) FROM chunks_fts f "
                             "JOIN chunks c ON c.chunk_id = f.chunk_id "
                             "JOIN documents d ON d.memory_id = c.memory_id "
-                            f"WHERE chunks_fts MATCH ? AND {active}",
+                            f"WHERE chunks_fts MATCH ? AND {eligible}",
                             [expressions[term], *parameters],
                         ).fetchone()[0]
                     except sqlite3.OperationalError:
@@ -2388,7 +2546,7 @@ class RetrievalEngine:
         parts are None and the index is not read for them.
         """
         tokens, _ = vocabulary
-        unmatched = _unmatched_identifiers_in(query, tokens, note_text.casefold())
+        unmatched = _unmatched_identifiers_in(query, note_text.casefold())
         if exact:
             return {
                 "score": None,
@@ -2435,12 +2593,14 @@ class RetrievalEngine:
         *,
         pool: list[SearchHit] | None = None,
         excluded_ids: set[str] | frozenset[str] = frozenset(),
+        scope: ScopeFilter | None = None,
     ) -> dict[str, Any] | None:
         """Return the scoped union answer parts of a result list.
 
         See ``scoped_union_parts``. The IDF weights and the note texts come
         from the index snapshot of this engine. One query reads the slices
-        of the candidate notes that are not in the cache.
+        of the candidate notes that are not in the cache. The slice
+        eligibility follows the status of ``scope`` (see ``note_text_for``).
         """
         if not results or results[0].evidence_class != "distilled":
             return None
@@ -2449,13 +2609,14 @@ class RetrievalEngine:
                 hit.memory_id for hit in results if hit.evidence_class == "distilled"
             )
         )[:SCOPED_UNION_MAX_NOTES]
-        self._load_note_slices(candidates)
+        active_only = scope is None or scope.status == "active"
+        self._load_note_slices(candidates, active_slices_only=active_only)
         idf = self._query_term_idf(list(dict.fromkeys(tokenize(query))))
         return scoped_union_parts(
             query,
             results,
             idf=idf,
-            note_text=self._note_text,
+            note_text=self.note_text_for(scope),
             pool=pool,
             excluded_ids=excluded_ids,
         )
@@ -2514,27 +2675,28 @@ class RetrievalEngine:
         cleaned_phrase = query_casefold.strip('"')
         query_tokens = set(tokenize(query))
         content_query = query_tokens - STOPWORDS
-        identifiers = [value.casefold() for value in query_identifiers(query)]
+        # Inside quotes, the complete phrase must match, not an identifier of it.
+        identifiers = query_identifiers(_QUOTED_SPAN_RE.sub(" ", query))
+        phrases = [cleaned_phrase, *_quoted_phrases(query)]
         for hit in hits:
             searchable = f"{hit.memory_id} {hit.path} {hit.title} {hit.heading} {hit.text} {hit.author_name}".casefold()
             title = hit.title.casefold()
             # The lexical index files a chunk under declared frontmatter
             # identifiers too, so they are exact evidence for that chunk.
-            indexed_ids = set(
-                (chunk_identifiers or {}).get(hit.segment_id or "", "").casefold().split()
-            )
-            matched_ids = [
-                identifier
-                for identifier in identifiers
-                if identifier in searchable or identifier in indexed_ids
-            ]
+            indexed_ids = (chunk_identifiers or {}).get(hit.segment_id or "", "")
+            texts = [searchable, *indexed_ids.splitlines()]
+            matched_ids = _matching_identifiers(query, texts, identifiers)
             if matched_ids:
                 hit.score += 0.15
+                # The reason keeps the spelling of the query.
                 hit.reasons.append(f"exact identifier: {', '.join(matched_ids)}")
-                if any(identifier in title or identifier in hit.path.casefold() for identifier in matched_ids):
+                if any(
+                    identifier_in(identifier, title) or identifier_in(identifier, hit.path)
+                    for identifier in matched_ids
+                ):
                     hit.score += 0.06
                     hit.reasons.append("identifier in title or path")
-            if len(cleaned_phrase) >= 4 and cleaned_phrase in searchable:
+            if any(len(phrase) >= 4 and _holds_phrase(phrase, texts) for phrase in phrases):
                 hit.score += 0.08
                 hit.reasons.append("exact phrase")
             title_tokens = set(tokenize(title))
@@ -2820,7 +2982,7 @@ class RetrievalEngine:
         if not query_tokens and query:
             query_tokens = set(tokenize(query))
         cleaned_phrase = query.strip().casefold().strip('"')
-        query_ids = [value.casefold() for value in query_identifiers(query)]
+        query_ids = query_identifiers(_QUOTED_SPAN_RE.sub(" ", query))
 
         redirected: list[SearchHit] = []
         seen_keys: set[tuple[str, str]] = set()
@@ -2885,17 +3047,13 @@ class RetrievalEngine:
                 if reason == "flagged by feedback" or reason.startswith("superseded by "):
                     continue
                 if reason.startswith("exact identifier"):
-                    matched_ids = [
-                        identifier
-                        for identifier in query_ids
-                        if identifier in successor_searchable
-                    ]
+                    matched_ids = _matching_identifiers(query, [successor_searchable], query_ids)
                     if matched_ids:
                         reasons.append(f"exact identifier: {', '.join(matched_ids)}")
                     continue
                 if reason == "identifier in title or path":
                     if any(
-                        identifier in successor_title_path
+                        identifier_in(identifier, successor_title_path)
                         for identifier in query_ids
                     ):
                         reasons.append(reason)
@@ -2903,7 +3061,7 @@ class RetrievalEngine:
                 if reason == "exact phrase":
                     if (
                         len(cleaned_phrase) >= 4
-                        and cleaned_phrase in successor_searchable
+                        and phrase_in(cleaned_phrase, successor_searchable)
                     ):
                         reasons.append(reason)
                     continue
@@ -3432,7 +3590,8 @@ class RetrievalEngine:
             and top_score >= 0.45
             and top.signals.get("query_coverage", 0.0) >= 0.34
         )
-        note_text = self._note_text(top) if top is not None else ""
+        note_text_of = self.note_text_for(planned_scope)
+        note_text = note_text_of(top) if top is not None else ""
         vocabulary = _document_vocabulary(note_text)
         unmatched_concepts: list[tuple[str, str]] = []
         if (
@@ -3500,15 +3659,19 @@ class RetrievalEngine:
         # The union changes only the status, never the order.
         if narrow_scope and top is not None and decision != "exact":
             union = self.scoped_union(
-                query, hits, pool=bridged_pool, excluded_ids=excluded_top_ids
+                query,
+                hits,
+                pool=bridged_pool,
+                excluded_ids=excluded_top_ids,
+                scope=planned_scope,
             )
             if union is not None:
-                union["threshold"] = SCOPED_UNION_SCORE_THRESHOLD
+                union["threshold"] = ANSWER_SCORE_THRESHOLD
                 answerability["union"] = union
                 if (
                     not answered
                     and union["score"] is not None
-                    and union["score"] > SCOPED_UNION_SCORE_THRESHOLD
+                    and union["score"] > ANSWER_SCORE_THRESHOLD
                     and union_may_answer(union, decision)
                 ):
                     answered, decision = True, "scoped_union"
@@ -3562,6 +3725,7 @@ class RetrievalEngine:
             identity,
             scope,
             excluded_source_ids=self.settings.archive_source_ids,
+            eligible_identifiers_only=scope is not None and scope.status == "active",
         )
         if not document:
             return {"found": False, "identity": identity}

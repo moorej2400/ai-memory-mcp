@@ -20,6 +20,7 @@ from typing import Any, Literal
 from .artifacts.schema import ClosingSQLiteConnection
 from .audit import file_lock
 from .config import Settings
+from .recall_masking import reject_masked_references
 
 FeedbackOutcome = Literal[
     "used",
@@ -565,6 +566,7 @@ def record_feedback(
     now: datetime | None = None,
 ) -> FeedbackRollup:
     """Record one feedback event immediately (no memory_sync required)."""
+    reject_masked_references(target_id, slice_id, superseded_by)
     normalized_outcome = outcome.strip().casefold()
     alias_map = {"confirmed": "validated", "helpful": "used", "stale": "contradicted"}
     normalized_outcome = alias_map.get(normalized_outcome, normalized_outcome)

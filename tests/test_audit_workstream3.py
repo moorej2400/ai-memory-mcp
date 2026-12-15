@@ -130,7 +130,7 @@ def test_schema_v13_short_slices_stay_separate_strip_comments_and_filter_superse
         version = conn.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()["value"]
-        assert int(version) == SCHEMA_VERSION == 16
+        assert int(version) == SCHEMA_VERSION == 17
 
         # Composite PK (memory_id, slice_id) retains BOTH notes with id=shared-custom-id
         shared_rows = conn.execute(

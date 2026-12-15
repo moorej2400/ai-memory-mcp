@@ -6,7 +6,7 @@ import ipaddress
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -34,9 +34,29 @@ from .recall_worker import (
     WorkerQueueFull,
     recall_in_worker_async,
 )
+from .recall_masking import note_masker
 from .service import MemoryService
+from .slices import read_memory_note
 from .query_log import QueryTrace, flush_query_logs
 from .freshness import RECONCILIATION_INTERVAL_SECONDS, reconcile_markdown
+
+
+def _read_note(
+    settings: Settings, identity: str, *, slice_id: str | None = None
+) -> dict[str, Any]:
+    """Read one note by its path or its memory ID."""
+    looks_like_path = (
+        "/" in identity
+        or "\\" in identity
+        or identity.casefold().endswith(".md")
+        or identity.startswith(".")
+    )
+    if looks_like_path:
+        try:
+            return read_memory_note(settings, path=identity, slice_id=slice_id)
+        except FileNotFoundError:
+            pass
+    return read_memory_note(settings, memory_id=identity, slice_id=slice_id)
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -65,9 +85,13 @@ def _modern_response(response: RecallResponse, settings: Settings) -> RecallResp
         if has_results
         else "empty"
     )
+    failed = execution == "failed"
+    answerability = response._diagnostics.get("answerability") or {}
     return RecallResponseV2(
         execution=execution,
         result_kind=result_kind,
+        status=None if failed else response.status,
+        decision=None if failed else answerability.get("decision"),
         intent=response.intent,
         query=response.query,
         evidence=response.evidence,
@@ -193,39 +217,39 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             str | None,
             Field(
                 pattern=r"^[a-z][a-z0-9-]{0,62}$",
-                description="Optional configured memory source ID.",
+                description="Optional note filter: configured memory source ID.",
             ),
         ] = None,
         root_scope: Annotated[
             str | None,
-            Field(min_length=1, max_length=100, description="Legacy memory domain filter."),
+            Field(min_length=1, max_length=100, description="Optional note filter: legacy name of domain."),
         ] = None,
         domain: Annotated[
             str | None,
-            Field(min_length=1, max_length=100, description="Optional memory domain."),
+            Field(min_length=1, max_length=100, description="Optional note filter: memory domain."),
         ] = None,
         record_type: Annotated[
             str | None,
-            Field(min_length=1, max_length=100, description="Optional record type."),
+            Field(min_length=1, max_length=100, description="Optional note filter: record type."),
         ] = None,
         collection: Annotated[
             str | None,
-            Field(min_length=1, max_length=200, description="Optional collection name."),
+            Field(min_length=1, max_length=200, description="Optional note filter: collection name."),
         ] = None,
         scope_kind: Annotated[
             str | None,
-            Field(min_length=1, max_length=100, description="Optional generic scope kind."),
+            Field(min_length=1, max_length=100, description="Optional note filter: generic scope kind."),
         ] = None,
         scope_id: Annotated[
             str | None,
-            Field(min_length=1, max_length=500, description="Optional generic scope identity."),
+            Field(min_length=1, max_length=500, description="Optional note filter: generic scope identity."),
         ] = None,
         repository: Annotated[
             str | None,
             Field(
                 min_length=1,
                 max_length=200,
-                description="Optional repository identifier.",
+                description="Optional note filter: matches only notes that declare this repository.",
             ),
         ] = None,
         project: Annotated[
@@ -233,7 +257,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             Field(
                 min_length=1,
                 max_length=200,
-                description="Optional project identifier.",
+                description="Optional note filter: matches only notes that declare this project.",
             ),
         ] = None,
         ticket: Annotated[
@@ -241,40 +265,46 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             Field(
                 min_length=1,
                 max_length=100,
-                description="Optional ticket identifier.",
+                description="Optional note filter: matches only notes that declare this ticket.",
             ),
         ] = None,
         status: Annotated[
             Literal["active", "needs-review", "superseded", "archived"],
-            Field(description="Memory lifecycle status."),
+            Field(description="Note status. A value other than active is a note filter."),
         ] = "active",
         path_prefix: Annotated[
             str | None,
             Field(
                 min_length=1,
                 max_length=500,
-                description="Optional canonical path prefix.",
+                description="Optional note filter: canonical path prefix.",
             ),
         ] = None,
         source_label: Annotated[
             str | None,
             Field(
                 pattern=r"^[a-z][a-z0-9-]{0,62}$",
-                description="Optional raw artifact connector label.",
+                description="Optional raw artifact filter: connector label.",
             ),
         ] = None,
         source_instance: Annotated[
             str | None,
             Field(
                 pattern=r"^[a-z][a-z0-9-]{0,62}$",
-                description="Optional raw artifact connector instance.",
+                description="Optional raw artifact filter: connector instance.",
             ),
         ] = None,
         author_name: Annotated[
-            str | None, Field(min_length=1, max_length=500, description="Exact sender display name, case-insensitive."),
+            str | None,
+            Field(
+                min_length=1,
+                max_length=500,
+                description="Optional raw artifact filter: exact sender name, case-insensitive.",
+            ),
         ] = None,
         conversation: Annotated[
-            str | None, Field(description="Parent conversation artifact URI or artifact ID."),
+            str | None,
+            Field(description="Optional raw artifact filter: conversation artifact URI or ID."),
         ] = None,
         artifact_kind: Annotated[
             Literal[
@@ -287,15 +317,15 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 "attachment",
             ]
             | None,
-            Field(description="Optional raw artifact entity kind."),
+            Field(description="Optional raw artifact filter: entity kind."),
         ] = None,
         date_from: Annotated[
             datetime | None,
-            Field(description="Optional earliest raw artifact time."),
+            Field(description="Optional raw artifact filter: earliest time."),
         ] = None,
         date_to: Annotated[
             datetime | None,
-            Field(description="Optional latest raw artifact time."),
+            Field(description="Optional raw artifact filter: latest time."),
         ] = None,
         limit: Annotated[
             int,
@@ -309,13 +339,23 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             bool,
             Field(
                 description=(
-                    "When false (default), secret-like values are masked in recall snippets. "
-                    "Set true only when unmasked secret values are explicitly requested."
+                    "When false, recall masks secret-like values, and a query that asks "
+                    "for one gets no_answer with the decision secret_request_masked. "
+                    "Set true only when the user asks for the value."
                 ),
             ),
         ] = False,
     ) -> RecallToolResponse:
-        """Recall cited memory and its applicable relationships."""
+        """Recall cited memory and its applicable relationships.
+
+        Read the evidence first. `answered` means the first result probably
+        answers the query. `no_answer` with evidence means the server could not
+        confirm it; the answer can still be there. Only an empty result from a
+        complete recall means that nothing was found within the filters.
+
+        Start without a filter. A note filter searches only notes, and a raw
+        artifact filter searches only raw artifacts. Do not combine the two kinds.
+        """
         arguments = {
             "query": query,
             "source_id": source_id,
@@ -501,34 +541,8 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             ),
         ] = 24000,
     ) -> dict[str, Any]:
-        """Read one full canonical memory note or a single slice."""
-        from .slices import read_memory_note
-
-        looks_like_path = (
-            "/" in identity
-            or "\\" in identity
-            or identity.casefold().endswith(".md")
-            or identity.startswith(".")
-        )
-        if looks_like_path:
-            try:
-                payload = read_memory_note(
-                    settings,
-                    path=identity,
-                    slice_id=slice_id,
-                )
-            except FileNotFoundError:
-                payload = read_memory_note(
-                    settings,
-                    memory_id=identity,
-                    slice_id=slice_id,
-                )
-        else:
-            payload = read_memory_note(
-                settings,
-                memory_id=identity,
-                slice_id=slice_id,
-            )
+        """Read one full canonical memory note or a single slice as unmasked text."""
+        payload = _read_note(settings, identity, slice_id=slice_id)
         content = str(payload.get("content") or "")
         truncated = len(content) > max_chars
         if truncated:
@@ -669,7 +683,8 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 sync_job_id = job.job_id
             except Exception:
                 sync_job_id = None
-        return {**result, "sync_job_id": sync_job_id}
+        note = _read_note(settings, str(result["path"]))
+        return {**note_masker(str(note["content"]))(result), "sync_job_id": sync_job_id}
 
     @mcp.tool(
         annotations=ToolAnnotations(
@@ -815,9 +830,12 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             resolved_superseded_by = (
                 item_superseded_by if norm_signal == "superseded" else None
             )
+            # An unknown memory ID raises here, before the server records it.
+            target = _read_note(settings, str(item_memory_id))
+            contents = [str(target["content"])]
             rollup = record_feedback(
                 settings,
-                target_id=str(item_memory_id),
+                target_id=str(target["memory_id"]),
                 outcome=str(item_signal),
                 slice_id=item_slice_id,
                 evidence=evidence_text,
@@ -825,7 +843,11 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 session_id=item_session_id,
                 actor="agent",
             )
-            return asdict(rollup)
+            with suppress(FileNotFoundError, ValueError):
+                if rollup.superseded_by:
+                    note = _read_note(settings, rollup.superseded_by.split("#", 1)[0])
+                    contents.append(str(note["content"]))
+            return note_masker(*contents)(asdict(rollup))
 
         if items is not None:
             if not items:

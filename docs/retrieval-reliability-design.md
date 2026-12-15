@@ -105,6 +105,9 @@ Response version 2 uses three independent fields:
 | `result_kind` | `exact`, `ranked`, `empty` | Whether retrieval found a requested identity, ranked candidates, or no candidates. |
 | `reason_codes` | Typed reasons | Examples include timeout, coverage gaps, provider failure, or an exhausted search budget. |
 
+Response version 2 now also contains `status` and `decision`.
+These fields show the answer status to the client, but they do not remove evidence.
+
 `result_kind=exact` means identity resolution, not verification of descriptive claims.
 Ranked candidates can accompany partial execution without a claim of exhaustive results.
 An empty result with partial execution never means that the requested fact is absent.

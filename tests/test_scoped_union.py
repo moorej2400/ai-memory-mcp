@@ -321,7 +321,7 @@ def test_the_union_does_not_change_the_order(
     harbor_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answered = MemoryService(harbor_settings).recall(HARBOR_QUERY, limit=5, path_prefix="Harbor")
-    monkeypatch.setattr(retrieval_module, "SCOPED_UNION_SCORE_THRESHOLD", 50.0)
+    monkeypatch.setattr(retrieval_module, "ANSWER_SCORE_THRESHOLD", 50.0)
     unanswered = MemoryService(harbor_settings).recall(
         HARBOR_QUERY, limit=5, path_prefix="Harbor"
     )
@@ -554,9 +554,9 @@ def test_custom_reranker_model_keeps_a_union_answer_only_with_its_notes(
     answerability = response._diagnostics["answerability"]
     assert answerability["rerank"]["threshold_source"] == "custom_model"
     assert answerability["rerank"]["decision"] == "first_stage"
-    # The first-stage union is kept under its own name.
+    # The first-stage union is kept with the other first-stage parts.
     assert "union" not in answerability
-    assert answerability["first_stage_union"]["counted"] == 2
+    assert answerability["first_stage"]["union"]["counted"] == 2
     if limit == 1:
         assert _ids(response) == ["mem-cranes"]
         assert response.status == "no_answer"

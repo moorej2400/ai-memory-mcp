@@ -114,13 +114,6 @@ def inspect_markdown(
         if h1 is None or h1.group(1).strip() != title.strip():
             issues.append(_issue(path, "title-h1", "The title and H1 must match."))
 
-    if h1 is not None:
-        after_h1 = body[h1.end() :]
-        next_heading = re.search(r"(?m)^#{1,6}\s+", after_h1)
-        summary = after_h1[: next_heading.start()] if next_heading else after_h1
-        if not any(line.strip() for line in summary.splitlines()):
-            issues.append(_issue(path, "summary", "The note needs a summary after its H1."))
-
     for field in ("related", "aliases", "provenance"):
         value = metadata.get(field)
         if value is not None and not isinstance(value, list):

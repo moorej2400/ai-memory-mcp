@@ -113,6 +113,8 @@ def _decode_worker_payload(raw: bytes, expected_request_id: str | None = None) -
         )
     if payload["status"] == "error":
         accept_worker_log_report(payload.get("_query_log"))
+        if payload.get("message"):
+            raise ValueError(payload["message"])
         error_type = payload.get("error_type")
         safe_type = error_type if isinstance(error_type, str) else "UnknownError"
         raise WorkerExecutionFailed(
@@ -614,7 +616,8 @@ def _pool_child_main() -> int:
             if service is None or settings_key != serialized_settings:
                 service = MemoryService(_deserialize_settings(request.settings))
                 serialized_settings = settings_key
-            with QueryTrace(service.settings, {}, "worker", request_id=request.request_id) as trace:
+            query = {"query": request.arguments.query}
+            with QueryTrace(service.settings, query, "worker", request_id=request.request_id) as trace:
                 response = service.recall(**request.arguments.model_dump())
                 trace.set_result(response)
             response._diagnostics["log_events_failed"] = trace.failed_events
@@ -627,6 +630,8 @@ def _pool_child_main() -> int:
             payload = {
                 "status": "error",
                 "error_type": type(exc).__name__,
+                # A ValueError tells the caller what to change in the request.
+                "message": str(exc) if type(exc) is ValueError else None,
             }
         if service is not None and service.settings.query_log_content:
             log_status = query_logging_status(service.settings)
