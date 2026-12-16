@@ -207,10 +207,8 @@ def _raw_exact_reason(query: str, hit: ArtifactSearchHit) -> str | None:
         hit.artifact_id.casefold(),
         hit.artifact_uri.casefold(),
     }
-    if candidate and (
-        candidate in identifiers
-        or candidate == hit.matched_identity.casefold()
-    ):
+    # Only the identity lookup sets matched_identity, and only for a match.
+    if candidate and (candidate in identifiers or hit.matched_identity):
         return "exact identifier"
     text = f"{hit.title}\n{hit.text}"
     searchable = text.casefold()
@@ -2226,7 +2224,9 @@ class RetrievalEngine:
                 if remaining <= 0:
                     break
                 expanded += "\n\n" + neighbor[:remaining]
-            hit.text = expanded[: self.settings.context_max_characters]
+            # The matching section is always complete. The limit applies only to
+            # the text of its neighbors.
+            hit.text = expanded
             hit.continuation = any(
                 len(neighbor) > max(0, self.settings.context_max_characters - len(winning))
                 for neighbor in neighbors

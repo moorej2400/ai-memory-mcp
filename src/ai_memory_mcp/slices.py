@@ -12,6 +12,7 @@ import hashlib
 import os
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -352,6 +353,25 @@ def _find_matching_slice(
 
 _FALLBACK_SCAN_MAX_FILES = 20_000
 _FALLBACK_HEAD_BYTES = 16_384
+
+
+def _slice_owner(selector: str | None) -> str:
+    """Return the memory ID in front of `#`, or an empty string."""
+    return (selector or "").strip().lstrip("#").rpartition("#")[0]
+
+
+def _require_slice_owner(
+    selectors: Iterable[str | None], memory_id: str, slices: list[MarkdownSlice]
+) -> None:
+    """Raise ValueError when a slice ID names a section of a different note."""
+    for selector in selectors:
+        owner = _slice_owner(selector)
+        bare = (selector or "").strip().lstrip("#")
+        if owner and owner != memory_id and all(s.slice_id != bare for s in slices):
+            raise ValueError(
+                f"The slice {selector!r} does not belong to the note {memory_id!r}. "
+                "Nothing was written. Recall again and use a slice_id from the result."
+            )
 
 
 def _find_unindexed_memory_id(
@@ -761,6 +781,17 @@ def _remember_slice_locked(
         requested_mode = default_remember_mode(kind)
 
     slug = slugify_heading(clean_topic)
+    selectors = (explicit_slice_id, supersedes_slice_id)
+    if not relative_path and (owner := next(filter(None, map(_slice_owner, selectors)), "")):
+        # The slice ID names its note. The topic can have a different file name.
+        try:
+            note = read_memory_note(settings, memory_id=owner)
+        except FileNotFoundError:
+            pass
+        else:
+            if note["source_id"] != settings.primary_source_id:
+                raise ValueError(f"The note {note['path']} is in a read-only source.")
+            relative_path = str(note["relative_path"])
     if relative_path:
         norm_rel = relative_path.strip().replace("\\", "/")
         prefix = f"{settings.primary_source_id}/"
@@ -790,6 +821,7 @@ def _remember_slice_locked(
     )
 
     if not target.exists():
+        _require_slice_owner(selectors, memory_id, [])
         if expected_sha256:
             raise ValueError("expected_sha256 was provided, but the target note does not exist.")
         if requested_mode == "supersede":
@@ -903,6 +935,7 @@ def _remember_slice_locked(
         line_offset=body_start,
     )
     used_ids = {s.slice_id for s in existing_slices}
+    _require_slice_owner(selectors, memory_id, existing_slices)
 
     matched_slice: MarkdownSlice | None = None
     if explicit_slice_id:

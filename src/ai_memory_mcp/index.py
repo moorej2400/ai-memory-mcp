@@ -302,6 +302,8 @@ def _identity_alias_rows(
 
 
 def _eligible_markdown(root: Path) -> list[Path]:
+    """Return the notes of one source. A symbolic link is never a note, because
+    its target can be a restricted file or a file outside the source."""
     paths: list[Path] = []
     # pathlib.rglob enters excluded subtrees before this filter runs. Prune
     # them during os.walk and avoid glob-matcher overhead on every directory.
@@ -316,7 +318,9 @@ def _eligible_markdown(root: Path) -> list[Path]:
         paths.extend(
             parent / name
             for name in filenames
-            if name.casefold().endswith(".md") and not name.startswith(".")
+            if name.casefold().endswith(".md")
+            and not name.startswith(".")
+            and not (parent / name).is_symlink()
         )
     return sorted(paths, key=lambda item: item.as_posix().casefold())
 

@@ -74,7 +74,7 @@ from .retrieval import (
     RetrievalEngine,
     merge_artifact_evidence,
 )
-from .recall_masking import RecallMasker, Sources
+from .recall_masking import RecallMasker, Sources, note_masker
 from .slices import active_sections
 from .text import (
     deduplicate_leading_heading,
@@ -930,6 +930,7 @@ class MemoryService:
             return response, diagnostics
 
         artifact_hits = []
+        exact_hits: list[Any] = []
         artifact_warning: str | None = None
         artifact_semantic_warning: str | None = None
         use_artifacts = not markdown_filters or artifact_filters
@@ -955,7 +956,9 @@ class MemoryService:
                         (time.perf_counter() - provider_started) * 1000,
                         3,
                     )
-                    if exact_hits:
+                    # The ID of a message can also be the name of a note. Then
+                    # the notes take part in the search with the exact message.
+                    if exact_hits and (not index_available or artifact_filters):
                         execution_state.completed_providers.append("artifact_exact")
                         packet = merge_artifact_evidence(
                             self._identity_candidate(query),
@@ -981,11 +984,14 @@ class MemoryService:
                         response.warnings.extend(pinned.warnings)
                         return response, diagnostics
                 provider_started = time.perf_counter()
-                artifact_hits = pinned.artifact_search.search(
-                    query,
-                    artifact_scope,
-                    limit=max(40, search_limit * 8),
-                )
+                artifact_hits = [
+                    *exact_hits,
+                    *pinned.artifact_search.search(
+                        query,
+                        artifact_scope,
+                        limit=max(40, search_limit * 8),
+                    ),
+                ]
             except sqlite3.DatabaseError as exc:
                 error_text = str(exc).casefold()
                 is_corrupt = (
@@ -1109,7 +1115,7 @@ class MemoryService:
             )
 
         if use_markdown:
-            if self._should_attempt_exact(query):
+            if self._should_attempt_exact(query) and not exact_hits:
                 exact = self.engine.get(self._identity_candidate(query), scope)
                 if exact["found"] and scope.status == "active":
                     # Recall of active notes shows no superseded or archived
@@ -1428,17 +1434,24 @@ class MemoryService:
         direction: str = "around",
         limit: int = 50,
         include_payload: bool = False,
+        include_secrets: bool = False,
     ) -> ArtifactReadResponse:
         parse_artifact_uri(reference)
         if not self.settings.artifact_db.is_file():
             raise FileNotFoundError("Artifact database is not available.")
-        return ArtifactSearch(self.settings).read(
+        response = ArtifactSearch(self.settings).read(
             reference,
             cursor=cursor,
             direction=direction,
             limit=limit,
             include_payload=include_payload,
         )
+        if not include_secrets:
+            for record in response.records:
+                mask = note_masker(record.title, record.text)
+                for name in ("title", "text", "author_name", "payload"):
+                    setattr(record, name, mask(getattr(record, name)))
+        return response
 
     def _artifact_schema_available(self) -> bool:
         if self._artifact_schema_verified == self.settings.artifact_db:

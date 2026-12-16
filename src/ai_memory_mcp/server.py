@@ -933,6 +933,15 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             bool,
             Field(description="Return the exact focus payload only."),
         ] = False,
+        include_secrets: Annotated[
+            bool,
+            Field(
+                description=(
+                    "When false, the tool masks secret-like values. "
+                    "Set true only when the user asks for the value."
+                ),
+            ),
+        ] = False,
     ) -> ArtifactReadResponse:
         """Read ordered raw context from one stable artifact citation."""
         if reference and artifact_uri and reference != artifact_uri:
@@ -948,6 +957,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             "direction": direction,
             "limit": limit,
             "include_payload": include_payload,
+            "include_secrets": include_secrets,
         }
         with QueryTrace(settings, arguments, "mcp", operation="memory_artifact_read") as trace:
             return trace.set_result(service.artifact_read(**arguments))

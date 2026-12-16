@@ -304,6 +304,9 @@ A replace never rewrites a heading-less note or its preface.
 When no section matches, the server appends a new section and reports `mode: append`.
 Before a replace, the server appends the old section text to `.history/<memory_id>.md` in the vault.
 The indexer skips directories that start with a dot, so recall never returns this history.
+A slice ID, as in `mem-cache#size`, selects the note that has the memory ID before the `#`.
+The topic does not change this selection.
+If no note has this memory ID, the server writes nothing and returns an error.
 A supersede writes the `%% slice: ... status=superseded superseded_by=... %%` comment under the old heading.
 
 If a note has sections, the slice ID `#_overview` opens the complete note in `memory_read`.
@@ -313,7 +316,7 @@ Then it scans the vault with the same folder rules as the indexer, up to a fixed
 
 ### Secret masking and bounded reinforcement
 
-`memory_recall` masks secret-like values in returned snippets by default.
+`memory_recall` and `memory_artifact_read` mask secret-like values by default.
 Callers set `include_secrets=True` only when they explicitly request unmasked values.
 
 The module `src/ai_memory_mcp/masking.py` finds the parts of the original text that recall redacts.
@@ -646,7 +649,7 @@ A maximum of two raw messages then follow as leads, but only in places that stay
 A raw message can come before the notes in these conditions:
 
 - The query asks for a message, a meeting, or a date.
-- The message is an exact match.
+- The message is an exact match. The notes then follow it, also when the query is the ID of the message.
 - The notes match the query only weakly, and the message contains more words of the query.
 
 A message that is newer than the first note can come directly after that note.

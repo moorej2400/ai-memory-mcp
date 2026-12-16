@@ -128,7 +128,7 @@ Only the independent Graphify Codebase skill uses this runtime.
 | `AI_MEMORY_VECTOR_MAX_VECTORS` | `200000` | Sets the exact-search vector work limit. |
 | `AI_MEMORY_VECTOR_MAX_SECONDS` | `8` | Sets the exact-search elapsed work limit. |
 | `AI_MEMORY_ANN_CANDIDATE_LIMIT` | `10000` | Sets the maximum ANN candidate count. |
-| `AI_MEMORY_CONTEXT_MAX_CHARACTERS` | `5000` | Sets the expanded context limit. |
+| `AI_MEMORY_CONTEXT_MAX_CHARACTERS` | `1500` | Limits the text that recall adds from adjacent sections. Recall never cuts the section that matches. |
 | `AI_MEMORY_MCP_SEMANTIC_DIMENSIONS` | `1024` | Sets the hashed semantic vector size. |
 | `AI_MEMORY_MCP_EMBEDDING_PROVIDER` | `auto` | Selects `model2vec`, `hashed`, or `auto`. |
 | `AI_MEMORY_MCP_EMBEDDING_MODEL` | `minishlab/potion-base-8M` | Sets the Model2Vec model name. |

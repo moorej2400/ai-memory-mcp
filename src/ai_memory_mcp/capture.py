@@ -40,6 +40,9 @@ def safe_memory_path(
     target = root.joinpath(*normalized.parts).resolve()
     if not target.is_relative_to(root.resolve()):
         raise ValueError("The memory path escapes the writable vault.")
+    if _is_restricted(target.relative_to(root.resolve()).as_posix()):
+        # A symbolic link can point into the Restricted directory.
+        raise ValueError("The memory path cannot use the Restricted directory.")
     return target
 
 

@@ -61,6 +61,7 @@ from .feedback import (
     load_feedback_rollups,
     offline_exposure_counts_from_audit,
 )
+from .index import _eligible_markdown
 from .intake import inspect_markdown, inspect_vault
 from .service import MemoryService
 from .text import parse_document
@@ -672,7 +673,7 @@ def run_dream(
     known_ids: dict[str, str] = {}
     placeholder_paths: list[Path] = []
     if root.is_dir():
-        for path in sorted(root.rglob("*.md")):
+        for path in _eligible_markdown(root):
             rel = path.relative_to(root).as_posix()
             if (
                 rel.startswith(".")

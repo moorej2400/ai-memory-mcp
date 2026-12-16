@@ -812,8 +812,14 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
             markdown_path = Path(str(markdown["snapshot"]))
             if markdown_path != current_index_path(settings):
                 owned_paths.add(markdown_path)
-            if markdown.get("parse_errors"):
-                raise RuntimeError("Markdown indexing reported parse errors.")
+            if errors := markdown.get("parse_errors"):
+                named = [f"{e['source_id']}/{e['path']}: {e['error']}" for e in errors[:5]]
+                more = [f"{len(errors) - 5} more files"] if len(errors) > 5 else []
+                raise RuntimeError(
+                    "The index was not changed, because it cannot use these files. "
+                    "Correct or move each file, then sync again. "
+                    + "; ".join(named + more)
+                )
             markdown_metrics = _sqlite_metrics(
                 markdown_path,
                 "SELECT count(*) FROM chunks",

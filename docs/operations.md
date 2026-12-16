@@ -45,7 +45,10 @@ The command reads Markdown from all configured memory sources.
 The command publishes one Markdown SQLite snapshot.
 The command does not change the Markdown files.
 The command skips publication when no Markdown file changed.
-If a note has a read error or a parse error, the command publishes nothing and exits with status 1.
+If a note has a read error, a parse error, or a duplicate `memory_id`, the command publishes nothing and exits with status 1.
+The error names a maximum of five of these files. Correct or move each file, then sync again.
+The indexer skips a symbolic link to a file, because its target can be a restricted file or a file outside the vault.
+To add notes from a different folder, use `AI_MEMORY_RETRIEVAL_SOURCES`.
 
 This maintenance command does not publish a coordinated generation.
 
@@ -419,7 +422,7 @@ To get the full ID, recall again with `include_secrets=True`.
 
 Read `reason_codes` when execution is partial or failed.
 Read `coverage` for semantic lag, source availability, and representation counts.
-Use `memory_artifact_read` to inspect a raw citation.
+Use `memory_artifact_read` to inspect a raw citation. It masks secret values in the same way as recall.
 Use `supporting_artifact_uris` to inspect evidence for a distilled memory.
 
 ## Update client registrations

@@ -16,6 +16,7 @@ from typing import Any
 
 from .config import Settings
 from .feedback import count_distinct_episodes, feedback_db_path, load_feedback_rollups
+from .index import _eligible_markdown
 from .slices import active_sections, parse_markdown_slices, slugify_heading
 from .recall_masking import mask_text, note_masker
 from .text import parse_document
@@ -188,7 +189,7 @@ def generate_global_memory_index(
     candidates: list[tuple[int, int, str, str, str]] = []
     root = settings.memory_root
     if root.is_dir():
-        for path in sorted(root.rglob("*.md")):
+        for path in _eligible_markdown(root):
             rel = path.relative_to(root).as_posix()
             if is_briefing_excluded_path(rel):
                 continue
@@ -328,7 +329,7 @@ def generate_scoped_briefing(
     entry_lines: list[str] = []
     needle = scope.strip().casefold()
     if root.is_dir() and needle:
-        for path in sorted(root.rglob("*.md")):
+        for path in _eligible_markdown(root):
             rel = path.relative_to(root).as_posix()
             if is_briefing_excluded_path(rel):
                 continue
