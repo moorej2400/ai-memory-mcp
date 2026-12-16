@@ -341,7 +341,8 @@ def upsert_memory_locked(
         if not visible:
             raise ValueError(f"The memory_id {memory_id!r} already exists.")
         raise ValueError(
-            f"The memory_id {memory_id!r} already exists at {visible[0]}."
+            f"The memory_id {memory_id!r} already exists at {visible[0]}. "
+            "Write to that note with memory_upsert, or use a different topic or memory_id."
         )
 
     existing = (

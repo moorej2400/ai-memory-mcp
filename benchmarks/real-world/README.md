@@ -42,6 +42,25 @@ The `scale` profile can require substantial time and disk space.
 The default provider uses Model2Vec when Model2Vec is available.
 The runner skips cases that require semantic retrieval when it uses the hashed fallback.
 
+## Planted facts
+
+The benchmark also asks questions about planted facts.
+A result counts only when the evidence shows the text of the answer.
+The other notes and messages use the words of the questions, but they do not contain the answers.
+
+| Kind | Purpose | Minimum |
+|---|---|---|
+| `folder` | A path filter excludes a folder with a similar name | 1.0 |
+| `chat-fact` | The answer is in one chat message | 1.0 |
+| `linked-note` | The answer is in a note that the named note links to | Reported only |
+| `late-text` | The answer is at the end of a long section | Reported only |
+
+`late-text` is a known weak point.
+A short note with similar words can rank above a long section that has the answer.
+`linked-note` becomes weak in the `workload` profile, which has many more notes with similar words.
+The automated test checks `linked-note` in the `smoke` profile.
+The report gives each rate in `probe_answer_rate`.
+
 ## Compare performance
 
 Use a prior report from the same machine as the baseline.

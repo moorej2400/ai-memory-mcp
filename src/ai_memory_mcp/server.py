@@ -328,7 +328,8 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         Verify each requested fact against the cited text. If the evidence does
         not state it, say so. An exact match identifies a record, not an answer.
         Only an empty result from a complete recall means that nothing was found
-        within the filters.
+        within the filters. `continuation: true` means that the source has more
+        text than the evidence shows. Read it before you say that a fact is missing.
 
         Start without a filter. A note filter searches only notes, and a raw
         artifact filter searches only raw artifacts. Do not combine the two kinds.
@@ -714,7 +715,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 max_length=500,
                 description=(
                     "External evidence URI, file path, or command output reference. "
-                    "The validated, contradicted, and superseded signals require it."
+                    "Every signal except used and helpful requires it."
                 ),
             ),
         ] = None,
@@ -810,6 +811,15 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             # An unknown memory ID raises here, before the server records it.
             target = _read_note(settings, str(item_memory_id))
             contents = [str(target["content"])]
+            if item_slice_id:
+                # An unknown slice raises here. One slice has one stored ID.
+                item_slice_id = str(
+                    read_memory_note(
+                        settings,
+                        memory_id=str(target["memory_id"]),
+                        slice_id=item_slice_id,
+                    )["slice_id"]
+                )
             rollup = record_feedback(
                 settings,
                 target_id=str(target["memory_id"]),
@@ -829,21 +839,28 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         if items is not None:
             if not items:
                 raise ValueError("items must contain at least one feedback entry.")
-            results = [
-                _record_one(
-                    item_memory_id=entry.get("memory_id") or entry.get("target_id"),
-                    item_signal=entry.get("signal") or entry.get("outcome"),
-                    item_reason=entry.get("reason"),
-                    item_evidence_uri=entry.get("evidence_uri")
-                    if "evidence_uri" in entry
-                    else entry.get("evidence"),
-                    item_slice_id=entry.get("slice_id"),
-                    item_session_id=entry.get("session_id", session_id),
-                    item_actor=str(entry.get("actor", actor)),
-                    item_superseded_by=entry.get("superseded_by"),
-                )
-                for entry in items
-            ]
+            results: list[dict[str, Any]] = []
+            for number, entry in enumerate(items, 1):
+                try:
+                    result = _record_one(
+                        item_memory_id=entry.get("memory_id") or entry.get("target_id"),
+                        item_signal=entry.get("signal") or entry.get("outcome"),
+                        item_reason=entry.get("reason"),
+                        item_evidence_uri=entry.get("evidence_uri")
+                        if "evidence_uri" in entry
+                        else entry.get("evidence"),
+                        item_slice_id=entry.get("slice_id"),
+                        item_session_id=entry.get("session_id", session_id),
+                        item_actor=str(entry.get("actor", actor)),
+                        item_superseded_by=entry.get("superseded_by"),
+                    )
+                except (ValueError, LookupError, FileNotFoundError) as exc:
+                    raise ValueError(
+                        f"Item {number} of {len(items)} failed: {exc} "
+                        f"The server recorded the {number - 1} items before it and "
+                        "no item after it. Send only the remaining items again."
+                    ) from exc
+                results.append(result)
             return {"count": len(results), "results": results}
 
         return _record_one(

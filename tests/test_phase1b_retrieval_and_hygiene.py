@@ -51,25 +51,15 @@ def test_rrf_normalization_and_no_intent_expansions(tmp_path: Path) -> None:
         )
         for rank in range(1, 21)
     ]
-    fused = engine._fuse({"lexical": hits, "semantic": hits, "graph": []})
+    fused = engine._fuse({"lexical": hits, "semantic": hits})
     by_id = {hit.memory_id: hit for hit in fused}
 
     # The hashed provider is a correlated copy of the lexical channel, so its
     # semantic vote has a lower weight. The normalization keeps nominal weights.
     hashed_weight = retrieval_module.HASHED_SEMANTIC_WEIGHT
-    assert by_id["mem-1"].score == pytest.approx((1.0 + hashed_weight) / 2.04)
+    assert by_id["mem-1"].score == pytest.approx((1.0 + hashed_weight) / 2.0)
     assert 0.0 <= by_id["mem-20"].score < by_id["mem-1"].score
     assert (by_id["mem-1"].score - by_id["mem-20"].score) > 0.15
-
-    # Graph-only hit must stay <= 0.02 and never inflate to 1.00.
-    graph_only = engine._fuse({"lexical": [], "semantic": [], "graph": [hits[0]]})
-    assert graph_only[0].score <= 0.02
-
-    # Full three-retriever agreement at rank 1 reaches the highest score.
-    all_three = engine._fuse({"lexical": hits, "semantic": hits, "graph": hits})
-    all_by_id = {hit.memory_id: hit for hit in all_three}
-    assert all_by_id["mem-1"].score == pytest.approx((1.04 + hashed_weight) / 2.04)
-    assert all_by_id["mem-1"].score <= 1.0
 
 
 def test_tiered_two_band_recall_triggers_and_hygiene(
@@ -91,7 +81,7 @@ def test_tiered_two_band_recall_triggers_and_hygiene(
                 updated="2026-08-01",
             )
         ],
-        plan={"retrievers": ["lexical", "semantic", "graph"]},
+        plan={"retrievers": ["lexical", "semantic"]},
         diagnostics={},
     )
     stale_raw = ArtifactSearchHit(

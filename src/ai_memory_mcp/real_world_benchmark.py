@@ -201,6 +201,98 @@ This decision came from a meeting with greetings, travel talk, and schedule disc
     }
 
 
+# Planted facts. Each answer is in one sentence that only the fact text holds,
+# so a result counts only when the evidence shows the answer, not only the note.
+_MACHINES = tuple(
+    f"{name} {kind}"
+    for kind in ("pump", "press", "kiln", "loom")
+    for name in ("Falcon", "Juniper", "Marble", "Saffron", "Tundra", "Velvet")
+)
+_SITES = (
+    "Arden", "Bexley", "Corrin", "Dunmore", "Elstow", "Farrow", "Gresham", "Hadley",
+    "Ilford", "Jarrow", "Kelso", "Ludlow", "Marlow", "Norwood", "Oakham", "Penrith",
+    "Quorn", "Ripley", "Selby", "Thirsk", "Upton", "Verwood", "Wetherby", "Yarrow",
+)
+_ROOMS = ("archive", "bakery", "chapel", "darkroom", "foundry", "greenhouse")
+
+
+def _probe_notes() -> dict[str, str]:
+    """Write notes whose answer is late in a long section or in a linked note."""
+    notes: dict[str, str] = {}
+    for index, machine in enumerate(_MACHINES):
+        routine = " ".join(
+            f"Step {step} of the routine checks panel {step + index} and writes the result in the log."
+            for step in range(1, 31)
+        )
+        notes[f"Equipment/{machine}.md"] = _note(
+            f"rw-machine-{index}",
+            machine,
+            f"## Overview\n\nThe {machine} is in hall {index + 2}.\n\n## Operation\n\n{routine} "
+            f"The {machine} shuts down at {410 + 7 * index} kilopascals.",
+            primary_kind="reference",
+        )
+    for index, site in enumerate(_SITES):
+        station = f"Station {chr(65 + index)}{index + 3}"
+        notes[f"Sites/{site}.md"] = _note(
+            f"rw-site-{index}",
+            f"{site} site",
+            f"The {site} site gets its water from [[{station}]].",
+            primary_kind="reference",
+            related=(f"[[{station}]]",),
+        )
+        notes[f"Stations/{station}.md"] = _note(
+            f"rw-station-{index}",
+            station,
+            f"The operator on duty uses valve code VC-{620 + 11 * index}.",
+            primary_kind="reference",
+        )
+        notes[f"Sites-Closed/{site}.md"] = _note(
+            f"rw-closed-site-{index}",
+            f"{site} closed annex",
+            f"The {site} annex had a different water supply.",
+            primary_kind="reference",
+        )
+    return notes
+
+
+def probe_cases() -> list[dict[str, Any]]:
+    """Return one question for each planted fact, with the answer text."""
+    cases: list[dict[str, Any]] = []
+    for index, machine in enumerate(_MACHINES):
+        cases.append({
+            "id": f"late-text-{index}",
+            "query": f"At what pressure does the {machine} shut down?",
+            "expected_any": [f"rw-machine-{index}"],
+            "expected_text": f"{410 + 7 * index} kilopascals",
+            "kind": "late-text",
+        })
+    for index, site in enumerate(_SITES):
+        cases.append({
+            "id": f"linked-note-{index}",
+            "query": f"What is the valve code of the station that supplies water to the {site} site?",
+            "expected_any": [f"rw-station-{index}"],
+            "expected_text": f"VC-{620 + 11 * index}",
+            "kind": "linked-note",
+        })
+        cases.append({
+            "id": f"folder-{index}",
+            "query": f"Where does the {site} water supply come from?",
+            "scope": {"path_prefix": "Sites"},
+            "expected_any": [f"rw-site-{index}"],
+            "forbidden": [f"rw-closed-site-{item}" for item in range(len(_SITES))],
+            "kind": "folder",
+        })
+    for index, room in enumerate(_ROOMS):
+        cases.append({
+            "id": f"chat-fact-{index}",
+            "query": f"Who has the spare key for the {room}?",
+            "expected_artifacts": [f"message:probe-message-{index}"],
+            "expected_text": f"desk {301 + 13 * index}",
+            "kind": "chat-fact",
+        })
+    return cases
+
+
 def _filler_note(index: int) -> tuple[str, str]:
     area = ("amber", "birch", "coral", "drift")[index % 4]
     memory_id = f"rw-filler-{index:05d}"
@@ -209,6 +301,16 @@ def _filler_note(index: int) -> tuple[str, str]:
         f"Synthetic reference {index:05d} describes the {area} inventory cycle. "
         f"The cycle checks shelf group {index % 37:02d} and neutral sample {index:05d}."
     )
+    if index % 3 == 0:
+        # A near miss: the words of a planted question, and not the answer.
+        machine = _MACHINES[index // 3 % len(_MACHINES)].split()[1]
+        site = _SITES[index // 3 % len(_SITES)]
+        body += (
+            f"\n\n## Maintenance\n\nThe spare {machine} in bay {index} has a new pressure gauge. "
+            "The team decides later when it can shut down for service."
+            f"\n\n## Visits\n\nA visitor asked about the water at the {site} site. "
+            "The answer is not in this record."
+        )
     return path, _note(
         memory_id,
         f"Synthetic inventory reference {index:05d}",
@@ -220,7 +322,7 @@ def _filler_note(index: int) -> tuple[str, str]:
 
 def write_vault(root: Path, profile: WorkloadProfile) -> dict[str, Any]:
     root.mkdir(parents=True, exist_ok=False)
-    documents = _target_notes()
+    documents = _target_notes() | _probe_notes()
     documents.update(dict(_filler_note(index) for index in range(profile.filler_notes)))
     digest = hashlib.sha256()
     byte_count = 0
@@ -315,6 +417,12 @@ def _artifact_records(profile: WorkloadProfile) -> Iterable[dict[str, Any]]:
                     "The approved opal checkpoint is CP-731. Keep this exact marker "
                     "with the release evidence."
                 )
+            if conversation_index == 0 and message_index % 3 == 1 and message_index // 3 < len(_ROOMS):
+                probe = message_index // 3
+                external_id = f"probe-message-{probe}"
+                text = f"fyi the spare key for the {_ROOMS[probe]} is with Robin at desk {301 + 13 * probe}"
+            elif message_index % 11 == 5:
+                text = f"did anyone lock the {_ROOMS[message_index % len(_ROOMS)]} last night? I lost my key"
             if conversation_index == 2 and message_index == 2:
                 text = "Where can I buy apples for the weekend?"
             if conversation_index == 2 and message_index == 3:
@@ -427,6 +535,16 @@ def _expected_ids(case: dict[str, Any]) -> set[str]:
         entity, external_id = str(value).split(":", 1)
         expected.add(artifact_id(SOURCE, SOURCE_INSTANCE, entity, external_id))
     return expected
+
+
+def _shows_the_answer(evidence: Iterable[Any], case: dict[str, Any]) -> bool:
+    """Return True when an expected result shows the answer and nothing leaks."""
+    items = list(evidence)
+    if {item.memory_id for item in items} & set(case.get("forbidden", [])):
+        return False
+    expected = _expected_ids(case)
+    answer = case.get("expected_text", "")
+    return any(item.memory_id in expected and answer in item.text for item in items)
 
 
 def compare_performance(
@@ -806,6 +924,14 @@ def run_benchmark(
                 if isinstance(value, (int, float)):
                     provider_latencies[str(provider)].append(float(value))
 
+    probe_results: dict[str, list[bool]] = defaultdict(list)
+    probe_latencies: list[float] = []
+    for case in probe_cases():
+        started = time.perf_counter()
+        packet = service.recall(case["query"], limit=5, **case.get("scope", {}))
+        probe_latencies.append((time.perf_counter() - started) * 1000)
+        probe_results[case["kind"]].append(_shows_the_answer(packet.evidence, case))
+
     mcp_measurement = _mcp_latencies(settings, cases, repeats)
     mcp_latencies = mcp_measurement["latencies_ms"]
 
@@ -832,6 +958,10 @@ def run_benchmark(
         "pass_rate": statistics.mean(result["passed"] for result in results),
         "recall_at_5": recall_at_5 / len(reciprocal_ranks),
         "mrr": statistics.mean(reciprocal_ranks),
+        "probe_answer_rate": {
+            kind: statistics.mean(values) for kind, values in sorted(probe_results.items())
+        },
+        "probe_recall_p50_ms": statistics.median(probe_latencies),
         "scope_leakage_rate": scope_leaks / (len(cases) * repeats),
         "citation_failure_rate": citation_failures / (len(cases) * repeats),
         "intake_seconds": intake_seconds,
@@ -901,6 +1031,11 @@ def run_benchmark(
     quality_failures = []
     if metrics["pass_rate"] < quality["minimum_pass_rate"]:
         quality_failures.append("pass_rate")
+    quality_failures.extend(
+        f"probe_answer_rate:{kind}"
+        for kind, minimum in quality["minimum_probe_answer_rate"].items()
+        if metrics["probe_answer_rate"][kind] < minimum
+    )
     if metrics["recall_at_5"] < quality["minimum_recall_at_5"]:
         quality_failures.append("recall_at_5")
     if (

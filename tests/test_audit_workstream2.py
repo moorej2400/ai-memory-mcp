@@ -87,7 +87,7 @@ def test_merge_artifact_evidence_preserves_markdown_scores_and_band1_limit(
         query="deployment runbook",
         notes_match=True,
         results=distilled_hits,
-        plan={"retrievers": ["lexical", "semantic", "graph"]},
+        plan={"retrievers": ["lexical", "semantic"]},
         diagnostics={},
     )
     stale_raw = ArtifactSearchHit(
@@ -148,7 +148,7 @@ def test_merge_artifact_evidence_preserves_markdown_scores_and_band1_limit(
     weak_packet = EvidencePacket(
         query="deployment runbook",
         results=weak_distilled,
-        plan={"retrievers": ["lexical", "semantic", "graph"]},
+        plan={"retrievers": ["lexical", "semantic"]},
         diagnostics={},
     )
     weak_merged = merge_artifact_evidence(
@@ -250,15 +250,11 @@ def test_fuse_configured_normalization_relevance_gate_and_rerank_hygiene(
         for rank in range(1, 65)
     ]
 
-    # Graph-only hit must stay <= 0.02 (never inflate to 1.0).
-    graph_only = engine._fuse({"lexical": [], "semantic": [], "graph": [hits[0]]})
-    assert graph_only[0].score <= 0.02
-
     # Single-retriever hits stay <= 0.50 when semantic is active.
-    lex_only = engine._fuse({"lexical": hits, "semantic": [], "graph": []})
+    lex_only = engine._fuse({"lexical": hits, "semantic": []})
     lex_by_id = {hit.memory_id: hit for hit in lex_only}
     assert lex_by_id["mem-1"].score <= 0.50
-    assert lex_by_id["mem-1"].score == pytest.approx(1.0 / 2.04)
+    assert lex_by_id["mem-1"].score == pytest.approx(0.5)
     assert lex_by_id["mem-40"].score < RELEVANCE_GATE_MIN
 
     # Relevance gate calibration: RELEVANCE_GATE_MIN == 0.45 blocks low-rank single-retriever noise.
@@ -532,7 +528,7 @@ def test_raw_band_recency_trigger_checks_top_3_and_surfaces_recent_lead(
                 updated="2026-08-01",
             )
         ],
-        plan={"retrievers": ["lexical", "semantic", "graph"]},
+        plan={"retrievers": ["lexical", "semantic"]},
         diagnostics={},
     )
     old_hits = [

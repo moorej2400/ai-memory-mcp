@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from ai_memory_mcp.config import Settings
+# A test that sets no artifact path must not open the data of the person who
+# runs the tests. The defaults of Settings come from the home folder at import.
+with patch.object(Path, "home", return_value=Path(tempfile.mkdtemp(prefix="ai-memory-tests-"))):
+    from ai_memory_mcp.config import Settings
 from ai_memory_mcp.artifacts.schema import migrate_artifact_db
 from ai_memory_mcp.index import build_index
 

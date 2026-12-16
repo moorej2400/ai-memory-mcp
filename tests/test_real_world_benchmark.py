@@ -32,7 +32,7 @@ def test_real_world_fixture_is_deterministic_and_neutral(tmp_path: Path) -> None
 
     assert first_vault == second_vault
     assert first_artifacts == second_artifacts
-    assert first_vault["documents"] == 10
+    assert first_vault["documents"] == 106
     assert first_artifacts["events"] == 50
 
     generated = "\n".join(
@@ -58,8 +58,11 @@ def test_real_world_smoke_profile_uses_memory_recall(tmp_path: Path) -> None:
     assert metrics["cases"] == 15
     assert metrics["recall_at_5"] == 1.0
     assert metrics["scope_leakage_rate"] == 0.0
+    assert metrics["probe_answer_rate"]["folder"] == 1.0
+    assert metrics["probe_answer_rate"]["chat-fact"] == 1.0
+    assert metrics["probe_answer_rate"]["linked-note"] >= 0.75
     assert metrics["citation_failure_rate"] == 0.0
-    assert metrics["corpus"]["markdown_documents"] == 32
+    assert metrics["corpus"]["markdown_documents"] == 128
     assert metrics["corpus"]["artifact_events"] == 138
     assert metrics["corpus"]["graph_nodes"] > 0
     assert metrics["storage_bytes"] > 0

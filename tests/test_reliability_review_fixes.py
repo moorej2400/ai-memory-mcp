@@ -11,7 +11,6 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from copy import deepcopy
 from datetime import datetime, timezone
 
 import pytest
@@ -24,7 +23,7 @@ from ai_memory_mcp.recall_worker import (
     _close_pools, _pool_for, _WarmWorker, _stop_subprocess,
     recall_in_worker_async, WorkerCancelled, WorkerDeadlineExceeded,
 )
-from ai_memory_mcp.retrieval import RetrievalEngine, merge_artifact_evidence
+from ai_memory_mcp.retrieval import merge_artifact_evidence
 from ai_memory_mcp.server import create_server
 from ai_memory_mcp.service import MemoryService
 from ai_memory_mcp.text import fts_expressions, tokenize
@@ -36,21 +35,6 @@ def _hit(identity, text, score, ranks, *, segment="tail"):
         title=identity, heading=segment, text=text, score=score, ranks=ranks,
         segment_id=segment,
     )
-
-
-def test_graph_prefix_cannot_replace_a_matching_passage(artifact_settings):
-    engine = object.__new__(RetrievalEngine)
-    engine.settings = artifact_settings
-    lexical = _hit("manual", "The recovery marker is ORBIT-721.", .4, {"lexical": 1})
-    semantic = _hit("manual", lexical.text, .8, {"semantic": 1})
-    graph = _hit("manual", "General introduction.", 1.0, {"graph": 1}, segment="first")
-    for rankings in (
-        {"lexical": [lexical], "semantic": [semantic], "graph": [graph]},
-        {"graph": [graph], "semantic": [semantic], "lexical": [lexical]},
-    ):
-        result = engine._fuse(deepcopy(rankings))[0]
-        assert result.segment_id == "tail"
-        assert "ORBIT-721" in result.text
 
 
 def test_raw_lead_cannot_reverse_the_note_order(artifact_settings):
@@ -67,6 +51,27 @@ def test_raw_lead_cannot_reverse_the_note_order(artifact_settings):
         now=datetime.now(timezone.utc), limit=1,
     )
     assert result.results[0].memory_id == "correct"
+
+
+def test_a_message_that_fits_better_than_each_note_comes_second(artifact_settings):
+    notes = [_hit(f"bay-{n}", f"The spare mixer in bay {n}.", .9 - n / 10, {"lexical": n}) for n in range(1, 6)]
+
+    def merged(text: str) -> list[str]:
+        raw = ArtifactSearchHit(
+            artifact_id="art_" + "a" * 32, artifact_uri="artifact://message/art_" + "a" * 32,
+            entity="message", source="synthetic", source_instance="sample", text=text, score=.9,
+        )
+        packet = EvidencePacket("spare key bakery", notes, {}, {}, True)
+        result = merge_artifact_evidence(
+            packet.query, packet, [raw], settings=artifact_settings,
+            now=datetime.now(timezone.utc), limit=5,
+        )
+        return [hit.memory_id[:5] for hit in result.results]
+
+    assert merged("The spare key for the bakery is with Robin.") == [
+        "bay-1", "art_a", "bay-2", "bay-3", "bay-4"
+    ]
+    assert merged("Where is the spare part?") == ["bay-1", "bay-2", "bay-3", "bay-4", "bay-5"]
 
 
 def test_fts_preserves_every_accepted_query_term():

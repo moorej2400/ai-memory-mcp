@@ -73,22 +73,6 @@ def test_native_graph_relationships(synced) -> None:
     assert len(payload["links"]) == 17
 
 
-def test_label_match_ranking(graph: MemoryGraph) -> None:
-    assert graph.rank("guarded memory refresh", [], limit=10) == [
-        REFRESH,
-        DEMO,
-        AUTHORITY,
-        RETRY,
-    ]
-
-
-def test_seed_ranking_without_label_match(graph: MemoryGraph) -> None:
-    assert graph.rank("rotation", ["core/Policies/Active Rotation.md"], limit=10) == [
-        "core/Policies/Active Rotation.md",
-        "core/Policies/Old Rotation.md",
-    ]
-
-
 def test_neighbors(graph: MemoryGraph) -> None:
     neighbors = graph.neighbors(DEMO, depth=2)
     assert [(item["path"], item["distance"], item["relation"]) for item in neighbors] == [
@@ -118,10 +102,6 @@ def test_path(graph: MemoryGraph) -> None:
 
 def test_scope_isolation(graph: MemoryGraph) -> None:
     allowed = {DEMO, AUTHORITY}
-    assert graph.rank("guarded memory refresh", [], limit=10, allowed_paths=allowed) == [
-        DEMO,
-        AUTHORITY,
-    ]
     scoped = graph.neighbors(DEMO, depth=2, allowed_paths=allowed)
     assert {item["path"] for item in scoped} == {"", AUTHORITY}
     assert graph.path(REFRESH, AUTHORITY, allowed_paths={REFRESH}) == []
@@ -131,13 +111,6 @@ def test_legacy_snapshot_compatibility(project_root: Path) -> None:
     legacy = MemoryGraph(project_root / "benchmarks" / "fixtures" / "graph.json")
     health = legacy.health()
     assert (health["available"], health["nodes"], health["edges"]) == (True, 5, 4)
-    assert legacy.rank("snapshot recovery", [], limit=10) == [
-        RECOVERY,
-        REFRESH,
-        AUTHORITY,
-        RETRY,
-        DEMO,
-    ]
     chain = legacy.path(RETRY, RECOVERY)
     assert [(step["relation"], step["confidence"]) for step in chain] == [
         ("uses_bounded_retry", "INFERRED"),
@@ -165,7 +138,4 @@ def test_graph_assisted_recall(synced) -> None:
         RETRY,
     ]
     packet = service.engine.search("guarded refresh rollback", limit=5)
-    top = packet.results[0]
-    assert top.path == REFRESH
-    assert top.ranks["graph"] == 1
-    assert AUTHORITY in top.graph_neighbors
+    assert packet.results[0].path == REFRESH

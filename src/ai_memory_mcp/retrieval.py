@@ -41,7 +41,7 @@ from .text import (
 )
 
 RAW_LEAD_MIN_COVERAGE = 0.5
-FUSION_WEIGHTS = {"lexical": 1.0, "semantic": 1.0, "graph": 0.04}
+FUSION_WEIGHTS = {"lexical": 1.0, "semantic": 1.0}
 HASHED_SEMANTIC_WEIGHT = 0.5
 STOPWORDS = {
     "a",
@@ -628,8 +628,15 @@ def merge_artifact_evidence(
                 weak = [hit for hit in raw_leads if hit not in strong]
                 ranked = leaders + band1[:1] + followers + band1[1:] + weak
             else:
-                # The notes match, so a lead takes only a place that stays empty.
-                ranked = distilled_hits[:limit] + raw_leads
+                # The notes match, so the top note keeps its place. A message
+                # comes next only when it covers the query better than every
+                # shown note. Another lead takes only a place that stays empty.
+                best_note = max(coverage(hit) for hit in distilled_hits[:limit])
+                followers = [hit for hit in strong if coverage(hit) > best_note]
+                weak = [hit for hit in raw_leads if hit not in followers]
+                ranked = (
+                    distilled_hits[:1] + followers + distilled_hits[1:limit] + weak
+                )
             ranked = ranked[:limit]
     plan = (
         copy.deepcopy(markdown_packet.plan)
@@ -1012,7 +1019,7 @@ class RetrievalEngine:
                 rows = connection.execute(
                     f"""
                 WITH candidates AS (
-                    SELECT c.*, d.identifiers_json, d.updated, d.review_after,
+                    SELECT c.chunk_id, c.memory_id, c.ordinal,
                            bm25(
                                chunks_fts, 0.0, 4.0, 2.0, 1.0, 7.0
                            ) AS lexical_score
@@ -1027,11 +1034,17 @@ class RetrievalEngine:
                         ORDER BY lexical_score, ordinal, chunk_id
                     ) AS document_rank
                     FROM candidates
+                ), selected AS (
+                    SELECT chunk_id, lexical_score FROM ranked
+                    WHERE document_rank <= ?
+                    ORDER BY lexical_score, chunk_id
+                    LIMIT ?
                 )
-                SELECT * FROM ranked
-                WHERE document_rank <= ?
-                ORDER BY lexical_score
-                LIMIT ?
+                SELECT c.*, d.identifiers_json, d.updated, d.review_after,
+                       s.lexical_score
+                FROM selected s
+                JOIN chunks c USING(chunk_id)
+                JOIN documents d USING(memory_id)
                 """,
                     [expression, *parameters, MAX_FUSION_SLICES_PER_DOC, limit * MAX_FUSION_SLICES_PER_DOC],
                 ).fetchall()
@@ -1154,87 +1167,6 @@ class RetrievalEngine:
             hits.append(_row_hit(row, score, "semantic", interp_rank))
         return hits
 
-    @query_stage("graph")
-    def _graph(
-        self,
-        query: str,
-        scope: ScopeFilter,
-        seeds: list[SearchHit],
-        limit: int,
-    ) -> list[SearchHit]:
-        allowed_paths = self._scoped_paths(scope)
-        seed_scores: dict[str, float] = defaultdict(float)
-        canonical_paths: dict[str, str] = {}
-        for seed in seeds:
-            key = seed.path.casefold()
-            canonical_paths.setdefault(key, seed.path)
-            for rank in seed.ranks.values():
-                seed_scores[key] += 1.0 / (self.settings.rrf_k + rank)
-        ranked_seeds = [
-            canonical_paths[key]
-            for key in sorted(
-                seed_scores,
-                key=lambda item: (-seed_scores[item], item),
-            )[:20]
-        ]
-        ranked_paths = self.graph.rank(
-            query,
-            ranked_seeds,
-            limit=limit,
-            allowed_paths=allowed_paths,
-            max_depth=self.settings.graph_depth,
-        )
-        if not ranked_paths:
-            return []
-        where, parameters = scope_sql(
-            scope,
-            excluded_source_ids=self.settings.archive_source_ids,
-            primary_source_id=self.settings.primary_source_id,
-            source_ids=tuple(
-                source.source_id for source in self.settings.memory_sources
-            ),
-            filter_chunk_status=True,
-        )
-        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
-        placeholders = ", ".join("?" for _ in ranked_paths)
-        with self.index.connection() as connection:
-            rows = connection.execute(
-                f"""
-                SELECT c.*, d.updated, d.review_after FROM documents d
-                JOIN chunks c USING(memory_id)
-                WHERE d.path IN ({placeholders})
-                {scope_clause}
-                ORDER BY c.ordinal ASC
-                """,
-                [*ranked_paths, *parameters],
-            ).fetchall()
-        chunks_by_path: dict[str, list[sqlite3.Row]] = defaultdict(list)
-        for row in rows:
-            chunks_by_path[str(row["path"]).casefold()].append(row)
-        query_tokens = set(tokenize(query)) - STOPWORDS
-        if not query_tokens:
-            query_tokens = set(tokenize(query))
-        results: list[SearchHit] = []
-        for graph_rank, path in enumerate(ranked_paths, 1):
-            doc_chunks = chunks_by_path.get(path.casefold())
-            if not doc_chunks:
-                continue
-            best_row = doc_chunks[0]
-            if query_tokens and len(doc_chunks) > 1:
-                best_overlap = -1
-                for candidate in doc_chunks:
-                    chunk_tokens = set(
-                        tokenize(f"{candidate['heading']} {candidate['text']}")
-                    )
-                    overlap = len(query_tokens & chunk_tokens)
-                    if overlap > best_overlap:
-                        best_overlap = overlap
-                        best_row = candidate
-            results.append(
-                _row_hit(best_row, 1.0 / graph_rank, "graph", graph_rank)
-            )
-        return results
-
     def _scoped_paths(self, scope: ScopeFilter) -> set[str]:
         cache_key = (
             scope.source_id,
@@ -1308,7 +1240,6 @@ class RetrievalEngine:
         rankings: dict[str, list[SearchHit]],
     ) -> list[SearchHit]:
         by_key: dict[tuple[str, str], SearchHit] = {}
-        keys_by_memory: dict[str, list[tuple[str, str]]] = defaultdict(list)
         k = self.settings.rrf_k
         source_weights = dict(FUSION_WEIGHTS)
         # The normalization uses the nominal weights, so a score keeps the
@@ -1324,16 +1255,9 @@ class RetrievalEngine:
             if hasattr(self, "provider")
             else "semantic" in rankings
         )
-        graph_configured = (
-            getattr(self, "graph", None) is not None
-            if hasattr(self, "graph")
-            else "graph" in rankings
-        )
         configured_sources = ["lexical"]
         if semantic_configured:
             configured_sources.append("semantic")
-        if graph_configured:
-            configured_sources.append("graph")
         for source in rankings:
             if source not in source_weights and source not in configured_sources:
                 configured_sources.append(source)
@@ -1345,26 +1269,12 @@ class RetrievalEngine:
             if configured_sources
             else 1.0
         )
-        ordered_sources = [
-            *(source for source in rankings if source != "graph"),
-            *(["graph"] if "graph" in rankings else []),
-        ]
-        for source in ordered_sources:
-            hits = rankings[source]
+        for source, hits in rankings.items():
             weight = source_weights.get(source, 1.0)
             for pos, hit in enumerate(hits, 1):
                 rank = hit.ranks.get(source, pos)
                 seg_key = hit.segment_id or f"{hit.heading}\n{hit.text}"
                 key = (hit.memory_id, seg_key)
-                if (
-                    source == "graph"
-                    and key not in by_key
-                    and hit.memory_id in keys_by_memory
-                ):
-                    key = max(
-                        keys_by_memory[hit.memory_id],
-                        key=lambda existing_key: by_key[existing_key].score,
-                    )
                 fused = by_key.get(key)
                 if fused is None:
                     fused = SearchHit(
@@ -1388,7 +1298,6 @@ class RetrievalEngine:
                         line_end=hit.line_end,
                     )
                     by_key[key] = fused
-                    keys_by_memory[hit.memory_id].append(key)
                 if source in fused.ranks:
                     fused.signals[source] = max(
                         fused.signals.get(source, 0.0), hit.score
@@ -1534,8 +1443,6 @@ class RetrievalEngine:
             if "lexical" in hit.ranks and "semantic" in hit.ranks:
                 hit.score += 0.03
                 hit.reasons.append("lexical-semantic agreement")
-            if "graph" in hit.ranks:
-                hit.reasons.append("graph relationship signal")
             base_relevance = hit.score
             content_overlap = len(content_query & set(tokenize(searchable)))
             hit.signals["query_coverage"] = (
@@ -2187,7 +2094,6 @@ class RetrievalEngine:
         chunks_by_memory = self.index.chunks_for_memories(
             [hit.memory_id for hit in hits]
         )
-        allowed_paths = self._scoped_paths(scope)
         present_chunk_ids = {hit.segment_id for hit in hits if hit.segment_id}
         for hit in hits:
             chunks = chunks_by_memory.get(hit.memory_id, [])
@@ -2231,16 +2137,6 @@ class RetrievalEngine:
                 len(neighbor) > max(0, self.settings.context_max_characters - len(winning))
                 for neighbor in neighbors
             )
-            hit.graph_neighbors = [
-                str(item.get("path") or item.get("label"))
-                for item in self.graph.neighbors(
-                    hit.path,
-                    depth=self.settings.graph_depth,
-                    limit=6,
-                    allowed_paths=allowed_paths,
-                )
-                if item.get("path") or item.get("label")
-            ]
 
     def search(
         self,
@@ -2277,16 +2173,8 @@ class RetrievalEngine:
             3,
         )
         provider_started = time.perf_counter()
-        graph = self._graph(
-            query, planned_scope, lexical[:20] + semantic[:20], candidate_limit
-        )
-        provider_latency_ms["graph"] = round(
-            (time.perf_counter() - provider_started) * 1000,
-            3,
-        )
-        provider_started = time.perf_counter()
         fused = self._fuse(
-            {"lexical": lexical, "semantic": semantic, "graph": graph},
+            {"lexical": lexical, "semantic": semantic},
         )
         provider_latency_ms["fusion"] = round(
             (time.perf_counter() - provider_started) * 1000,
@@ -2411,7 +2299,7 @@ class RetrievalEngine:
             results=hits,
             plan={
                 "scope": asdict(planned_scope),
-                "retrievers": ["lexical", "semantic", "graph"],
+                "retrievers": ["lexical", "semantic"],
                 "fusion": f"RRF(k={self.settings.rrf_k})",
                 "rerank": True,
                 "context_expansion": True,
@@ -2420,7 +2308,6 @@ class RetrievalEngine:
                 "candidate_counts": {
                     "lexical": len(lexical),
                     "semantic": len(semantic),
-                    "graph": len(graph),
                 },
                 "provider_latency_ms": provider_latency_ms,
                 "latency_ms": round((time.perf_counter() - started) * 1000, 3),
@@ -2469,7 +2356,11 @@ class RetrievalEngine:
         if not document:
             return {"found": False, "identity": identity, "neighbors": []}
         selected_scope = scope or ScopeFilter(status="")
-        scoped_identities = self.index.scoped_identities(
+        target_keys = {
+            value: self._declared_target_keys(value) for value in document["related"]
+        }
+        known = self.index.known_identities(
+            set().union(*target_keys.values()),
             selected_scope,
             excluded_source_ids=self.settings.archive_source_ids,
         )
@@ -2483,7 +2374,7 @@ class RetrievalEngine:
             "declared_related": [
                 value
                 for value in document["related"]
-                if self._declared_target_keys(value) & scoped_identities
+                if target_keys[value] & known
             ],
             "graph_neighbors": self.graph.neighbors(
                 str(document["path"]),

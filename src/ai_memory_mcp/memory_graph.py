@@ -1,49 +1,12 @@
 from __future__ import annotations
 
-import heapq
 import json
-import math
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
-from .text import tokenize
-
 
 GRAPH_SNAPSHOT_FORMAT = "ai-memory-graph@1"
-_GRAPH_STOPWORDS = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "be",
-        "by",
-        "do",
-        "does",
-        "for",
-        "from",
-        "how",
-        "in",
-        "is",
-        "it",
-        "of",
-        "on",
-        "or",
-        "that",
-        "the",
-        "this",
-        "to",
-        "was",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "why",
-        "with",
-    }
-)
 
 
 class GraphSnapshotError(ValueError):
@@ -189,93 +152,6 @@ class MemoryGraph:
         # Scope nodes contain no source document. They can connect allowed
         # documents, but a disallowed document can never become an intermediate.
         return not source or source in allowed_paths
-
-    @staticmethod
-    def _edge_weight(edge: dict[str, Any]) -> float:
-        confidence = str(edge.get("confidence") or "").casefold()
-        return {
-            "declared": 1.0,
-            "high": 0.9,
-            "medium": 0.65,
-            "low": 0.35,
-        }.get(confidence, 0.5)
-
-    def rank(
-        self,
-        query: str,
-        candidate_paths: list[str],
-        limit: int = 30,
-        *,
-        allowed_paths: set[str] | frozenset[str] | None = None,
-        max_depth: int = 2,
-    ) -> list[str]:
-        self._load()
-        allowed = (
-            frozenset(self._path_key(path) for path in allowed_paths)
-            if allowed_paths is not None
-            else None
-        )
-        raw_tokens = set(tokenize(query))
-        query_tokens = raw_tokens - _GRAPH_STOPWORDS or raw_tokens
-        path_priority = {
-            self._path_key(path): len(candidate_paths) - rank
-            for rank, path in enumerate(candidate_paths)
-        }
-        seed_scores: list[tuple[float, str]] = []
-        for node_id, node in self.nodes.items():
-            if not self._node_allowed(node_id, allowed):
-                continue
-            label_tokens = set(tokenize(str(node.get("label", ""))))
-            overlap = len(query_tokens & label_tokens)
-            source = self._path_key(self._source_path(node.get("source_file")))
-            path_score = path_priority.get(source, 0)
-            if overlap or path_score:
-                seed_scores.append(
-                    (overlap * 4.0 + path_score * 0.25, node_id)
-                )
-        seed_scores.sort(reverse=True)
-        path_scores: dict[str, tuple[float, str]] = {}
-        bounded_depth = max(0, min(max_depth, 4))
-        for seed_score, seed_id in seed_scores[: max(limit * 3, limit)]:
-            queue = [(-seed_score, 0, seed_id)]
-            best_scores = {(seed_id, 0): seed_score}
-            while queue:
-                negative_score, distance, node_id = heapq.heappop(queue)
-                score = -negative_score
-                if score < best_scores.get((node_id, distance), 0.0):
-                    continue
-                source = self._source_path(
-                    self.nodes[node_id].get("source_file")
-                )
-                key = self._path_key(source)
-                if source and (
-                    key not in path_scores or score > path_scores[key][0]
-                ):
-                    path_scores[key] = (score, source)
-                if distance >= bounded_depth:
-                    continue
-                for neighbor_id, edge in self.adjacency.get(node_id, []):
-                    if not self._node_allowed(neighbor_id, allowed):
-                        continue
-                    degree = len(self.adjacency.get(neighbor_id, ()))
-                    hub_damping = 1.0 if degree <= 4 else 2.0 / math.sqrt(degree)
-                    next_score = (
-                        score * 0.45 * self._edge_weight(edge) * hub_damping
-                    )
-                    state = (neighbor_id, distance + 1)
-                    if next_score <= best_scores.get(state, 0.0):
-                        continue
-                    # A stronger path must replace a weaker path discovered first.
-                    best_scores[state] = next_score
-                    heapq.heappush(
-                        queue,
-                        (-next_score, distance + 1, neighbor_id),
-                    )
-        ranked = sorted(
-            path_scores.values(),
-            key=lambda item: (-item[0], item[1].casefold()),
-        )
-        return [path for _, path in ranked[:limit]]
 
     def direct_note_neighbors(
         self,

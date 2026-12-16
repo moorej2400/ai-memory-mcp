@@ -205,14 +205,14 @@ An independently maintained link record.
     build_index(settings, force=True)
     index = MemoryIndex(settings)
 
-    identities = index.scoped_identities(
+    identities = index.known_identities(
+        {"mem_first", "mem_other"},
         ScopeFilter(
             root_scope="personal",
             collection="Links",
             record_type="link",
             scope_kind="topic",
             scope_id="research",
-        )
+        ),
     )
-    assert "mem_first" in identities
-    assert "mem_other" not in identities
+    assert identities == {"mem_first"}

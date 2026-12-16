@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_memory_mcp.artifacts.schema import migrate_artifact_db
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.models import SearchHit
 from ai_memory_mcp.service import MemoryService
@@ -14,14 +15,17 @@ from ai_memory_mcp.service import MemoryService
 def _settings(tmp_path: Path) -> Settings:
     vault = tmp_path / "vault"
     vault.mkdir(parents=True, exist_ok=True)
-    return Settings(
+    settings = Settings(
         memory_root=vault,
         state_dir=tmp_path / "state",
         graph_path=tmp_path / "state" / "graph.json",
+        artifact_db=tmp_path / "state" / "artifacts.sqlite3",
         embedding_provider="hashed",
         audit_logging_enabled=False,
         log_dir=tmp_path / "logs",
     )
+    migrate_artifact_db(settings)
+    return settings
 
 
 def _write(vault: Path, name: str, title: str, body: str) -> None:

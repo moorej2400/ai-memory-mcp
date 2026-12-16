@@ -5,6 +5,7 @@ import heapq
 import json
 import math
 import os
+import re
 import sqlite3
 import struct
 import time
@@ -1081,10 +1082,14 @@ class MemoryIndex:
         matches: list[tuple[int, int, int, str]] = []
         for row in rows:
             identity = str(row["identity"])
-            if len(identity) >= 4 and identity in query_text:
+            if len(identity) < 4 or identity not in query_text:
+                continue
+            # A title such as "port" is not a mention in "export".
+            mention = re.search(rf"(?<!\w){re.escape(identity)}(?!\w)", query_text)
+            if mention:
                 matches.append(
                     (
-                        query_text.index(identity),
+                        mention.start(),
                         -len(identity),
                         int(row["priority"]),
                         str(row["memory_id"]),
@@ -1108,13 +1113,17 @@ class MemoryIndex:
             }
         return [documents[memory_id] for memory_id in memory_ids]
 
-    def scoped_identities(
+    def known_identities(
         self,
+        identities: set[str],
         scope: ScopeFilter,
         *,
         excluded_source_ids: tuple[str, ...] = (),
     ) -> set[str]:
-        """Return normalized document identities that are inside one scope."""
+        """Return the given identities that a note inside the scope has."""
+        wanted = {_normalized_alias(value): value for value in identities}
+        if not wanted:
+            return set()
         where, parameters = scope_sql(
             scope,
             excluded_source_ids=excluded_source_ids,
@@ -1123,28 +1132,17 @@ class MemoryIndex:
                 source.source_id for source in self.settings.memory_sources
             ),
         )
+        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
+        placeholders = ", ".join("?" for _ in wanted)
         with self.connection() as connection:
             rows = connection.execute(
-                f"SELECT d.* FROM documents d {where}",
-                parameters,
+                "SELECT DISTINCT i.identity FROM document_identity_aliases i "
+                "JOIN documents d USING(memory_id) "
+                # Priorities above 3 are identifiers in the text, not note names.
+                f"WHERE i.priority <= 3 AND i.identity IN ({placeholders}) {scope_clause}",
+                [*wanted, *parameters],
             ).fetchall()
-        identities: set[str] = set()
-        for row in rows:
-            document = decode_document(row)
-            path = str(document["path"])
-            identities.update(
-                {
-                    str(document["memory_id"]).casefold(),
-                    path.casefold(),
-                    Path(path).stem.casefold(),
-                    str(document["title"]).casefold(),
-                }
-            )
-            identities.update(
-                str(value).casefold()
-                for value in document["identifiers"]
-            )
-        return identities
+        return {wanted[str(row["identity"])] for row in rows}
 
     def _ensure_ann_cache(self, dimensions: int) -> bool:
         if (
@@ -1521,27 +1519,24 @@ def scope_sql(
         parameters.append(scope.status)
         if filter_chunk_status and scope.status == "active":
             clauses.append("c.slice_status NOT IN ('superseded', 'archived')")
-    if scope.path_prefix:
-        prefix = scope.path_prefix.replace("\\", "/").strip("/")
+    prefix = (scope.path_prefix or "").replace("\\", "/").strip("/ ")
+    if prefix:
         known_sources = {
             primary_source_id.casefold(),
             *(source_id.casefold() for source_id in source_ids),
         }
         if scope.source_id:
             known_sources.add(scope.source_id.casefold())
-        first_segment = prefix.split("/", 1)[0].casefold() if prefix else ""
-        if prefix and first_segment not in known_sources:
-            target_source = scope.source_id or primary_source_id
-            clauses.append(
-                "(d.path LIKE ? ESCAPE '\\' OR d.path LIKE ? ESCAPE '\\')"
-            )
-            parameters.append(f"{_like_literal(prefix)}%")
-            parameters.append(f"{_like_literal(f'{target_source}/{prefix}')}%")
-        else:
-            clauses.append("d.path LIKE ? ESCAPE '\\'")
-            parameters.append(
-                f"{_like_literal(prefix or scope.path_prefix.rstrip('/'))}%"
-            )
+        first_segment = prefix.split("/", 1)[0].casefold()
+        if first_segment not in known_sources:
+            prefix = f"{scope.source_id or primary_source_id}/{prefix}"
+        # The prefix is a folder or one note, so "Teams/A" never selects "Teams/Ab".
+        literal = _like_literal(prefix)
+        patterns = [literal, f"{literal}.md", f"{literal}/%"]
+        clauses.append(
+            "(" + " OR ".join(["d.path LIKE ? ESCAPE '\\'"] * len(patterns)) + ")"
+        )
+        parameters.extend(patterns)
     if scope.repository:
         clauses.append(
             """

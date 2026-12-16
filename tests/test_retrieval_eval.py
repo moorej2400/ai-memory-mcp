@@ -789,6 +789,35 @@ def test_private_mode_cannot_write_the_public_baseline(tmp_path: Path) -> None:
         E.main(["--cases", str(tmp_path / "c.json"), "--vault", str(tmp_path), "--write-baseline"])
 
 
-def test_write_baseline_needs_the_default_provider() -> None:
+def test_write_baseline_needs_a_gated_provider() -> None:
     with pytest.raises(SystemExit):
-        E.main(["--write-baseline", "--embedding-provider", "model2vec"])
+        E.main(["--write-baseline", "--embedding-provider", "other"])
+
+
+def test_a_real_embedder_regression_fails_the_default_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(drop: float) -> tuple[int, str]:
+        def report(**kwargs: Any) -> dict[str, Any]:
+            provider = kwargs["embedding_provider"]
+            lower = drop if provider == "model2vec" else 0.0
+            result = _report(0.8 - lower, 0.6, reranker="gte")
+            result.update(run_at="2026-01-01T00:00:00+00:00", label="test", cases=[])
+            return _fixture_shaped({**result, "embedding_provider": provider})
+
+        monkeypatch.setattr(E, "run_evaluation", report)
+        code = E.main(["--reranker", "gte", "--output-dir", str(tmp_path / "runs")])
+        return code, capsys.readouterr().out
+
+    monkeypatch.setattr(E, "verify_contract", lambda root: "abc")
+    monkeypatch.setattr(E, "eval_root", lambda: tmp_path)
+    monkeypatch.setattr(E, "model2vec_available", lambda: True)
+    run(0.0)
+    for provider in E.BASELINE_PROVIDERS:
+        assert E.main(["--reranker", "gte", "--write-baseline", "--embedding-provider",
+                       provider, "--output-dir", str(tmp_path / "runs")]) == 0
+    capsys.readouterr()
+    assert run(0.0)[0] == 0
+    code, output = run(0.1)
+    assert code == 1
+    assert "model2vec: regression" in output

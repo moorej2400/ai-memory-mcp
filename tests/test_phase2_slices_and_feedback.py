@@ -16,7 +16,6 @@ from ai_memory_mcp.feedback import (
 )
 from ai_memory_mcp.graph_builder import build_memory_graph
 from ai_memory_mcp.index import SCHEMA_VERSION, build_index, current_index_path
-from ai_memory_mcp.models import SearchHit
 from ai_memory_mcp.retrieval import MAX_SLICES_PER_DOC, RetrievalEngine
 from ai_memory_mcp.server import create_server
 from ai_memory_mcp.slices import read_memory_note, remember_slice
@@ -162,77 +161,6 @@ def test_multi_slice_retrieval_returns_up_to_three_slices_and_caps_at_three(
     assert len(cobalt_hits) == MAX_SLICES_PER_DOC == 3
     headings = {hit.heading for hit in cobalt_hits}
     assert len(headings) == 3
-
-
-def test_graph_hit_selects_best_matching_slice_over_ordinal_zero(
-    tmp_path: Path,
-) -> None:
-    settings = _settings(tmp_path)
-    intro_padding = (
-        "Standard architecture background covering regional routing tables "
-        "and static configuration baselines for routine operations. "
-    ) * 14
-    breaker_padding = (
-        "Monitor upstream response codes and fallback queues during transient "
-        "network partitions across edge clusters. "
-    ) * 14
-    _write_note(
-        settings.memory_root,
-        "Notes/Gateway Overview.md",
-        memory_id="mem-gateway",
-        title="Gateway Overview",
-        body=(
-            "## Introduction\n"
-            f"General gateway summary with minimal detail.\n{intro_padding}\n\n"
-            "## Circuit Breaker Thresholds\n"
-            "Trip the circuit breaker after five consecutive upstream timeout errors.\n"
-            f"{breaker_padding}\n"
-        ),
-    )
-    _write_note(
-        settings.memory_root,
-        "Notes/Incident Runbook.md",
-        memory_id="mem-incident",
-        title="Incident Runbook",
-        body="See [[Gateway Overview]] when latency spikes.\n",
-        related=["[[Gateway Overview]]"],
-    )
-
-    build_index(settings, force=True)
-    graph_dir = settings.state_dir
-    build_memory_graph(settings, graph_dir)
-    engine = RetrievalEngine(settings, graph_path=graph_dir / "graph.json")
-
-    seed_hit = SearchHit(
-        memory_id="mem-incident",
-        source_id="core",
-        path="core/Notes/Incident Runbook.md",
-        title="Incident Runbook",
-        heading="Incident Runbook",
-        text="See Gateway Overview",
-        score=0.9,
-        ranks={"lexical": 1},
-    )
-    graph_hits = engine._graph(
-        "upstream timeout circuit breaker threshold",
-        engine._plan("upstream timeout circuit breaker threshold", None),
-        [seed_hit],
-        limit=5,
-    )
-    gateway_hits = [h for h in graph_hits if h.memory_id == "mem-gateway"]
-    assert gateway_hits
-    assert gateway_hits[0].heading == "Circuit Breaker Thresholds"
-
-    # When query has zero token overlap, fall back cleanly to ordinal = 0.
-    fallback_hits = engine._graph(
-        "zzzznonexistentterm",
-        engine._plan("zzzznonexistentterm", None),
-        [seed_hit],
-        limit=5,
-    )
-    gateway_fallback = [h for h in fallback_hits if h.memory_id == "mem-gateway"]
-    assert gateway_fallback
-    assert gateway_fallback[0].segment_id == "mem-gateway:0"
 
 
 def test_wikilink_heading_and_slice_anchor_preservation(tmp_path: Path) -> None:

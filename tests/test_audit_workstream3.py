@@ -15,7 +15,7 @@ from ai_memory_mcp.feedback import (
 )
 from ai_memory_mcp.graph_builder import build_memory_graph
 from ai_memory_mcp.index import SCHEMA_VERSION, build_index, current_index_path
-from ai_memory_mcp.models import ScopeFilter, SearchHit
+from ai_memory_mcp.models import ScopeFilter
 from ai_memory_mcp.retrieval import RetrievalEngine
 from ai_memory_mcp.server import create_server
 from ai_memory_mcp.slices import (
@@ -171,25 +171,12 @@ def test_schema_v13_short_slices_stay_separate_strip_comments_and_filter_superse
     engine = RetrievalEngine(settings)
     active_scope = ScopeFilter(status="active")
 
-    # Superseded slice MUST be excluded from lexical, semantic, and graph recall when status='active'
+    # Superseded slice MUST be excluded from lexical and semantic recall when status='active'
     lex = engine._lexical("Deprecated amber canary threshold fifty percent", active_scope, 10)
     assert all(h.slice_id != "mem-alpha-svc#section-b" for h in lex)
 
     sem = engine._semantic("Deprecated amber canary threshold fifty percent", active_scope, 10)
     assert all(h.slice_id != "mem-alpha-svc#section-b" for h in sem)
-
-    seed = SearchHit(
-        memory_id="mem-beta-svc",
-        source_id="core",
-        path="core/Notes/Beta Service.md",
-        title="Beta Service",
-        heading="Section A",
-        text="Beta service",
-        score=0.9,
-        ranks={"lexical": 1},
-    )
-    grp = engine._graph("Deprecated amber canary threshold fifty percent", active_scope, [seed], 10)
-    assert all(h.slice_id != "mem-alpha-svc#section-b" for h in grp)
 
     # Full active search also excludes superseded slice (and does not leak it via _expand_context)
     packet = engine.search("canary threshold cobalt emerald amber", limit=10)

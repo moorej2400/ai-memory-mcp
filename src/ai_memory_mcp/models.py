@@ -87,7 +87,6 @@ class SearchHit:
     ranks: dict[str, int] = field(default_factory=dict)
     signals: dict[str, float] = field(default_factory=dict)
     reasons: list[str] = field(default_factory=list)
-    graph_neighbors: list[str] = field(default_factory=list)
     evidence_class: Literal["distilled", "raw", "burst"] = "distilled"
     artifact_uri: str | None = None
     source_label: str | None = None

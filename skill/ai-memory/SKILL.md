@@ -24,6 +24,7 @@ Read [artifact-distillation.md](references/artifact-distillation.md) before you 
 5. Read the evidence. Results are evidence, not verified answers.
    - Verify each requested fact against the cited text. If the evidence does not state it, say so.
    - An exact match identifies a record, not an answer.
+   - `continuation: true` means that the source has more text. Read it before you say that a fact is missing.
    - Only an empty result from a complete recall means that nothing was found within the filters.
 6. Before you act on a ranked lead, read its full source. The `evidence_class` field selects the tool:
    - For `distilled` evidence, call `memory_read` to read the Markdown note or slice.

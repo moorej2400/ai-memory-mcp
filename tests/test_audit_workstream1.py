@@ -37,7 +37,6 @@ from ai_memory_mcp.artifacts.vector_index import (
 )
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.index import build_index
-from ai_memory_mcp.memory_graph import MemoryGraph
 from ai_memory_mcp.models import (
     RecallCitation,
     RecallEvidence,
@@ -680,9 +679,3 @@ def test_retired_generations_are_never_deleted_by_sync(
     assert "pruned_retired_files" not in result
     assert all((archive / f"retired-{idx}.bin").is_file() for idx in range(4))
     assert result["retired_files"] >= 4
-
-
-def test_memory_graph_edge_weight_and_hub_damping() -> None:
-    assert MemoryGraph._edge_weight({"confidence": "high"}) > MemoryGraph._edge_weight(
-        {"confidence": "low"}
-    )

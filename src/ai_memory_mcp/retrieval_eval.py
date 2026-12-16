@@ -51,6 +51,7 @@ SCHEMA_VERSION = 1
 LOCK_NAME = "eval-lock.json"
 BASELINE_NAME = "baseline.json"
 RERANKERS = ("none", "gte", "qwen")
+BASELINE_PROVIDERS = ("hashed", "model2vec")
 DEFAULT_TOLERANCE = 0.02
 RESULT_DEPTH = 10
 # Freshness scoring depends on the current time. A fixed ranking clock keeps
@@ -1386,7 +1387,7 @@ def secondary_summary(report: dict[str, Any]) -> dict[str, Any]:
 def render_secondary(secondary: dict[str, Any]) -> str:
     lines = [
         "",
-        f"Comparison run, not gated (provider={secondary['embedding_provider']}):",
+        f"Second run (provider={secondary['embedding_provider']}):",
         f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@5':>8}{'nDCG@10':>9}",
     ]
     for system in ("production", "bm25"):
@@ -1438,7 +1439,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--skip-model2vec",
         action="store_true",
-        help="Do not add the ungated model2vec comparison run to a fixture report.",
+        help="Do not run and gate the model2vec provider after the hashed provider.",
     )
     parser.add_argument(
         "--reranker",
@@ -1466,8 +1467,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Private mode needs both --cases and --vault.")
     if private and args.write_baseline:
         parser.error("Private mode cannot write the public baseline.")
-    if args.write_baseline and args.embedding_provider != "hashed":
-        parser.error("Write the baseline only with the default hashed provider.")
+    if args.write_baseline and args.embedding_provider not in BASELINE_PROVIDERS:
+        parser.error(f"Write a baseline only for {' or '.join(BASELINE_PROVIDERS)}.")
     try:
         if private:
             report = run_evaluation(
@@ -1494,26 +1495,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     comparison_warning = ""
+    real_embedder_report: dict[str, Any] | None = None
     if (
         not private
+        and not args.write_baseline
         and not args.skip_model2vec
         and args.embedding_provider == "hashed"
         and model2vec_available()
     ):
-        # The gate uses the deterministic hashed provider. A model2vec run
-        # shows the ranking with a real embedder, but it does not gate.
+        # The hashed provider needs no model, so it gates everywhere. An
+        # installation normally uses model2vec, so that run gates here too.
         try:
-            report["secondary"] = secondary_summary(
-                run_evaluation(
-                    cases_path=root / "cases.json",
-                    vault=root / "fixtures" / "vault",
-                    artifacts_json=root / "fixtures" / "artifacts.json",
-                    embedding_provider="model2vec",
-                    label=args.label,
-                    contract_sha256=report.get("contract_sha256"),
-                    reranker=args.reranker,
-                )
+            real_embedder_report = run_evaluation(
+                cases_path=root / "cases.json",
+                vault=root / "fixtures" / "vault",
+                artifacts_json=root / "fixtures" / "artifacts.json",
+                embedding_provider="model2vec",
+                label=args.label,
+                contract_sha256=report.get("contract_sha256"),
+                reranker=args.reranker,
             )
+            report["secondary"] = secondary_summary(real_embedder_report)
         except (RuntimeError, ValueError) as exc:
             comparison_warning = f"the model2vec comparison run failed: {exc}"
 
@@ -1546,9 +1548,17 @@ def main(argv: list[str] | None = None) -> int:
             # The configuration without a reranker must have a baseline. A
             # reranker baseline exists only after a passing reranker run.
             require_baseline=(
-                args.embedding_provider == "hashed" and args.reranker == "none"
+                args.embedding_provider in BASELINE_PROVIDERS
+                and args.reranker == "none"
             ),
         )
+        if real_embedder_report is not None:
+            real_gate = evaluate_gate(
+                real_embedder_report, baseline, tolerance=args.tolerance
+            )
+            for kind in ("failures", "warnings", "reported"):
+                gate[kind].extend(f"model2vec: {item}" for item in real_gate[kind])
+            gate["passed"] = gate["passed"] and real_gate["passed"]
     if comparison_warning:
         gate["warnings"].append(comparison_warning)
     report["gate"] = gate

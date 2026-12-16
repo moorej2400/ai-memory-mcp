@@ -208,9 +208,11 @@ The runner uses the no-answer cases to find leaks.
 
 The default embedding provider is `hashed`, which gives the same result on each run.
 The runner also uses a fixed ranking clock, so freshness scores do not change over time.
-When the `model2vec` model is in the local cache, the report also shows a `model2vec` run.
-The gate does not use the `model2vec` run.
+When the `model2vec` model is in the local cache, the command also runs and gates the `model2vec` provider.
+An installation normally uses `model2vec`, so this run shows the ranking that a user gets.
 Use `--skip-model2vec` to skip that run.
+Each baseline file holds one entry for `hashed` and one entry for `model2vec`.
+Use `--write-baseline --embedding-provider model2vec` to record the second entry.
 
 Use `--reranker gte` to add the second-stage cross-encoder reranker.
 The default value `none` keeps the first-stage order.

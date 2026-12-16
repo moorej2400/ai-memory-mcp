@@ -45,7 +45,6 @@ def test_retrieval_audit_records_query_result_and_performance(
     assert set(record["diagnostics"]["provider_latency_ms"]) == {
         "lexical",
         "semantic",
-        "graph",
         "fusion",
         "rerank",
         "context",

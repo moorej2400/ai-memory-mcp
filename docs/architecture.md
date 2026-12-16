@@ -77,7 +77,7 @@ flowchart TB
     C["Provider adapter"] --> D["Canonical artifact database"]
     P["Primary writable vault"] --> I["Memory indexer"]
     A["Retrieval-only vaults"] --> I
-    I --> MdSignals["Markdown signals<br/>exact, lexical, semantic, graph"]
+    I --> MdSignals["Markdown signals<br/>exact, lexical, semantic"]
     D --> ArtSignals["Artifact signals<br/>raw FTS and source representations"]
     Q["Agent query"] --> S["AI Memory MCP"]
     S --> MdSignals
@@ -160,7 +160,9 @@ Each result still cites its canonical anchor record.
 
 The note graph supplies graph nodes, edges, neighbors, and paths.
 `src/ai_memory_mcp/graph_builder.py` builds the graph with `build_memory_graph`.
-`src/ai_memory_mcp/memory_graph.py` uses `MemoryGraph` to rank notes, find neighbors, and find paths.
+`src/ai_memory_mcp/memory_graph.py` uses `MemoryGraph` to find neighbors and paths.
+Recall uses the links between notes for a question that needs two linked notes.
+The graph does not change the score of other results, because a benchmark showed no benefit.
 
 Each `memory_sync` builds the graph from the Markdown index snapshot of the same generation.
 The build covers all configured memory sources.
@@ -491,7 +493,7 @@ Only the independent Graphify Codebase skill uses that runtime.
 - Use exact vector search when ANN support is unavailable.
 - Store semantic vectors in a compact binary form.
 - Combine adjacent short sections before indexing chat exports.
-- Load graph candidate documents in one index query.
+- Rank the keyword matches by ID first, and then read the text of the best matches.
 
 ## Reliability rules
 
@@ -524,9 +526,10 @@ Only the independent Graphify Codebase skill uses that runtime.
 | `memory_status` | Reports strict health for each required layer and generation. |
 
 `memory_recall` selects retrieval providers from the query and explicit scope arguments.
-An exact identity returns the complete record.
+An exact identity returns the record, up to 20,000 characters.
+When the source has more text than the evidence shows, the evidence has `continuation: true`.
 A relationship question returns a graph path when a path exists.
-A general question runs lexical, semantic, and graph retrieval.
+A general question runs lexical and semantic retrieval.
 
 The response reports execution and result kind separately.
 The result kind is `exact`, `ranked`, or `empty`.
@@ -653,6 +656,7 @@ A raw message can come before the notes in these conditions:
 - The notes match the query only weakly, and the message contains more words of the query.
 
 A message that is newer than the first note can come directly after that note.
+A message that contains more words of the query than every shown note also comes directly after the first note.
 In all these conditions, a message can take the place of a lower note.
 
 ## Second-stage reranker

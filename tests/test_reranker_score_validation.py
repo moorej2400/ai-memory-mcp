@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_memory_mcp.artifacts.schema import migrate_artifact_db
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.models import SearchHit
 from ai_memory_mcp.rerank import RerankerScoreError, rerank_hits
@@ -58,8 +59,10 @@ def test_service_falls_back_when_the_reranker_returns_nan(
         )
     settings = Settings(
         memory_root=vault, state_dir=tmp_path / "state", graph_path=tmp_path / "graph.json",
+        artifact_db=tmp_path / "artifacts.sqlite3",
         embedding_provider="hashed", audit_logging_enabled=False, log_dir=tmp_path / "logs",
     )
+    migrate_artifact_db(settings)
     assert MemoryService(settings).sync().ok
     query = "what is the harbor crane schedule?"
 

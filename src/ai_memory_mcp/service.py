@@ -94,6 +94,9 @@ MASKING_WARNING = (
     "Secret-like values are masked as [REDACTED_...]. "
     "Set include_secrets only when the user asks for the value."
 )
+# About 5,000 tokens. memory_read returns the rest of a longer note.
+EXACT_NOTE_MAX_CHARACTERS = 20_000
+ENDPOINT_MAX_CHARACTERS = 2_000
 ARTIFACT_PROVIDER_ERRORS = (
     FileNotFoundError,
     OSError,
@@ -2054,6 +2057,7 @@ class MemoryService:
         memory_id = str(document["memory_id"])
         path = str(document["path"])
         title = str(document["title"])
+        body = str(document["body"])
         neighbor_packet = self.engine.neighbors(
             memory_id,
             self.settings.graph_depth,
@@ -2067,9 +2071,10 @@ class MemoryService:
                     memory_id=memory_id,
                     source_id=str(document["source_id"]),
                     heading="",
-                    text=str(document["body"]),
+                    text=body[:EXACT_NOTE_MAX_CHARACTERS],
                     score=1.0,
                     reasons=["exact identity"],
+                    continuation=len(body) > EXACT_NOTE_MAX_CHARACTERS,
                 )
             ],
             citations=[
@@ -2117,6 +2122,12 @@ class MemoryService:
         if not relationships:
             warnings.append("No relationship path was found.")
         documents = (source, target)
+        bodies = [
+            active_sections(str(document["body"]))[0]
+            if scope.status == "active"
+            else str(document["body"])
+            for document in documents
+        ]
         return RecallResponse(
             intent="relationship",
             query=query,
@@ -2125,15 +2136,12 @@ class MemoryService:
                     memory_id=str(document["memory_id"]),
                     source_id=str(document["source_id"]),
                     heading="",
-                    text=(
-                        active_sections(str(document["body"]))[0]
-                        if scope.status == "active"
-                        else str(document["body"])
-                    )[:2000],
+                    text=body[:ENDPOINT_MAX_CHARACTERS],
                     score=1.0,
                     reasons=["named relationship endpoint"],
+                    continuation=len(body) > ENDPOINT_MAX_CHARACTERS,
                 )
-                for document in documents
+                for document, body in zip(documents, bodies)
             ],
             citations=[
                 RecallCitation(
