@@ -52,12 +52,13 @@ The other notes and messages use the words of the questions, but they do not con
 |---|---|---|
 | `folder` | A path filter excludes a folder with a similar name | 1.0 |
 | `chat-fact` | The answer is in one chat message | 1.0 |
-| `linked-note` | The answer is in a note that the named note links to | Reported only |
-| `late-text` | The answer is at the end of a long section | Reported only |
+| `linked-note` | The answer is in a note that the named note links to | 0.9 (semantic only) |
+| `late-text` | The answer is at the end of a long section | 0.6 |
 
 `late-text` is a known weak point.
-A short note with similar words can rank above a long section that has the answer.
-`linked-note` becomes weak in the `workload` profile, which has many more notes with similar words.
+Without a reranker, a short note with the same words can still rank above the answer.
+A reranker fixes most of these cases.
+The runner skips the `linked-note` minimum when it uses the hashed fallback.
 The automated test checks `linked-note` in the `smoke` profile.
 The report gives each rate in `probe_answer_rate`.
 

@@ -237,6 +237,376 @@ def test_bridge_never_reaches_restricted_notes(tmp_path: Path) -> None:
     assert not any("SEALED-CANARY" in item.text for item in packet.results)
 
 
+def test_bridge_does_not_reinsert_superseded_note_above_successor(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    _note(
+        vault,
+        "Services/Quillon.md",
+        "mem-quillon",
+        "Quillon Billing Service",
+        "Quillon billing service runs nightly. Escalation owner is [[Legacy Roster]].",
+    )
+    _note(
+        vault,
+        "Teams/Legacy Roster.md",
+        "mem-legacy-roster",
+        "Legacy Roster",
+        "## Escalation\n\nBackup pager rotation contact is Old Person.",
+    )
+    p = vault / "Teams/Current Roster.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        "---\n"
+        "memory_id: mem-current-roster\n"
+        "title: Current Roster\n"
+        "status: active\n"
+        "updated: 2026-08-02\n"
+        "supersedes:\n"
+        "  - '[[Teams/Legacy Roster]]'\n"
+        "---\n\n"
+        "# Current Roster\n\n"
+        "## Escalation\n\n"
+        "Backup pager rotation contact is New Person.\n",
+        encoding="utf-8",
+    )
+    engine = _engine(tmp_path)
+    packet = engine.search(
+        "who is the backup pager rotation contact for Quillon billing service?",
+        limit=5,
+    )
+    ids = [hit.memory_id for hit in packet.results]
+    assert "mem-legacy-roster" not in ids
+    assert "mem-current-roster" in ids[:2]
+
+
+def test_bridge_preserves_answer_slice_when_another_slice_is_already_in_hits(
+    tmp_path: Path,
+) -> None:
+    padding = "\n\n".join(
+        f"Background status note {i} covering routine quarterly checks." for i in range(1, 35)
+    )
+    # (a) Active multi-section linked note whose Intro/Middle slices are already
+    # in hits, while the bridge finds the answer in Thresholds.
+    dir_a = tmp_path / "case_a"
+    vault_a = dir_a / "vault"
+    _note(
+        vault_a,
+        "Services/Cobalt Router.md",
+        "mem-cobalt",
+        "Cobalt Router",
+        "Cobalt Router outage failover policy uses [[Regional Runbook]] for recovery settings.",
+    )
+    _note(
+        vault_a,
+        "Ops/Regional Runbook.md",
+        "mem-runbook",
+        "Regional Runbook",
+        "## Intro\n\nCobalt Router outage failover general overview for cobalt router outage failover.\n\n"
+        "## Middle\n\nCobalt Router outage failover summary for cobalt router outage failover.\n\n"
+        f"## Details\n\n{padding}\n\n"
+        "## Thresholds\n\nSet draining timers to 17 seconds during recovery.",
+    )
+    for index in range(10):
+        _note(
+            vault_a,
+            f"Notes/Memo {index:02d}.md",
+            f"mem-dup-{index:02d}",
+            f"Cobalt Router Log {index:02d}",
+            f"Cobalt Router outage failover memo {index:02d} ran cleanly in staging.",
+        )
+    packet_a = _engine(dir_a).search("Cobalt Router outage failover drain timer", limit=5)
+    keys_a = [(h.memory_id, h.segment_id) for h in packet_a.results]
+    assert len(keys_a) == len(set(keys_a))
+    assert any(
+        h.memory_id == "mem-runbook" and h.heading == "Thresholds" and "17 seconds" in h.text
+        for h in packet_a.results
+    )
+
+    # (b) Superseded linked note whose active successor already has Intro/Middle
+    # in hits, while the redirected bridge targets Thresholds with the answer.
+    dir_b = tmp_path / "case_b"
+    vault_b = dir_b / "vault"
+    _note(
+        vault_b,
+        "Services/Cobalt Router.md",
+        "mem-cobalt",
+        "Cobalt Router",
+        "Cobalt Router outage failover policy uses [[Legacy Runbook]] for recovery settings.",
+    )
+    legacy = vault_b / "Ops/Legacy Runbook.md"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(
+        "---\n"
+        "memory_id: mem-legacy-runbook\n"
+        "title: Legacy Runbook\n"
+        "status: active\n"
+        "superseded_by: mem-current-runbook#thresholds\n"
+        "---\n\n"
+        "# Legacy Runbook\n\n"
+        "## Thresholds\n\nSet draining timers to 99 seconds during recovery.\n",
+        encoding="utf-8",
+    )
+    _note(
+        vault_b,
+        "Ops/Current Runbook.md",
+        "mem-current-runbook",
+        "Current Runbook",
+        "## Intro\n\nCobalt Router outage failover general overview for cobalt router outage failover.\n\n"
+        "## Middle\n\nCobalt Router outage failover summary for cobalt router outage failover.\n\n"
+        f"## Details\n\n{padding}\n\n"
+        "## Thresholds\n\nSet draining timers to 17 seconds during recovery.",
+    )
+    for index in range(10):
+        _note(
+            vault_b,
+            f"Notes/Memo {index:02d}.md",
+            f"mem-dup-{index:02d}",
+            f"Cobalt Router Log {index:02d}",
+            f"Cobalt Router outage failover memo {index:02d} ran cleanly in staging.",
+        )
+    packet_b = _engine(dir_b).search("Cobalt Router outage failover drain timer", limit=5)
+    keys_b = [(h.memory_id, h.segment_id) for h in packet_b.results]
+    assert len(keys_b) == len(set(keys_b))
+    assert "mem-legacy-runbook" not in [h.memory_id for h in packet_b.results]
+    assert any(
+        h.memory_id == "mem-current-runbook"
+        and h.heading == "Thresholds"
+        and "17 seconds" in h.text
+        for h in packet_b.results
+    )
+# ---------------------------------------------------------------------------
+# Score-margin fusion, full-title bonus, and slice coverage ordering
+# ---------------------------------------------------------------------------
+def test_fusion_preserves_score_margin_and_handles_edge_scores(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _note(vault, "Notes/A.md", "mem-a", "Note A", "Body A.")
+    engine = _engine(tmp_path)
+    engine.provider = object()
+
+    def _hit(mid: str, score: float) -> SearchHit:
+        return SearchHit(
+            memory_id=mid,
+            source_id="core",
+            path=f"core/{mid}.md",
+            title=mid,
+            heading="",
+            text="body",
+            score=score,
+            updated="2026-08-01",
+        )
+
+    # Tied reciprocal ranks (1+2 vs 2+1), but mem-strong dominates lexical BM25
+    # while barely trailing semantic; only score-margin fusion breaks the tie.
+    fused = {
+        h.memory_id: h
+        for h in engine._fuse(
+            {
+                "lexical": [_hit("mem-strong", 0.92), _hit("mem-weak", 0.55)],
+                "semantic": [_hit("mem-weak", 0.80), _hit("mem-strong", 0.78)],
+            }
+        )
+    }
+    assert fused["mem-strong"].score > fused["mem-weak"].score
+
+    # Zero scores, single-channel results, and saturated lexical scores stay bounded and ordered.
+    zero = engine._fuse({"lexical": [_hit("a", 0.0)], "semantic": [_hit("a", 0.0)]})
+    assert len(zero) == 1 and 0.0 < zero[0].score <= 1.0
+
+    lex_only = {h.memory_id: h for h in engine._fuse({"lexical": [_hit("a", 0.9), _hit("b", 0.5)], "semantic": []})}
+    assert lex_only["a"].score > lex_only["b"].score
+
+    saturated = {h.memory_id: h for h in engine._fuse({"lexical": [_hit("a", 1.0), _hit("b", 0.9)], "semantic": []})}
+    assert saturated["a"].score > saturated["b"].score
+
+
+def test_long_section_late_variant_answer_orders_first_with_valid_slice_metadata(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    # One long note among a second note with common words so BM25 IDF is positive:
+    # Overview is short and repeats exact query words ("harbor upload"), giving
+    # it lexical rank #1. The late chunk of the long Operations section holds the
+    # answer using word variants ("uploads", "retries", "stalling") and covers
+    # more of the question, so slice-coverage ordering must promote it before
+    # cutting to limit=1.
+    padding = "\n\n".join(
+        f"Routine harbor service status paragraph {index}: standard checks completed on schedule "
+        "with normal throughput and zero queue growth across regional collectors."
+        for index in range(1, 20)
+    )
+    body = (
+        "## Overview\n\n"
+        "Harbor upload summary: harbor upload queue, harbor upload status.\n\n"
+        "## Operations\n\n"
+        "Harbor gateway upload policy overview for regional teams.\n\n"
+        f"{padding}\n\n"
+        "When stalling harbor uploads hit retries, they wait 42 seconds "
+        "before failing over to node beta."
+    )
+    _note(vault, "Ops/Harbor Gateway.md", "mem-harbor", "Harbor Gateway", body)
+    for index in range(4):
+        _note(
+            vault,
+            f"Notes/Background {index}.md",
+            f"mem-bg-{index}",
+            f"Background {index}",
+            f"General operations memo {index} covering weekly deployments and queue health.",
+        )
+    engine = _engine(tmp_path)
+    packet = engine.search(
+        "harbor upload stalled retry wait",
+        limit=1,
+    )
+    assert len(packet.results) == 1
+    top = packet.results[0]
+    assert top.memory_id == "mem-harbor"
+    assert top.heading == "Operations"
+    assert top.slice_id == "mem-harbor#operations"
+    assert "wait 42 seconds" in top.text
+    assert len(top.text) <= engine.settings.context_max_characters
+    # Verify slice hash and line span match the indexed chunk row.
+    chunks = engine.index.chunks_for_memories(["mem-harbor"])["mem-harbor"]
+    row = next(c for c in chunks if "wait 42 seconds" in str(c["text"]))
+    assert top.segment_id == str(row["chunk_id"])
+    assert top.slice_sha256 == str(row["slice_sha256"])
+    assert top.line_start == int(row["line_start"])
+    assert top.line_end == int(row["line_end"])
+    assert top.line_start > 1 and top.line_end >= top.line_start
+
+
+def test_full_two_word_title_bonus_outweighs_partial_title_match(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _note(vault, "Notes/A.md", "mem-a", "Note A", "Body A.")
+    engine = _engine(tmp_path)
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 8, 10, tzinfo=timezone.utc)
+    full = SearchHit(
+        memory_id="mem-full",
+        source_id="core",
+        path="core/Full.md",
+        title="Beacon Service",
+        heading="",
+        text="Handles nightly sync.",
+        score=0.50,
+        updated="2026-08-01",
+        ranks={"lexical": 1},
+    )
+    partial = SearchHit(
+        memory_id="mem-partial",
+        source_id="core",
+        path="core/Partial.md",
+        title="Beacon Service Operations",
+        heading="",
+        text="Handles nightly sync.",
+        score=0.50,
+        updated="2026-08-01",
+        ranks={"lexical": 1},
+    )
+    ranked = engine._rerank_hits("beacon service timeout", [partial, full], 5, now)
+    by_id = {hit.memory_id: hit for hit in ranked}
+    # Full 2-word title gets +0.06 instead of partial +0.02 (delta = +0.04).
+    assert by_id["mem-full"].score - by_id["mem-partial"].score == pytest.approx(0.04)
+
+
+def test_generic_two_word_title_does_not_beat_note_that_answers(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _note(
+        vault,
+        "Guides/Rate Limit.md",
+        "mem-generic",
+        "Rate Limit",
+        "This page collects general background notes on HTTP traffic policies.",
+    )
+    _note(
+        vault,
+        "Services/Gateway.md",
+        "mem-answer",
+        "Edge Gateway Operations",
+        "## Throttling\n\n"
+        "Edge gateway rate limit rejects bursts above 600 requests per minute with HTTP 429 "
+        "and sets a Retry-After header for rate limit callers.",
+    )
+    engine = _engine(tmp_path)
+    packet = engine.search("what happens when edge gateway rate limit rejects bursts", limit=5)
+    assert packet.results[0].memory_id == "mem-answer"
+
+
+def test_exact_identifier_stays_first_above_full_title_match(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _note(
+        vault,
+        "Guides/Deploy Failure.md",
+        "mem-title",
+        "Deploy Failure",
+        "Deploy failure notes describe general rollback steps for every service.",
+    )
+    _note(
+        vault,
+        "Incidents/INC-904.md",
+        "mem-id",
+        "Postmortem Summary",
+        "Incident INC-904 recorded a deploy failure caused by a stale lockfile.",
+    )
+    engine = _engine(tmp_path)
+    packet = engine.search("INC-904 deploy failure", limit=5)
+    assert packet.results[0].memory_id == "mem-id"
+    assert any(r.startswith("exact identifier") for r in packet.results[0].reasons)
+
+
+def test_joint_coverage_places_linked_note_after_top_seed_above_near_duplicates(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    _note(
+        vault,
+        "Services/Cobalt Router.md",
+        "mem-named",
+        "Cobalt Router",
+        "Cobalt Router outage failover policy: cobalt router handles outage failover "
+        "via [[Alpha Memo]] and [[Regional Runbook]] for recovery settings.",
+    )
+    _note(
+        vault,
+        "Ops/Alpha Memo.md",
+        "mem-weaker-link",
+        "Alpha Memo",
+        "## Recovery Notes\n\nDrain timer guidance is listed in the runbook.",
+    )
+    _note(
+        vault,
+        "Ops/Regional Runbook.md",
+        "mem-linked",
+        "Regional Runbook",
+        "## Recovery Settings\n\nUse a drain timer with backoff window of 17 seconds during service recovery.",
+    )
+    for index in range(10):
+        _note(
+            vault,
+            f"Notes/Memo {index:02d}.md",
+            f"mem-dup-{index:02d}",
+            f"Cobalt Router Log {index:02d}",
+            f"Cobalt Router outage failover report {index:02d}: "
+            "cobalt router outage failover ran cleanly in staging.",
+        )
+    for index in range(30):
+        _note(
+            vault,
+            f"Notes/Filler {index:02d}.md",
+            f"mem-fill-{index:02d}",
+            f"Filler {index:02d}",
+            f"Quarterly office report {index:02d} on catering and building access.",
+        )
+    engine = _engine(tmp_path)
+    packet = engine.search("Cobalt Router outage failover drain timer backoff window", limit=5)
+    ids = [hit.memory_id for hit in packet.results]
+    assert ids[0] == "mem-named"
+    assert ids[1] == "mem-linked"
+    assert ids[2] == "mem-weaker-link"
+
+
 # ---------------------------------------------------------------------------
 # Fusion slice cap
 # ---------------------------------------------------------------------------

@@ -556,7 +556,7 @@ def test_slices_of_one_note_follow_lexical_rank_in_the_note_positions() -> None:
     section = _note("hub", "Stages text.", heading="Stages")
     section.ranks = {"lexical": 1, "semantic": 20}
     section.score = 0.8
-    ordered = _order_note_slices([preface, other, section])
+    ordered = _order_note_slices([preface, other, section], set())
     assert [hit.heading for hit in ordered] == ["Stages", "", ""]
     assert [hit.memory_id for hit in ordered] == ["hub", "other", "hub"]
     assert [hit.score for hit in ordered] == [1.0, 0.9, 0.8]

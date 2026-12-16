@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import bisect
 import copy
+import functools
 import json
 import re
 import sqlite3
@@ -42,6 +43,8 @@ from .text import (
 
 RAW_LEAD_MIN_COVERAGE = 0.5
 FUSION_WEIGHTS = {"lexical": 1.0, "semantic": 1.0}
+FUSION_SCORE_BLEND = 0.5
+FULL_TITLE_BONUS = 0.06
 HASHED_SEMANTIC_WEIGHT = 0.5
 STOPWORDS = {
     "a",
@@ -609,7 +612,9 @@ def merge_artifact_evidence(
                 )
                 strong = [hit for hit in strong if coverage(hit) > best_note]
                 weak = [hit for hit in raw_leads if hit not in strong]
-                ranked = strong + band1 + weak
+                matched_count = sum(coverage(hit) > 0.0 for hit in weak)
+                band1 = distilled_hits[:max(1, width - len(strong) - matched_count)]
+                ranked = strong + band1 + sorted(weak, key=lambda hit: coverage(hit) <= 0.0)
             elif trigger_reason == "intent":
                 # The query asks for a message, meeting, or date. A raw
                 # lead comes first when it shares at least one topic term
@@ -843,6 +848,7 @@ _LIGHT_STEM_SUFFIXES = (
 )
 
 
+@functools.lru_cache(maxsize=8192)
 def _light_stem(token: str) -> str:
     """Lightweight deterministic stemmer for residual multi-hop matching."""
     if len(token) <= 3 or not token.isalpha():
@@ -906,8 +912,25 @@ def _wikilink_context_text(chunks: list[sqlite3.Row], target_title: str, target_
     return " ".join(matched_snippets)
 
 
-def _order_note_slices(hits: list[SearchHit]) -> list[SearchHit]:
-    """Order the slices of one note by lexical rank inside the note's positions."""
+def _has_exact_match(hit: SearchHit) -> bool:
+    return any(r.startswith(("exact identifier", "exact phrase")) for r in hit.reasons)
+
+
+def _raw_channel_score(source: str, score: float) -> float:
+    """Undo lexical squash so fusion compares channel scores on a linear scale."""
+    value = max(0.0, score)
+    if source == "lexical":
+        return min(0.999999, value) / (1.0 - min(0.999999, value))
+    return value
+
+
+def _slice_coverage(hit: SearchHit, content_query: set[str]) -> float:
+    exact, stem = _matched_query_terms(content_query, set(tokenize(f"{hit.heading} {hit.text}")))
+    return len(exact) + 0.75 * len(stem)
+
+
+def _order_note_slices(hits: list[SearchHit], content_query: set[str]) -> list[SearchHit]:
+    """Order the slices of one note by own query coverage, then lexical rank."""
     positions: dict[str, list[int]] = defaultdict(list)
     for index, hit in enumerate(hits):
         positions[hit.memory_id].append(index)
@@ -917,7 +940,12 @@ def _order_note_slices(hits: list[SearchHit]) -> list[SearchHit]:
             continue
         members = [hits[index] for index in indexes]
         scores = [hit.score for hit in members]
-        members.sort(key=lambda hit: hit.ranks.get("lexical", 10**6))
+        members.sort(
+            key=lambda hit: (
+                -_slice_coverage(hit, content_query),
+                hit.ranks.get("lexical", 10**6),
+            )
+        )
         for index, score, hit in zip(indexes, scores, members):
             hit.score = score
             ordered[index] = hit
@@ -1306,8 +1334,21 @@ class RetrievalEngine:
                 fused.score += weight / (k + rank)
                 fused.ranks[source] = rank
                 fused.signals[source] = hit.score
+        # Blend rank fusion with channel scores relative to each channel's top hit.
+        top_signal = {
+            s: max((_raw_channel_score(s, h.score) for h in rankings.get(s, ())), default=0.0)
+            for s in configured_sources
+        }
+        max_weight = sum(normalization_weights.get(s, 1.0) for s in configured_sources) or 1.0
         for fused in by_key.values():
-            fused.score = min(1.0, max(0.0, fused.score / max_rrf))
+            rrf_part = min(1.0, max(0.0, fused.score / max_rrf))
+            rel_sum = sum(
+                source_weights.get(s, 1.0) * _raw_channel_score(s, sig) / top_signal[s]
+                for s, sig in fused.signals.items()
+                if top_signal.get(s, 0.0) > 0.0
+            )
+            score_part = min(1.0, rel_sum / max_weight)
+            fused.score = (1.0 - FUSION_SCORE_BLEND) * rrf_part + FUSION_SCORE_BLEND * score_part
         return list(by_key.values())
 
     def _content_hashes_for_memories(
@@ -1430,7 +1471,9 @@ class RetrievalEngine:
             title_tokens = set(tokenize(title))
             title_overlap = len(content_query & title_tokens)
             if title_overlap:
-                hit.score += min(0.04, title_overlap * 0.01)
+                content_title = title_tokens - STOPWORDS
+                full_title = len(content_title) >= 2 and content_title.issubset(content_query)
+                hit.score += FULL_TITLE_BONUS if full_title else min(0.04, title_overlap * 0.01)
                 hit.reasons.append("title match")
             if hit.heading:
                 heading_tokens = set(tokenize(hit.heading)) - title_tokens
@@ -1504,19 +1547,26 @@ class RetrievalEngine:
             key=lambda hit: (hit.score, -min(hit.ranks.values()), hit.title.casefold()),
             reverse=True,
         )
+        # Note-level signals (title, freshness, a broad preface) are the same
+        # for every slice of a note. Only notes that can reach the limit need
+        # their slices ordered by own query coverage.
+        top_docs: dict[str, int] = defaultdict(int)
+        for hit in ranked:
+            if top_docs[hit.memory_id] < MAX_SLICES_PER_DOC:
+                top_docs[hit.memory_id] += 1
+                if sum(top_docs.values()) >= limit:
+                    break
+        candidates = [hit for hit in ranked if hit.memory_id in top_docs]
         capped: list[SearchHit] = []
         per_doc: dict[str, int] = defaultdict(int)
-        for hit in ranked:
+        for hit in _order_note_slices(candidates, content_query):
             if per_doc[hit.memory_id] >= MAX_SLICES_PER_DOC:
                 continue
             per_doc[hit.memory_id] += 1
             capped.append(hit)
             if len(capped) >= limit:
                 break
-        # Note-level signals (title, freshness, graph, a broad preface) are
-        # the same for every slice of a note. The lexical rank tells which
-        # section holds the query terms, so it orders the slices of one note.
-        return _order_note_slices(capped)
+        return capped
 
     def _redirect_superseded(
         self,
@@ -1856,6 +1906,8 @@ class RetrievalEngine:
         hits: list[SearchHit],
         scope: ScopeFilter,
         limit: int,
+        *,
+        feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
     ) -> list[SearchHit]:
         """Two-stage multi-hop bridge expansion over direct note-to-note links."""
         if not hits:
@@ -1866,11 +1918,7 @@ class RetrievalEngine:
         top = hits[0]
         if top.score < 0.45:
             return hits
-        top_has_exact = any(
-            reason.startswith(("exact identifier", "exact phrase"))
-            for reason in top.reasons
-        )
-        if top_has_exact:
+        if _has_exact_match(top):
             return hits
 
         # Select up to 3 distinct top-ranked seed documents with strong lexical/semantic signal.
@@ -1894,7 +1942,7 @@ class RetrievalEngine:
         seed_chunks_map = self.index.chunks_for_memories([s.memory_id for s in seeds])
 
         # Collect direct note-to-note neighbors from incomplete seed bridges.
-        neighbor_edges: dict[str, list[tuple[SearchHit, dict[str, Any], set[str], str]]] = defaultdict(list)
+        neighbor_edges: dict[str, list[tuple[SearchHit, dict[str, Any], set[str], set[str], str]]] = defaultdict(list)
         for seed in seeds:
             seed_doc_chunks = seed_chunks_map.get(seed.memory_id, [])
             preface_text = next(
@@ -1932,7 +1980,7 @@ class RetrievalEngine:
                     nb["label"],
                     nb_path,
                 )
-                neighbor_edges[nb_path].append((seed, nb, residual, ctx_text))
+                neighbor_edges[nb_path].append((seed, nb, seed_covered, residual, ctx_text))
 
         if not neighbor_edges:
             return hits
@@ -1964,14 +2012,11 @@ class RetrievalEngine:
         for row in rows:
             chunks_by_path[str(row["path"])].append(row)
 
+        best_single_cov = max((h.signals.get("query_coverage", 0.0) for h in hits), default=0.0)
         existing_by_key: dict[tuple[str, str], SearchHit] = {
             (hit.memory_id, hit.segment_id or hit.heading): hit
             for hit in hits
         }
-        existing_by_memory: dict[str, list[SearchHit]] = defaultdict(list)
-        for hit in hits:
-            existing_by_memory[hit.memory_id].append(hit)
-
         added: list[SearchHit] = []
         for nb_path, edge_records in neighbor_edges.items():
             nb_chunks = chunks_by_path.get(nb_path)
@@ -1981,7 +2026,7 @@ class RetrievalEngine:
             best_row: sqlite3.Row | None = None
             best_detail: tuple[float, float, str] = (0.0, 0.0, "")
 
-            for seed, nb_info, residual, ctx_text in edge_records:
+            for seed, nb_info, seed_covered, residual, ctx_text in edge_records:
                 ctx_tokens = set(tokenize(ctx_text)) if ctx_text else set()
                 ctx_exact, ctx_stem = _matched_query_terms(residual, ctx_tokens)
                 ctx_weight = (len(ctx_exact) + 0.75 * len(ctx_stem)) / len(content_query)
@@ -2036,6 +2081,12 @@ class RetrievalEngine:
                     seed_cov = seed.signals.get("query_coverage", 0.0)
                     max_mult = 0.92 if seed_cov >= 0.65 else 1.015
                     mult = 0.84 + (max_mult - 0.84) * strength
+                    if (
+                        seed is top
+                        and len(c_exact | c_stem) >= 2
+                        and len(seed_covered | c_exact | c_stem) / len(content_query) > best_single_cov
+                    ):
+                        mult = 0.998 + 0.001 * min(1.0, res_signal)
                     candidate_score = seed.score * mult
                     if candidate_score > best_score:
                         best_score = candidate_score
@@ -2064,6 +2115,19 @@ class RetrievalEngine:
 
         if not added and all("multi-hop graph bridge" not in h.reasons for h in hits):
             return hits
+
+        if added and scope.status not in {"superseded", "archived", "needs-review"}:
+            added = self._redirect_superseded(added, scope, query=query, feedback_rollups=feedback_rollups)
+            kept: list[SearchHit] = []
+            for hit in added:
+                existing = existing_by_key.get((hit.memory_id, hit.segment_id or hit.heading))
+                if existing is not None:
+                    existing.score = max(existing.score, hit.score)
+                    if "multi-hop graph bridge" not in existing.reasons:
+                        existing.reasons.append("multi-hop graph bridge")
+                else:
+                    kept.append(hit)
+            added = kept
 
         combined = list(hits) + added
         combined.sort(
@@ -2215,6 +2279,7 @@ class RetrievalEngine:
             redirected_pool,
             planned_scope,
             max(requested_limit + 4, 8),
+            feedback_rollups=feedback_rollups,
         )
         hits = bridged_pool[:requested_limit]
         provider_latency_ms["rerank"] = round(
@@ -2228,19 +2293,13 @@ class RetrievalEngine:
             3,
         )
         # The word-overlap gate below selects where merge_artifact_evidence puts
-        # the raw messages. Normalized RRF scores lie in [0, 1].
+        # the raw messages. Blended fusion scores lie in [0, 1].
         top_score = hits[0].score if hits else 0.0
         top = hits[0] if hits else None
         corroborated_text = bool(
             top and "lexical" in top.ranks and "semantic" in top.ranks
         )
-        exact_evidence = bool(
-            top
-            and any(
-                reason.startswith(("exact identifier", "exact phrase"))
-                for reason in top.reasons
-            )
-        )
+        exact_evidence = bool(top and _has_exact_match(top))
         # A paraphrase answer shares few query tokens, so query_coverage alone
         # rejects it. A semantic margin alone is also unsafe: on a small corpus
         # one note leads the ranking even when nothing answers the question.

@@ -91,7 +91,8 @@ flowchart TB
 
 Each signal group supplies its own ranked view.
 Fusion combines those views, and no group receives a rank penalty from list order.
-Mixed-source fusion compares producer ranks, not embedding score magnitudes.
+Markdown fusion blends reciprocal rank fusion with each channel score relative to the top score of that channel.
+Mixed-source fusion between Markdown and raw artifacts compares producer ranks, not embedding score magnitudes.
 Sender names are available during ranking and in the returned evidence.
 Explicit sender and conversation filters apply before candidate limits.
 
@@ -162,6 +163,8 @@ The note graph supplies graph nodes, edges, neighbors, and paths.
 `src/ai_memory_mcp/graph_builder.py` builds the graph with `build_memory_graph`.
 `src/ai_memory_mcp/memory_graph.py` uses `MemoryGraph` to find neighbors and paths.
 Recall uses the links between notes for a question that needs two linked notes.
+When the first note and a linked note cover more query words than any single result, the linked note follows directly after the first note.
+The linked note never ranks above the first note.
 The graph does not change the score of other results, because a benchmark showed no benefit.
 
 Each `memory_sync` builds the graph from the Markdown index snapshot of the same generation.
@@ -423,7 +426,7 @@ It validates recall precision, scope isolation, secret masking, feedback reinfor
 3. Resolve each explicit source, domain, collection, record type, and generic scope.
 4. Apply each explicit scope filter.
 5. Send the complete query to each applicable provider.
-6. Fuse provider ranks with reciprocal rank fusion.
+6. Fuse Markdown ranks and relative channel scores with blended reciprocal rank fusion.
 7. Remove duplicate source identities.
 8. Preserve the winning passage and offsets.
 9. Add bounded context after ranking.
@@ -658,6 +661,8 @@ A raw message can come before the notes in these conditions:
 A message that is newer than the first note can come directly after that note.
 A message that contains more words of the query than every shown note also comes directly after the first note.
 In all these conditions, a message can take the place of a lower note.
+When the notes match only weakly, a raw message that shares no word with the query does not reduce the number of notes.
+That message follows the notes only when places stay empty.
 
 ## Second-stage reranker
 

@@ -1031,10 +1031,12 @@ def run_benchmark(
     quality_failures = []
     if metrics["pass_rate"] < quality["minimum_pass_rate"]:
         quality_failures.append("pass_rate")
+    semantic_only_probes = set(quality.get("semantic_only_probe_kinds", ()))
     quality_failures.extend(
         f"probe_answer_rate:{kind}"
         for kind, minimum in quality["minimum_probe_answer_rate"].items()
-        if metrics["probe_answer_rate"][kind] < minimum
+        if (semantic_available or kind not in semantic_only_probes)
+        and metrics["probe_answer_rate"][kind] < minimum
     )
     if metrics["recall_at_5"] < quality["minimum_recall_at_5"]:
         quality_failures.append("recall_at_5")

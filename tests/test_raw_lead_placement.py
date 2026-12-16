@@ -172,6 +172,24 @@ def test_messages_stay_in_the_list_when_only_weak_notes_match(tmp_path: Path) ->
     assert result[0].startswith("msg-")
 
 
+UNRELATED_LEADS = [
+    _old_message("msg-lunch", "Remember to order sandwiches for Friday lunch."),
+    _old_message("msg-plants", "Please water the lobby ferns before the weekend."),
+]
+
+
+def test_unrelated_chats_do_not_evict_notes_when_notes_are_weak(tmp_path: Path) -> None:
+    notes = [_note(f"note-{index}", "The release train leaves on Tuesday.") for index in range(5)]
+    result = _merge(tmp_path, QUESTION, notes, UNRELATED_LEADS, limit=5, notes_match=False)
+    assert result == [f"note-{index}" for index in range(5)]
+
+
+def test_unrelated_chats_follow_notes_when_places_are_free(tmp_path: Path) -> None:
+    notes = [_note(f"note-{index}", "The release train leaves on Tuesday.") for index in range(2)]
+    result = _merge(tmp_path, QUESTION, notes, UNRELATED_LEADS, limit=5, notes_match=False)
+    assert result == ["note-0", "note-1", "msg-lunch", "msg-plants"]
+
+
 @pytest.mark.parametrize(
     ("query", "attempt"),
     (
