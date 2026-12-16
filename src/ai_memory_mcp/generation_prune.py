@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import platform_paths
+from . import constants, platform_paths
 from .audit import file_lock
 from .config import Settings
 from .generation import (
@@ -106,7 +106,7 @@ def _is_within(child: Path, parent: Path) -> bool:
 
 def legacy_index_dir(settings: Settings) -> Path | None:
     """Return the legacy ``<vault>/.ai-memory/indexes`` folder when it is unused."""
-    legacy = settings.data_root / "indexes"
+    legacy = settings.memory_root / ".ai-memory" / "indexes"
     if not legacy.is_dir() or legacy.is_symlink():
         return None
     if platform_paths.path_key(legacy) == platform_paths.path_key(settings.state_dir):
@@ -191,7 +191,7 @@ def plan_prune(
     now: float | None = None,
 ) -> dict[str, Any]:
     """Find prune candidates. This function changes no file."""
-    age_limit = settings.generation_retention_days if min_age_days is None else min_age_days
+    age_limit = constants.GENERATION_RETENTION_DAYS if min_age_days is None else min_age_days
     if age_limit < 0:
         raise PruneAborted("The minimum age must be zero or more days.")
     moment = time.time() if now is None else now

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ipaddress
+import json
 import sqlite3
 import threading
 import time
@@ -1079,8 +1080,21 @@ def main() -> None:
         choices=("stdio", "streamable-http", "sse"),
         default="stdio",
     )
+    parser.add_argument(
+        "--settings-json",
+        type=Path,
+        default=None,
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
-    create_server().run(transport=args.transport)
+    loaded_settings: Settings | None = None
+    if args.settings_json is not None:
+        from .recall_worker import _deserialize_settings
+
+        loaded_settings = _deserialize_settings(
+            json.loads(args.settings_json.read_text(encoding="utf-8"))
+        )
+    create_server(loaded_settings).run(transport=args.transport)
 
 
 if __name__ == "__main__":

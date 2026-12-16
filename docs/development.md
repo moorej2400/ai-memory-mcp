@@ -68,7 +68,7 @@ These rules apply to each configuration.
 
 The retrieval evaluation guide lists the current gate result of each configuration.
 
-With `--reranker gte` or `--reranker qwen`, the gate also compares production with the BM25 baseline.
+With `--reranker gte`, the gate also compares production with the BM25 baseline.
 Without a reranker, the report shows the BM25 comparison, but the comparison does not fail the gate.
 Each configuration has its own baseline file in `benchmarks/eval/`.
 

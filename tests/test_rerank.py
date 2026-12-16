@@ -1,4 +1,4 @@
-"""Tests for the optional second-stage reranker. No model is loaded."""
+"""Tests for the second-stage gte reranker. No model is loaded."""
 
 from __future__ import annotations
 
@@ -175,22 +175,46 @@ def test_resolve_reranker_is_lazy_and_validates() -> None:
         resolve_reranker("unknown")
 
 
-def test_settings_read_reranker_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AI_MEMORY_RERANKER", raising=False)
-    monkeypatch.delenv("AI_MEMORY_RERANK_DEPTH", raising=False)
+def test_settings_from_env_always_enables_gte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "vault"))
+    monkeypatch.delenv("AI_MEMORY_DATA_DIR", raising=False)
     defaults = Settings.from_env()
-    assert defaults.reranker == "none"
+    assert defaults.reranker == "gte"
     assert defaults.rerank_depth == 20
-    monkeypatch.setenv("AI_MEMORY_RERANKER", "gte")
-    monkeypatch.setenv("AI_MEMORY_RERANKER_MODEL", "example/model")
-    monkeypatch.setenv("AI_MEMORY_RERANK_DEPTH", "12")
-    configured = Settings.from_env()
-    assert (configured.reranker, configured.reranker_model, configured.rerank_depth) == (
-        "gte", "example/model", 12,
+    # Settings built in code keep reranker="none" so tests never load a model by accident.
+    in_code = Settings(
+        memory_root=tmp_path / "vault",
+        state_dir=tmp_path / "state",
+        graph_path=tmp_path / "graph.json",
     )
-    monkeypatch.setenv("AI_MEMORY_RERANKER", "other")
-    with pytest.raises(ValueError):
-        Settings.from_env()
+    assert in_code.reranker == "none"
+
+
+def test_gte_missing_cache_fails_offline_with_setup_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    def missing_cache(*, repo_id: str, filename: str):
+        assert filename == "config.json"
+        return None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        SimpleNamespace(try_to_load_from_cache=missing_cache),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        SimpleNamespace(CrossEncoder=lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not construct"))),
+    )
+    reranker = CrossEncoderReranker("example/uncached-gte")
+    with pytest.raises(rerank_module.RerankerUnavailable, match="Run setup"):
+        reranker.score("q", ["a", "b"])
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +314,7 @@ class FailingReranker:
 @pytest.mark.parametrize(
     "exc",
     [
-        rerank_module.RerankerUnavailable("the rerank extra is not installed"),
+        rerank_module.RerankerUnavailable("the gte reranker model is not in the local cache"),
         OSError("the model files are not in the offline cache"),
     ],
 )
@@ -310,7 +334,7 @@ def test_service_falls_back_when_the_reranker_is_unavailable(
     ]
 
 
-def test_missing_extra_raises_reranker_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_sentence_transformers_raises_reranker_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
 
     real_import = builtins.__import__
@@ -321,5 +345,98 @@ def test_missing_extra_raises_reranker_unavailable(monkeypatch: pytest.MonkeyPat
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(rerank_module, "_resolve_cached_model_path", lambda name: name)
     with pytest.raises(rerank_module.RerankerUnavailable):
         CrossEncoderReranker("example/model").score("q", ["a"])
+
+
+@pytest.mark.parametrize(
+    ("requested_device", "cuda_avail", "mps_avail", "expected_device", "expected_dtype"),
+    [
+        (None, False, True, "mps", "fp16"),
+        (None, True, False, "cuda", "fp16"),
+        (None, False, False, "cpu", "fp32"),
+        ("mps", False, False, "mps", "fp16"),
+        ("cuda:0", False, False, "cuda:0", "fp16"),
+        ("cpu", True, True, "cpu", "fp32"),
+    ],
+)
+def test_cross_encoder_selects_float16_on_gpu_and_float32_on_cpu(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested_device: str | None,
+    cuda_avail: bool,
+    mps_avail: bool,
+    expected_device: str,
+    expected_dtype: str,
+) -> None:
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    captured: list[dict[str, object]] = []
+
+    class FakeSigmoid:
+        pass
+
+    class FakeCrossEncoder:
+        def __init__(self, path, *, max_length, device, local_files_only, model_kwargs=None):
+            captured.append(
+                {
+                    "path": path,
+                    "max_length": max_length,
+                    "device": device,
+                    "local_files_only": local_files_only,
+                    "model_kwargs": model_kwargs,
+                }
+            )
+            self.activation_fn = FakeSigmoid()
+
+        def predict(self, pairs, *, batch_size, show_progress_bar):
+            return [0.75 for _ in pairs]
+
+    FakeSigmoid.__name__ = "Sigmoid"
+    fake_st = ModuleType("sentence_transformers")
+    fake_st.CrossEncoder = FakeCrossEncoder  # type: ignore[attr-defined]
+
+    fake_torch = ModuleType("torch")
+    fake_torch.float16 = "fp16"  # type: ignore[attr-defined]
+    fake_torch.float32 = "fp32"  # type: ignore[attr-defined]
+    fake_torch.cuda = SimpleNamespace(is_available=lambda: cuda_avail)  # type: ignore[attr-defined]
+    fake_torch.backends = SimpleNamespace(  # type: ignore[attr-defined]
+        mps=SimpleNamespace(is_available=lambda: mps_avail)
+    )
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_st)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    reranker = CrossEncoderReranker(str(tmp_path), device=requested_device)
+    scores = reranker.score("q", ["doc a", "doc b"])
+    assert scores == [0.75, 0.75]
+    assert len(captured) == 1
+    assert captured[0]["device"] == expected_device
+    assert captured[0]["local_files_only"] is True
+    assert captured[0]["model_kwargs"] == {"dtype": expected_dtype}
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_scores_fall_back_with_warning(
+    service_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_value: float,
+) -> None:
+    class NonFiniteReranker:
+        name = "gte"
+
+        def score(self, query: str, documents: list[str]) -> list[float]:
+            return [bad_value for _ in documents]
+
+    query = "schedule for the harbor crane"
+    monkeypatch.setattr(MemoryService, "_reranker", lambda self: NonFiniteReranker())
+    response = MemoryService(service_settings).recall(query, limit=2)
+    assert len(response.evidence) == 2
+    assert "reranker_unavailable" in response._execution_state.reason_codes
+    assert any("reranker" in warning for warning in response.warnings)
+    deep = MemoryService(replace(service_settings)).recall(query, limit=20)
+    assert [item.memory_id for item in response.evidence] == [
+        item.memory_id for item in deep.evidence[:2]
+    ]

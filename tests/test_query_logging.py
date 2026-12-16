@@ -18,7 +18,8 @@ from ai_memory_mcp import query_log
 from ai_memory_mcp import ann
 from ai_memory_mcp.ann import quantized_shortlist
 from ai_memory_mcp.models import RecallResponse
-from ai_memory_mcp.real_world_benchmark import _mcp_environment
+from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
+from ai_memory_mcp.recall_worker import _deserialize_settings
 from ai_memory_mcp.recall_worker import _close_pools, _pool_for, _stop_subprocess, _WarmWorker
 from ai_memory_mcp.server import _execute_recall, create_server
 from ai_memory_mcp.service import MemoryService
@@ -201,8 +202,13 @@ def test_brief_cross_process_lock_contention_does_not_drop_records(artifact_sett
 
 
 def test_audit_switch_and_benchmark_environment_control_private_logging(artifact_settings, monkeypatch):
+    from pathlib import Path
+
     monkeypatch.setenv("AI_MEMORY_QUERY_LOG_CONTENT", "true")
-    assert _mcp_environment(artifact_settings)["AI_MEMORY_QUERY_LOG_CONTENT"] == "false"
+    params = _mcp_server_parameters(artifact_settings)
+    config_path = Path(params.args[params.args.index("--settings-json") + 1])
+    loaded = _deserialize_settings(json.loads(config_path.read_text(encoding="utf-8")))
+    assert loaded.query_log_content is False
     settings = replace(artifact_settings, query_log_content=True, audit_logging_enabled=False)
     with query_log.QueryTrace(settings, {"query": "do not record"}, "library"):
         pass
@@ -213,8 +219,7 @@ def test_serialized_mcp_response_matches_the_private_log(benchmark_settings, tmp
     settings = replace(benchmark_settings, query_log_content=True, log_dir=tmp_path / "logs")
     assert MemoryService(settings).sync().ok
     async def run():
-        parameters = StdioServerParameters(command=sys.executable,
-            args=["-m", "ai_memory_mcp.server", "--transport", "stdio"], env=_mcp_environment(settings))
+        parameters = _mcp_server_parameters(settings)
         responses = []
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:

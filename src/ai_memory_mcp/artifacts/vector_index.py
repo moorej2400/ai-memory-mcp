@@ -22,6 +22,7 @@ from ai_memory_mcp.ann import (
     quantized_shortlist,
     quantized_vector,
 )
+from ai_memory_mcp import constants
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.embedding import fingerprint, resolve_provider
 from ai_memory_mcp.index import decode_vector, encode_vector
@@ -1811,7 +1812,7 @@ def search_artifact_vectors(
         ):
             candidate_limit = min(
                 total,
-                settings.ann_candidate_limit,
+                constants.ANN_CANDIDATE_LIMIT,
                 max(2_000, math.ceil(math.sqrt(total)) * 40),
             )
             ann_cursor = connection.execute(
@@ -1825,7 +1826,7 @@ def search_artifact_vectors(
                 ann_query,
                 provider.dimensions,
                 candidate_limit,
-                block_size=max(8192, settings.vector_block_size),
+                block_size=max(8192, constants.VECTOR_BLOCK_SIZE),
             )
             connection.execute(
                 "CREATE TEMP TABLE query_ann_candidates("
@@ -1848,7 +1849,7 @@ def search_artifact_vectors(
             started = time.monotonic()
             top_size = max(1, min(limit, 100))
             while True:
-                block = cursor.fetchmany(settings.vector_block_size)
+                block = cursor.fetchmany(constants.VECTOR_BLOCK_SIZE)
                 if not block:
                     break
                 blocks_read += 1
@@ -1897,7 +1898,7 @@ def search_artifact_vectors(
             reverse=True,
         )
         vectors_scored = len(rows)
-        blocks_read = (len(rows) + settings.vector_block_size - 1) // settings.vector_block_size
+        blocks_read = (len(rows) + constants.VECTOR_BLOCK_SIZE - 1) // constants.VECTOR_BLOCK_SIZE
     else:
         scored = prescored
     hits: list[ArtifactSearchHit] = []

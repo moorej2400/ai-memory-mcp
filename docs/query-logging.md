@@ -12,18 +12,18 @@ The private query log does not change search scope, candidate limits, or result 
 
 ## Enable private logs
 
-1. Set `AI_MEMORY_QUERY_LOG_CONTENT=true` in the local server environment.
-2. Keep `AI_MEMORY_AUDIT_LOGGING=true` in that environment.
-3. Set `AI_MEMORY_LOG_DIR` to a private directory outside the repository.
+1. Set `QUERY_LOG_CONTENT = True` in `src/ai_memory_mcp/constants.py` (or pass `query_log_content=True` in `Settings` for a local benchmark or test).
+2. Keep `AUDIT_LOGGING_ENABLED = True` in `src/ai_memory_mcp/constants.py`.
+3. Keep `AI_MEMORY_DATA_DIR` (or the default `<AI_MEMORY_WORK_DIR>/.ai-memory`) outside the repository.
 4. Restart the applicable MCP server processes.
 5. Call `memory_recall` with a known query.
 6. Call `memory_status`.
 7. Check `logging.query_log.content_enabled` and `logging.query_log.failed_events`.
-8. Check the new records in `queries/requests.jsonl` under `AI_MEMORY_LOG_DIR`.
+8. Check the new records in `logs/queries/requests.jsonl` under your data folder.
 
-The default log directory is `.ai-memory/logs` under the configured primary memory root.
+The default log directory is `<AI_MEMORY_WORK_DIR>/.ai-memory/logs` (or `<AI_MEMORY_DATA_DIR>/logs`).
 Existing MCP server processes retain their previous configuration until restart.
-Setting `AI_MEMORY_QUERY_LOG_CONTENT=false` stops new content records after restart.
+Setting `QUERY_LOG_CONTENT = False` stops new content records after restart.
 Existing records remain on disk.
 
 ## Protect the records
@@ -134,7 +134,7 @@ The implementation does not add sentence-derived criterion filtering.
 
 ## Storage and failure limits
 
-The logger archives an active file before the next write after `AI_MEMORY_AUDIT_LOG_MAX_BYTES` is reached.
+The logger archives an active file before the next write after `AUDIT_LOG_MAX_BYTES` in `src/ai_memory_mcp/constants.py` is reached.
 Archives use timestamped `requests-*.jsonl` names in the same directory.
 One complete record can exceed the rotation threshold.
 The logger does not delete archives or truncate returned values.
@@ -144,7 +144,7 @@ Each process uses a background queue with limits of `256` pending events and `32
 One active write can coexist with those pending events.
 Worker stage records use the same queue.
 Slow log storage does not block retrieval.
-Background writers use `AI_MEMORY_AUDIT_LOCK_TIMEOUT_SECONDS` for log lock waits.
+Background writers use `AUDIT_LOCK_TIMEOUT_SECONDS` in `src/ai_memory_mcp/constants.py` for log lock waits.
 
 If storage fails or the queue fills, retrieval continues without the rejected record.
 The status reports parent-process pending bytes, pending events, failed events, and the last log error.

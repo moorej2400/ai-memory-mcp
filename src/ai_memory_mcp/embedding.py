@@ -5,6 +5,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
+from .constants import (
+    EMBEDDING_MODEL as DEFAULT_MODEL2VEC_MODEL,
+    HASHED_SEMANTIC_DIMENSIONS,
+)
 from .text import semantic_vector
 
 
@@ -28,14 +32,22 @@ class HashedProvider:
     name = "hashed"
     model = ""
 
-    def __init__(self, dimensions: int = 1024):
+    def __init__(self, dimensions: int = HASHED_SEMANTIC_DIMENSIONS):
         self.dimensions = dimensions
 
     def embed(self, text: str) -> dict[int, float]:
         return semantic_vector(text, self.dimensions)
 
 
-DEFAULT_MODEL2VEC_MODEL = "minishlab/potion-base-8M"
+def download_embedding_model(model: str = DEFAULT_MODEL2VEC_MODEL) -> Path:
+    """Download the embedding model into the local Hugging Face cache."""
+    from huggingface_hub import snapshot_download
+
+    target = (model or DEFAULT_MODEL2VEC_MODEL).strip()
+    local_path = Path(target)
+    if local_path.is_dir():
+        return local_path
+    return Path(snapshot_download(repo_id=target))
 
 
 @lru_cache(maxsize=4)
@@ -49,7 +61,13 @@ def _load_cached_model(model: str):
     # normal recall and sync must not wait for a network model check.
     local_path = Path(model)
     if not local_path.is_dir():
-        local_path = Path(snapshot_download(repo_id=model, local_files_only=True))
+        try:
+            local_path = Path(snapshot_download(repo_id=model, local_files_only=True))
+        except Exception as exc:
+            raise EmbeddingUnavailable(
+                f"The embedding model {model!r} is not in the local cache. "
+                f"Run setup to download the models ({exc})."
+            ) from exc
     return StaticModel.from_pretrained(local_path)
 
 
@@ -81,7 +99,7 @@ def resolve_provider(
     name: str,
     *,
     model: str = "",
-    dimensions: int = 1024,
+    dimensions: int = HASHED_SEMANTIC_DIMENSIONS,
 ) -> EmbeddingProvider:
     normalized = (name or "auto").strip().casefold()
     if normalized in {"hashed", ""}:

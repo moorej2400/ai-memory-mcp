@@ -20,6 +20,10 @@ from typing import Any, Literal
 from .artifacts.schema import ClosingSQLiteConnection
 from .audit import file_lock
 from .config import Settings
+from .constants import (
+    FEEDBACK_MAX_POSITIVE_BOOST,
+    FEEDBACK_RELEVANCE_GATE_MIN as RELEVANCE_GATE_MIN,
+)
 from .recall_masking import reject_masked_references
 
 FeedbackOutcome = Literal[
@@ -38,8 +42,9 @@ _SELF_CITATION_RE = re.compile(
     r"memory://|\bmem-[a-z0-9]|\[\[[^\]]+\]\]",
     re.IGNORECASE,
 )
-RELEVANCE_GATE_MIN = 0.45
 ROLLING_DEDUP_SECONDS = 86400.0
+FEEDBACK_SUPERSEDED_PENALTY = -0.15
+FEEDBACK_CONTRADICTED_PENALTY = -0.12
 
 
 @dataclass(frozen=True, slots=True)
@@ -715,11 +720,11 @@ def compute_feedback_adjustment(
 
     if rollup.status == "superseded" and rollup.superseded_by:
         reasons.append(f"superseded by {rollup.superseded_by}")
-        return -0.15, reasons
+        return FEEDBACK_SUPERSEDED_PENALTY, reasons
 
     if contradicted_active:
         reasons.append("contradicted by external evidence")
-        return -0.12, reasons
+        return FEEDBACK_CONTRADICTED_PENALTY, reasons
 
     # Rule 3: Relevance gate for positive boosts
     if relevance_score < RELEVANCE_GATE_MIN:
@@ -735,7 +740,7 @@ def compute_feedback_adjustment(
         reasons.append("pinned")
     if rollup.validated_episodes > 0:
         reasons.append(f"validated ({rollup.validated_episodes} episodes)")
-    return round(gate * min(0.05, boost), 6), reasons
+    return round(gate * min(FEEDBACK_MAX_POSITIVE_BOOST, boost), 6), reasons
 
 
 def offline_exposure_counts_from_audit(

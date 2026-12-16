@@ -177,8 +177,9 @@ def test_artifact_producer_agreement_adds_both_fusion_votes(
 
     hit = packet.results[0]
     assert hit.ranks == {"artifact-fts": 1, "artifact-vector": 1}
-    assert hit.score > (1.0 / (artifact_settings.rrf_k + 1))
-    assert hit.score < (2.0 / (artifact_settings.rrf_k + 1))  # Correlated producers are not two full votes.
+    from ai_memory_mcp import constants
+    assert hit.score > (1.0 / (constants.RRF_K + 1))
+    assert hit.score < (2.0 / (constants.RRF_K + 1))  # Correlated producers are not two full votes.
 
 
 def test_empty_exact_candidate_does_not_answer_from_a_burst(

@@ -23,6 +23,7 @@ from .ann import (
     quantized_vector,
 )
 from .artifacts.schema import ClosingSQLiteConnection
+from . import constants
 from .config import Settings
 from .embedding import fingerprint, resolve_provider
 from .models import MemoryChunk, MemoryDocument, ScopeFilter
@@ -1254,7 +1255,7 @@ class MemoryIndex:
                     max(
                         limit * 4,
                         min(
-                            self.settings.ann_candidate_limit,
+                            constants.ANN_CANDIDATE_LIMIT,
                             max(2_000, math.ceil(math.sqrt(total)) * 40),
                         ),
                     ),
@@ -1321,7 +1322,7 @@ class MemoryIndex:
                 return candidates, "exact-small-corpus"
             candidate_limit = min(
                 total,
-                self.settings.ann_candidate_limit,
+                constants.ANN_CANDIDATE_LIMIT,
                 max(2_000, math.ceil(math.sqrt(total)) * 40),
             )
             ann_rows = connection.execute(
@@ -1334,7 +1335,7 @@ class MemoryIndex:
                 ann_query,
                 dimensions,
                 candidate_limit,
-                block_size=max(8192, self.settings.vector_block_size),
+                block_size=max(8192, constants.VECTOR_BLOCK_SIZE),
             )
             connection.execute(
                 "CREATE TEMP TABLE query_ann_candidates("
@@ -1402,7 +1403,7 @@ class MemoryIndex:
                 parameters,
             )
             while True:
-                rows = cursor.fetchmany(self.settings.vector_block_size)
+                rows = cursor.fetchmany(constants.VECTOR_BLOCK_SIZE)
                 if not rows:
                     break
                 for row in rows:

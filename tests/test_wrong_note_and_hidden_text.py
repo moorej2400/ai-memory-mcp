@@ -152,7 +152,8 @@ def test_recall_never_cuts_the_matching_section(settings: Settings) -> None:
     service = MemoryService(settings)
     assert service.sync().ok
     top = service.recall("Which extension do I page if the failover stalls?").evidence[0]
-    assert len(top.text) > settings.context_max_characters
+    from ai_memory_mcp import constants
+    assert len(top.text) > constants.CONTEXT_MAX_CHARS
     assert top.text.endswith("extension 4471.")
 
 

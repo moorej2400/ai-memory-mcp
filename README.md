@@ -208,20 +208,11 @@ Windows (PowerShell):
 5. Check that every layer is healthy.
 
 Setup creates the `.venv` environment and installs the project with its local embedding model.
-It writes the `.env` file, creates the internal data under `AI_MEMORY_WORK_DIR/.ai-memory/`, and publishes the first index generation.
+Setup also downloads the local `gte` second-stage reranker model into the cache.
+It writes `.env` with `AI_MEMORY_WORK_DIR`, creates internal data under `AI_MEMORY_WORK_DIR/.ai-memory/`, and publishes the first index generation.
 The `--install-clients` option registers the server and the skill with each supported client.
-
-For the best ranking, also install a second-stage reranker:
-
-| Host | Command | `.env` value |
-|---|---|---|
-| All platforms | `./.venv/bin/python -m pip install -e '.[semantic,rerank]'` | `AI_MEMORY_RERANKER=gte` |
-| Apple Silicon Mac | `./.venv/bin/python -m pip install -e '.[semantic,rerank-mlx]'` | `AI_MEMORY_RERANKER=qwen` |
-
-On Windows, use `.\.venv\Scripts\python.exe` in place of `./.venv/bin/python`.
-Without a reranker extra, recall loads no reranker model.
-Use that installation for offline hosts and continuous integration.
-The [configuration guide](docs/configuration.md#second-stage-reranker) gives the details.
+After setup, the server runs offline without network calls.
+The [configuration guide](docs/configuration.md) gives the configuration options and upgrade steps.
 
 To add the starter dashboard, run this optional command.
 

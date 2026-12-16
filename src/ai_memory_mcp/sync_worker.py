@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .audit import file_lock
 from .config import Settings
+from .constants import SYNC_TIMEOUT_SECONDS as _DEFAULT_DEADLINE_SECONDS
 from .models import SyncJobResponse, SyncResponse
 from .platform_paths import pid_is_running, subprocess_python
 from .recall_worker import _deserialize_settings, _serialize_settings
@@ -25,7 +26,6 @@ from .service import MemoryService
 
 _SCHEMA = "ai-memory/sync-job@1"
 _LOCK_SECONDS = 5.0
-_DEFAULT_DEADLINE_SECONDS = 1800.0
 
 
 def _now() -> str:
@@ -112,9 +112,7 @@ def enqueue_sync(settings: Settings) -> SyncJobResponse:
                 record = {**record, "job": {**record["job"], "pending_refresh": True}}
                 _append(journal, record)
             return SyncJobResponse.model_validate({**record["job"], "coalesced": True})
-        seconds = float(os.getenv("AI_MEMORY_MCP_SYNC_TIMEOUT_SECONDS", str(_DEFAULT_DEADLINE_SECONDS)))
-        if not 1 <= seconds <= 86400:
-            raise ValueError("The sync deadline must be from 1 through 86400 seconds.")
+        seconds = _DEFAULT_DEADLINE_SECONDS
         job_id = uuid.uuid4().hex
         deadline = time.time() + seconds
         job = SyncJobResponse(job_id=job_id, state="queued", stage="waiting-for-worker", queued_at=_now(), deadline_at=datetime.fromtimestamp(deadline, timezone.utc).isoformat())

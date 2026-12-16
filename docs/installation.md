@@ -80,8 +80,10 @@ The additional vaults remain retrieval-only sources.
 
 The setup script creates `.venv` for the MCP server.
 The script installs the project in editable mode.
+The script downloads the local embedding model and the `gte` reranker model into the cache.
 The script creates `.env` if the file does not exist.
 The script creates internal data under `AI_MEMORY_WORK_DIR/.ai-memory/`.
+After setup, the server runs offline without network calls.
 The script initializes the canonical artifact database.
 The script runs `ai-memory-sync` to publish the first generation.
 The first generation contains the note graph.

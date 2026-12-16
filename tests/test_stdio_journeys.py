@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 
 from ai_memory_mcp.artifacts.identity import artifact_id, artifact_uri
 from ai_memory_mcp.config import Settings
-from ai_memory_mcp.real_world_benchmark import _mcp_environment
+from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
 from test_wrong_note_and_hidden_text import TOKEN, messages, note, settings  # noqa: F401
 
 Call = Callable[..., Awaitable[dict[str, Any]]]
@@ -24,11 +24,7 @@ Call = Callable[..., Awaitable[dict[str, Any]]]
 
 def journey(settings: Settings, steps: Callable[[Call], Awaitable[None]]) -> None:
     async def run() -> None:
-        server = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "ai_memory_mcp.server", "--transport", "stdio"],
-            env=_mcp_environment(settings),
-        )
+        server = _mcp_server_parameters(settings)
         async with stdio_client(server) as streams, ClientSession(*streams) as session:
             await session.initialize()
 

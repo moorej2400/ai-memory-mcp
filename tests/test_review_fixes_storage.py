@@ -378,6 +378,21 @@ def test_prune_ignores_the_vault_index_folder_when_it_is_the_state_dir(
     assert legacy_index_dir(settings) is None
 
 
+def test_legacy_index_dir_finds_vault_indexes_when_data_dir_is_external(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_memory_mcp.generation_prune import legacy_index_dir
+
+    vault = tmp_path / "vault"
+    ext = tmp_path / "ext-data"
+    (vault / ".ai-memory" / "indexes").mkdir(parents=True)
+    monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(vault))
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(ext))
+    settings = Settings.from_env()
+    assert legacy_index_dir(settings) == vault / ".ai-memory" / "indexes"
+
+
 def test_prune_on_windows_requires_the_permanent_flag(
     tmp_path: Path,
     fake_trash: Path,
@@ -433,16 +448,10 @@ def test_prune_cli_prints_candidates_and_total(
     assert stopped.value.code == 2
 
 
-def test_retention_days_setting_reads_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "vault"))
-    monkeypatch.setenv("AI_MEMORY_GENERATION_RETENTION_DAYS", "3")
-    assert Settings.from_env().generation_retention_days == 3.0
-    monkeypatch.setenv("AI_MEMORY_GENERATION_RETENTION_DAYS", "-1")
-    with pytest.raises(ValueError):
-        Settings.from_env()
+def test_retention_days_default_comes_from_constants() -> None:
+    from ai_memory_mcp import constants
+
+    assert constants.GENERATION_RETENTION_DAYS == 7.0
 
 
 # --------------------------------------------------------------------------

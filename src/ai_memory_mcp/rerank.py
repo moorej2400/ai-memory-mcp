@@ -1,7 +1,7 @@
-"""Optional second-stage reranking of the unified recall list.
+"""Second-stage reranking of the unified recall list with the gte CrossEncoder.
 
 The reranker sees the top ``depth`` items of the merged list of notes and raw
-chat evidence and scores them jointly on one scale. Each backend returns a
+chat evidence and scores them jointly on one scale. The model returns a
 relevance probability in (0, 1). Items with an exact identifier or exact
 phrase reason stay on top in their original order, because a text model
 cannot see frontmatter identifiers. The model does not score these items.
@@ -14,18 +14,18 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
+from .constants import (
+    GTE_RERANKER_MODEL as DEFAULT_GTE_MODEL,
+    RERANK_DOCUMENT_MAX_CHARS as DOCUMENT_MAX_CHARACTERS,
+    RERANK_MODEL_MAX_TOKENS as MODEL_MAX_LENGTH,
+)
 from .models import SearchHit
 
-DEFAULT_RERANK_DEPTH = 20
-DEFAULT_GTE_MODEL = "Alibaba-NLP/gte-reranker-modernbert-base"
-RERANKER_CHOICES = ("none", "gte", "qwen")
-# The model truncates at max_length tokens. The character cap keeps the
-# tokenizer input small; about four characters make one token.
-DOCUMENT_MAX_CHARACTERS = 2000
-MODEL_MAX_LENGTH = 512
+RERANKER_CHOICES = ("none", "gte")
 _PIN_PREFIXES = ("exact identifier", "exact phrase")
 # The first stage adds these hits from note metadata that a text model cannot
 # see: a declared successor of a superseded note, and a linked note of a
@@ -122,6 +122,64 @@ def _applies_sigmoid(model: Any) -> bool:
     )
 
 
+def download_reranker_model(model: str = DEFAULT_GTE_MODEL) -> Path:
+    """Download the gte reranker model into the local Hugging Face cache."""
+    from huggingface_hub import snapshot_download
+
+    target = (model or DEFAULT_GTE_MODEL).strip()
+    local_path = Path(target)
+    if local_path.is_dir():
+        return local_path
+    # Skip unused ONNX / quantized subdirectories so setup downloads only the
+    # PyTorch weights and tokenizer files (~0.6 GB instead of multi-GB variants).
+    return Path(
+        snapshot_download(
+            repo_id=target,
+            ignore_patterns=["onnx/*", "*.onnx", "*.onnx_data"],
+        )
+    )
+
+
+def _resolve_cached_model_path(model_name: str) -> str:
+    """Resolve a local directory or cached Hugging Face snapshot without network.
+
+    Uses ``try_to_load_from_cache`` for ``config.json`` so partial caches that
+    omit unused ONNX subdirectories still load cleanly offline, while an
+    uncached model fails immediately with no Hugging Face Hub attempt.
+    """
+    local_path = Path(model_name)
+    if local_path.is_dir():
+        return str(local_path)
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except ImportError:
+        return model_name
+    cached_config = try_to_load_from_cache(repo_id=model_name, filename="config.json")
+    if not isinstance(cached_config, str):
+        raise RerankerUnavailable(
+            f"The gte reranker model {model_name!r} is not in the local cache. "
+            "Run setup to download the models."
+        )
+    return str(Path(cached_config).parent)
+
+
+def _selected_device_and_kwargs(device: str | None) -> tuple[str | None, dict[str, Any]]:
+    """Pick float16 on MPS or CUDA and float32 on CPU."""
+    try:
+        import torch
+    except ImportError:
+        return device, {}
+    if device is None:
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+    dtype = torch.float16 if device.startswith(("mps", "cuda")) else torch.float32
+    return device, {"dtype": dtype}
+
+
 class CrossEncoderReranker:
     """Score query and document pairs with a sentence-transformers CrossEncoder.
 
@@ -149,24 +207,29 @@ class CrossEncoderReranker:
     def _load(self):
         with self._lock:
             if self._model is None:
+                cached_path = _resolve_cached_model_path(self.model_name)
                 try:
                     from sentence_transformers import CrossEncoder
-                except ImportError as exc:  # pragma: no cover - optional extra
+                except ImportError as exc:
                     raise RerankerUnavailable(
-                        "The gte reranker needs the optional rerank extra. "
-                        "Install it with: pip install 'ai-memory-mcp[rerank]'"
+                        "The gte reranker needs sentence-transformers. "
+                        "Run setup to install the dependencies and download the models."
                     ) from exc
+                target_device, model_kwargs = _selected_device_and_kwargs(self.device)
                 try:
                     model = CrossEncoder(
-                        self.model_name,
+                        cached_path,
                         max_length=self.max_length,
-                        device=self.device,
+                        device=target_device,
+                        local_files_only=True,
+                        model_kwargs=model_kwargs or None,
                     )
                 except RerankerUnavailable:
                     raise
                 except _MODEL_ERRORS as exc:
                     raise RerankerUnavailable(
-                        f"The gte reranker cannot load: {type(exc).__name__}: {exc}"
+                        f"The gte reranker cannot load: {type(exc).__name__}: {exc}. "
+                        "Run setup to download the models."
                     ) from exc
                 self._probability = _applies_sigmoid(model)
                 self._model = model
@@ -212,52 +275,31 @@ def _configured_name(settings: Any) -> tuple[str, str]:
 def create_reranker(settings: Any, *, in_process: bool = False) -> Reranker:
     """Return the reranker for ``settings``. One instance per process.
 
-    This function is the only place that selects a reranker backend. With
-    ``model_host`` ``auto`` it returns a client of the shared model host. The
-    model host calls it with ``in_process=True`` to construct the backend
-    itself. The model host receives every ``reranker*`` setting, so a backend
-    can read new ``reranker_*`` fields from ``settings``.
+    With ``model_host`` ``auto`` it returns a client of the shared model host.
+    The model host calls it with ``in_process=True`` to construct the gte
+    CrossEncoder itself.
     """
     name, model = _configured_name(settings)
     if name == "none":
         return NullReranker()
     if name not in RERANKER_CHOICES:
         raise ValueError(
-            f"AI_MEMORY_RERANKER must be one of {', '.join(RERANKER_CHOICES)}."
+            f"reranker must be one of {', '.join(RERANKER_CHOICES)}."
         )
     model_host = (getattr(settings, "model_host", "off") or "off").strip().casefold()
     if model_host not in MODEL_HOST_CHOICES:
         raise ValueError(
-            f"AI_MEMORY_MODEL_HOST must be one of {', '.join(MODEL_HOST_CHOICES)}."
+            f"model_host must be one of {', '.join(MODEL_HOST_CHOICES)}."
         )
     if not in_process and model_host == "auto":
         from .model_host import hosted_reranker
 
         return hosted_reranker(settings)
     key: tuple[str, ...] = (name, model)
-    if name == "qwen":
-        from .rerank_mlx import DEFAULT_MLX_MEMORY_LIMIT_MB
-
-        memory_limit_mb = int(
-            getattr(settings, "reranker_mlx_memory_limit_mb", DEFAULT_MLX_MEMORY_LIMIT_MB)
-            or DEFAULT_MLX_MEMORY_LIMIT_MB
-        )
-        # A new limit makes a new instance, so that the limit applies.
-        key = (name, model, str(memory_limit_mb))
     with _CACHE_LOCK:
         reranker = _CACHE.get(key)
         if reranker is None:
-            # Backend selection. Add a new backend as one more branch here.
-            if name == "gte":
-                reranker = CrossEncoderReranker(model or DEFAULT_GTE_MODEL)
-            elif name == "qwen":
-                from .rerank_mlx import DEFAULT_QWEN_MODEL, QwenMLXReranker
-
-                reranker = QwenMLXReranker(
-                    model or DEFAULT_QWEN_MODEL, memory_limit_mb=memory_limit_mb
-                )
-            else:  # pragma: no cover - RERANKER_CHOICES guards this
-                raise ValueError(f"No reranker backend for {name!r}.")
+            reranker = CrossEncoderReranker(model or DEFAULT_GTE_MODEL)
             _CACHE[key] = reranker
         return reranker
 
@@ -322,13 +364,11 @@ def rerank_hits(
     pinned = [hit for hit in window if is_pinned(hit)]
     rest = [hit for hit in window if not is_pinned(hit)]
     free = [hit for hit in rest if not is_anchored(hit)]
-    # A backend can define its own document text. The default suits gte.
-    to_text = getattr(reranker, "document_text", None) or document_text
     started = time.perf_counter()
     scored = len(free) if len(free) > 1 else 0
     if scored:
         scores = _checked_scores(
-            reranker.score(query, [to_text(hit) for hit in free]), scored
+            reranker.score(query, [document_text(hit) for hit in free]), scored
         )
         free = [hit for _, hit in sorted(zip(scores, free), key=lambda pair: -pair[0])]
     latency_ms = round((time.perf_counter() - started) * 1000, 3)

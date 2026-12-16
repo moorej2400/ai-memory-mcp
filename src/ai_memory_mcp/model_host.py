@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import platform_paths
+from . import constants, platform_paths
 from .audit import file_lock
 from .config import resolve_local_model
 from .rerank import Reranker, RerankerUnavailable, create_reranker
@@ -165,7 +165,9 @@ def _code_digest() -> str:
     if _CODE_DIGEST is None:
         digest = hashlib.sha256()
         package = Path(__file__).resolve().parent
-        for path in sorted([*package.glob("rerank*.py"), package / "model_host.py"]):
+        for path in sorted(
+            [package / "constants.py", package / "rerank.py", package / "model_host.py"]
+        ):
             try:
                 digest.update(path.name.encode("utf-8"))
                 digest.update(path.read_bytes())
@@ -825,9 +827,15 @@ class ModelHostClient:
         self.paths = HostPaths.for_state_dir(Path(settings.state_dir))
         self.spec = model_spec(settings)
         self.fingerprint = host_fingerprint(self.spec)
-        self.idle_seconds = float(getattr(settings, "model_host_idle_seconds", 900.0))
+        self.idle_seconds = float(
+            getattr(settings, "model_host_idle_seconds", constants.MODEL_HOST_IDLE_SECONDS)
+        )
         self.timeout_seconds = float(
-            getattr(settings, "model_host_timeout_seconds", 20.0)
+            getattr(
+                settings,
+                "model_host_timeout_seconds",
+                constants.MODEL_HOST_TIMEOUT_SECONDS,
+            )
         )
         self.command = command
         self.transport = transport
@@ -1117,12 +1125,6 @@ class HostedReranker:
     def __init__(self, settings: Any, *, client: ModelHostClient | None = None) -> None:
         self.name = (getattr(settings, "reranker", "none") or "none").strip().casefold()
         self.client = client or ModelHostClient(settings)
-        if self.name == "qwen":
-            # The host runs the backend, but the client builds the text that
-            # the backend scores, so it uses the backend's document format.
-            from .rerank_mlx import qwen_document_text
-
-            self.document_text = qwen_document_text
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         if not documents:

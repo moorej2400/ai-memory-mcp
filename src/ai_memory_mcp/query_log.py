@@ -13,6 +13,7 @@ import uuid
 from collections import deque
 from typing import Any
 
+from . import constants
 from .audit import _rotate_recoverably, file_lock, utc_now
 from .config import Settings
 from .recall_masking import note_masker
@@ -203,7 +204,7 @@ class QueryTrace:
                   resource_limits={"workers": self.settings.recall_worker_count,
                                    "queue_capacity": self.settings.recall_queue_capacity,
                                    "deadline_seconds": self.settings.recall_timeout_seconds,
-                                   "ann_candidate_limit": self.settings.ann_candidate_limit})
+                                   "ann_candidate_limit": constants.ANN_CANDIDATE_LIMIT})
         return self
 
     def set_result(self, response: Any) -> Any:

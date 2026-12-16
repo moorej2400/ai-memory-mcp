@@ -72,11 +72,9 @@ def test_memory_sources_resolve_federated_configuration(
     personal.mkdir()
 
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(core))
-    monkeypatch.setenv("AI_MEMORY_PRIMARY_SOURCE_ID", "core")
     monkeypatch.setenv(
         "AI_MEMORY_RETRIEVAL_SOURCES", f'{{"personal": "{personal.as_posix()}"}}'
     )
-    monkeypatch.delenv("AI_MEMORY_PERSONAL_DIR", raising=False)
 
     sources = common.memory_sources()
 
@@ -91,7 +89,6 @@ def test_memory_sources_reject_a_duplicate_directory(
     core = tmp_path / "core"
     core.mkdir()
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(core))
-    monkeypatch.setenv("AI_MEMORY_PRIMARY_SOURCE_ID", "core")
     monkeypatch.setenv(
         "AI_MEMORY_RETRIEVAL_SOURCES", f'{{"other": "{core.as_posix()}"}}'
     )
@@ -102,7 +99,6 @@ def test_memory_sources_reject_a_duplicate_directory(
 
 def test_memory_sources_require_configuration(common, monkeypatch) -> None:
     monkeypatch.delenv("AI_MEMORY_WORK_DIR", raising=False)
-    monkeypatch.delenv("AI_MEMORY_DIR", raising=False)
 
     with pytest.raises(common.ScriptError, match="AI_MEMORY_WORK_DIR"):
         common.memory_sources()
@@ -118,11 +114,15 @@ def test_environment_file_does_not_override_explicit_values(
     )
     monkeypatch.delenv("AI_MEMORY_SCRIPT_FIRST", raising=False)
     monkeypatch.setenv("AI_MEMORY_SCRIPT_SECOND", "from-process")
+    monkeypatch.setenv("AI_MEMORY_SCRIPT_EMPTY", "")
+    with (tmp_path / ".env").open("a", encoding="utf-8") as handle:
+        handle.write('AI_MEMORY_SCRIPT_EMPTY="from-file"\n')
 
     common.load_environment(tmp_path)
 
     assert os.environ["AI_MEMORY_SCRIPT_FIRST"] == "from-file"
     assert os.environ["AI_MEMORY_SCRIPT_SECOND"] == "from-process"
+    assert os.environ["AI_MEMORY_SCRIPT_EMPTY"] == ""
 
 
 def test_setup_uses_one_configured_memory_root(project_root: Path) -> None:
@@ -202,7 +202,7 @@ def _legacy_installation(tmp_path: Path, retire, monkeypatch) -> tuple[Path, Pat
         'AI_MEMORY_WORK_DIR="x"\nGRAPHIFY_GLOBAL_MCP_URL="y"\n', encoding="utf-8"
     )
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(root))
-    monkeypatch.setenv("AI_MEMORY_GRAPHIFY_STATE_DIR", "")
+    monkeypatch.delenv("AI_MEMORY_DATA_DIR", raising=False)
     monkeypatch.setattr(retire, "repository_root", lambda: repository)
     monkeypatch.setattr(retire, "native_generation_available", lambda: True)
     monkeypatch.setattr(retire, "unregister", lambda launcher: None)

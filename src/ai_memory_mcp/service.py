@@ -24,6 +24,11 @@ from .artifacts.schema import (
     require_current_artifact_schema,
 )
 from .artifacts.search import ArtifactSearch
+from . import constants
+from .constants import (
+    ENDPOINT_MAX_CHARS as ENDPOINT_MAX_CHARACTERS,
+    EXACT_NOTE_MAX_CHARS as EXACT_NOTE_MAX_CHARACTERS,
+)
 from .audit import append_event, logging_status
 from .query_log import current_trace, log_library_query, query_stage, trace_progress
 from .rerank import (
@@ -94,9 +99,6 @@ MASKING_WARNING = (
     "Secret-like values are masked as [REDACTED_...]. "
     "Set include_secrets only when the user asks for the value."
 )
-# About 5,000 tokens. memory_read returns the rest of a longer note.
-EXACT_NOTE_MAX_CHARACTERS = 20_000
-ENDPOINT_MAX_CHARACTERS = 2_000
 ARTIFACT_PROVIDER_ERRORS = (
     FileNotFoundError,
     OSError,
@@ -797,14 +799,19 @@ class MemoryService:
             raise ValueError("Query must not be empty.")
         artifact_latency_ms: dict[str, float] = {}
         artifact_semantic_details: dict[str, Any] = {}
-        requested_limit = max(1, min(limit or self.settings.result_limit, 20))
+        requested_limit = max(
+            1, min(limit or constants.DEFAULT_RESULT_LIMIT, constants.MAX_RESULT_LIMIT)
+        )
         # An active reranker reads a deeper first-stage list and cuts it to
         # requested_limit after it reorders the list.
         reranker = self._reranker()
         search_limit = (
             requested_limit
             if isinstance(reranker, NullReranker)
-            else max(requested_limit, min(self.settings.rerank_depth, 25))
+            else max(
+                requested_limit,
+                min(self.settings.rerank_depth, constants.RERANK_MAX_DEPTH),
+            )
         )
         scope = ScopeFilter(
             source_id=source_id,
@@ -992,7 +999,10 @@ class MemoryService:
                     *pinned.artifact_search.search(
                         query,
                         artifact_scope,
-                        limit=max(40, search_limit * 8),
+                        limit=max(
+                            constants.CANDIDATE_MIN,
+                            search_limit * constants.CANDIDATE_MULTIPLIER,
+                        ),
                     ),
                 ]
             except sqlite3.DatabaseError as exc:
@@ -1050,7 +1060,10 @@ class MemoryService:
                         self.settings,
                         query,
                         artifact_scope,
-                        limit=max(40, search_limit * 8),
+                        limit=max(
+                            constants.CANDIDATE_MIN,
+                            search_limit * constants.CANDIDATE_MULTIPLIER,
+                        ),
                         index_path=pinned.artifact_vector_path,
                         expected_change_counter=pinned.artifact_change_counter,
                     )
@@ -1196,13 +1209,13 @@ class MemoryService:
                     limit=requested_limit,
                 )
             except (RerankerUnavailable, OSError) as exc:
-                # A missing extra or a failed model load must not fail
+                # A missing model cache or a failed model load must not fail
                 # recall. Keep the first-stage order, as for
                 # EmbeddingUnavailable.
                 execution_state.reason_codes.append("reranker_unavailable")
                 reranker_warning = (
                     f"Second-stage reranker {reranker.name!r} is not available: "
-                    f"{exc}. Recall uses the first-stage order."
+                    f"{str(exc).rstrip('.')}. Recall uses the first-stage order."
                 )
                 packet.results = list(packet.results)[:requested_limit]
                 rerank_diagnostics = {
@@ -2060,7 +2073,7 @@ class MemoryService:
         body = str(document["body"])
         neighbor_packet = self.engine.neighbors(
             memory_id,
-            self.settings.graph_depth,
+            constants.GRAPH_DEPTH,
             scope,
         )
         return RecallResponse(
@@ -2167,7 +2180,7 @@ class MemoryService:
         for hit in hits[:1]:
             packet = self.engine.neighbors(
                 hit.memory_id,
-                self.settings.graph_depth,
+                constants.GRAPH_DEPTH,
                 scope,
             )
             for relationship in self._neighbor_relationships(

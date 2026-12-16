@@ -14,7 +14,7 @@ from typing import Any, Iterator
 
 from .artifacts.schema import ClosingSQLiteConnection
 from .audit import append_event, file_lock
-from . import platform_paths
+from . import constants, platform_paths
 from .config import Settings
 
 GENERATION_SCHEMA = "ai-memory/generation@1"
@@ -228,7 +228,7 @@ def _active_generation_leases(
         except OSError:
             continue
         live_process = isinstance(pid, int) and _pid_is_running(pid)
-        within_ttl = age_seconds <= settings.generation_lease_ttl_seconds
+        within_ttl = age_seconds <= constants.GENERATION_LEASE_TTL_SECONDS
         lease_valid = (
             (live_process and within_ttl) if isinstance(pid, int) else within_ttl
         )

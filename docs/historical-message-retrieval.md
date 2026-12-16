@@ -20,31 +20,11 @@ Use `memory_artifact_read` to verify the original text and its surrounding messa
 
 ## Local embedding model
 
-1. Install the optional provider in the runtime environment.
-
-   ```sh
-   python -m pip install -e '.[semantic]'
-   ```
-
-2. Download the model once, with network access.
-
-   ```sh
-   python -c 'from huggingface_hub import snapshot_download; snapshot_download("minishlab/potion-base-8M")'
-   ```
-
-3. Set these values in the private `.env` file.
-
-   ```dotenv
-   AI_MEMORY_MCP_EMBEDDING_PROVIDER=model2vec
-   AI_MEMORY_MCP_EMBEDDING_MODEL=minishlab/potion-base-8M
-   ```
-
-4. Run `ai-memory-sync` to publish compatible indexes.
-5. Check `memory_status` for the recorded provider and successful publication.
-6. Restart the MCP client connection if its server retains the previous configuration.
+Setup installs `model2vec` and downloads `minishlab/potion-base-8M` into the local Hugging Face cache.
+Run `ai-memory-sync` to publish compatible indexes, then check `memory_status`.
 
 Normal queries load the cached model without network access.
 Queries use the provider recorded in each index until a new generation replaces it.
-The `auto` setting can use hashed features when the model is unavailable.
+When the cached model is unavailable, recall uses hashed features and adds a warning to run setup.
 Recall warnings identify this limited similarity mode.
 A completed search does not prove that every relevant historical message was found.

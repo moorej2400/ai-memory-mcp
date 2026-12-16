@@ -671,11 +671,7 @@ def test_migration_cli_dry_run_writes_one_json_object(
     legacy_fixture: LegacyFixture,
 ) -> None:
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "vault"))
-    monkeypatch.setenv("AI_MEMORY_MCP_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv(
-        "AI_MEMORY_ARTIFACT_DB",
-        str(tmp_path / "artifacts.sqlite3"),
-    )
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(tmp_path / "data"))
     assert (
         main(
             [

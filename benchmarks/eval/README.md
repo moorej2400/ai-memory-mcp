@@ -216,9 +216,7 @@ Use `--write-baseline --embedding-provider model2vec` to record the second entry
 
 Use `--reranker gte` to add the second-stage cross-encoder reranker.
 The default value `none` keeps the first-stage order.
-The `gte` reranker needs the optional `rerank` extra and the model files.
-Use `--reranker qwen` to add the Qwen3-Reranker on an Apple Silicon Mac.
-The `qwen` reranker needs the optional `rerank-mlx` extra and the model files.
+The `gte` reranker uses the cached model files that setup downloads.
 The pytest gate uses `none`, so the gate needs no model.
 The run stops with an error when a recall fails or the selected reranker is not available.
 
@@ -230,7 +228,7 @@ The reranker configuration selects the tiers that can fail the gate:
 | Configuration | Tier A | Tier B | Tier C |
 |---|---|---|---|
 | `--reranker none` | Gates | Reported | Gates |
-| `--reranker gte` or `--reranker qwen` | Gates | Gates | Gates |
+| `--reranker gte` | Gates | Gates | Gates |
 
 The configuration without a reranker is the offline safety and regression floor.
 For that configuration, the report shows each Tier B result with the prefix `reported, not gating`.
@@ -282,7 +280,6 @@ Each configuration has its own baseline file:
 |---|---|
 | `--reranker none` | `baseline.json` |
 | `--reranker gte` | `baseline-gte.json` |
-| `--reranker qwen` | `baseline-qwen.json` |
 
 The gate fails when a headline metric is more than the tolerance below the baseline of the configuration.
 The default tolerance is 0.02.
@@ -322,7 +319,6 @@ A passing CLI run on contract version 5 recorded the baseline of each configurat
 |---|---|
 | `--reranker none` | `baseline.json` |
 | `--reranker gte` | `baseline-gte.json` |
-| `--reranker qwen` | `baseline-qwen.json` |
 
 Contract version 4 added 95 near-miss `no_answer` cases.
 Contract version 5 added 120 dev `no_answer` cases and the scoped categories.
@@ -369,12 +365,6 @@ To record the baseline of the `gte` configuration, add `--reranker gte`:
 
 ```bash
 ./.venv/bin/ai-memory-retrieval-eval --reranker gte --write-baseline --label <commit>
-```
-
-To record the baseline of the `qwen` configuration on an Apple Silicon Mac, add `--reranker qwen`:
-
-```bash
-./.venv/bin/ai-memory-retrieval-eval --reranker qwen --write-baseline --label <commit>
 ```
 
 The command does not write the baseline when the gate fails.

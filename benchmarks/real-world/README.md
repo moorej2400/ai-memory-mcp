@@ -85,7 +85,7 @@ It marks exhausted exact comparisons as incomplete.
 It validates serialized evidence, citations, and execution state.
 It tests unscoped historical links, concurrent calls, and recall during intake.
 
-Install the `dev` and `semantic` extras before a measured semantic run.
+Install the `dev` extra before a measured semantic run.
 The memory sampler requires process-inspection access.
 An environment that blocks process inspection cannot produce a valid memory measurement.
 Synthetic contract results are not an independent held-out model comparison.

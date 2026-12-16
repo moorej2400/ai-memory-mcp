@@ -148,7 +148,6 @@ def test_settings_load_named_retrieval_sources(
     archive = tmp_path / "archive"
     reference = tmp_path / "reference"
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(core))
-    monkeypatch.setenv("AI_MEMORY_PRIMARY_SOURCE_ID", "core")
     monkeypatch.setenv(
         "AI_MEMORY_RETRIEVAL_SOURCES",
         json.dumps(
@@ -158,7 +157,6 @@ def test_settings_load_named_retrieval_sources(
             }
         ),
     )
-    monkeypatch.setenv("AI_MEMORY_PERSONAL_DIR", "")
 
     settings = Settings.from_env()
 

@@ -99,7 +99,7 @@ def prune_generations_main(argv: list[str] | None = None) -> None:
         "--min-age-days",
         type=float,
         default=None,
-        help="Keep retired items newer than this age. The default is AI_MEMORY_GENERATION_RETENTION_DAYS.",
+        help="Keep retired items newer than this age. The default is 7 days.",
     )
     parser.add_argument(
         "--json",

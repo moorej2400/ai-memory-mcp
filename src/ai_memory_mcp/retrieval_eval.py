@@ -50,7 +50,7 @@ import yaml
 SCHEMA_VERSION = 1
 LOCK_NAME = "eval-lock.json"
 BASELINE_NAME = "baseline.json"
-RERANKERS = ("none", "gte", "qwen")
+RERANKERS = ("none", "gte")
 BASELINE_PROVIDERS = ("hashed", "model2vec")
 DEFAULT_TOLERANCE = 0.02
 RESULT_DEPTH = 10
@@ -1447,8 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
         default="none",
         help=(
             "Second-stage reranker. The default none keeps the first-stage order. "
-            "The gte reranker needs the optional rerank extra. "
-            "The qwen reranker needs the optional rerank-mlx extra and Apple Silicon."
+            "Use gte to evaluate with the gte second-stage reranker."
         ),
     )
     parser.add_argument("--cases", type=Path, help="Private mode: graded cases file.")

@@ -380,3 +380,158 @@ def test_candidate_limits_count_documents_not_repeated_chunks(
 
     assert {hit.memory_id for hit in lexical} == {"mem-long", "mem-short"}
     assert {hit.memory_id for hit in semantic} == {"mem-long", "mem-short"}
+
+
+def _quota_hit(
+    memory_id: str,
+    *,
+    lex: int | None = None,
+    sem: int | None = None,
+    score: float = 0.0,
+    heading: str = "Main",
+    text: str = "body",
+    segment: str = "0",
+) -> "SearchHit":
+    from ai_memory_mcp.models import SearchHit
+
+    ranks = {k: v for k, v in (("lexical", lex), ("semantic", sem)) if v is not None}
+    return SearchHit(
+        memory_id=memory_id,
+        source_id="core",
+        path=f"core/{memory_id}.md",
+        title=memory_id,
+        heading=heading,
+        text=text,
+        score=score,
+        ranks=ranks,
+        segment_id=f"{memory_id}:{segment}",
+    )
+
+
+def test_channel_quota_protects_single_channel_leaders_and_best_slice() -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    both = [
+        _quota_hit(f"both-{i:02d}", lex=i + 10, sem=i + 10, score=0.70 - i * 0.01)
+        for i in range(1, 21)
+    ]
+    sem_lead = _quota_hit("sem-1", sem=1, score=0.45)
+    lex_weak = _quota_hit("lex-1", lex=1, score=0.44, heading="Overview", text="intro", segment="0")
+    lex_best = _quota_hit(
+        "lex-1", lex=2, score=0.43, heading="Shutdown", text="pressure limit 410 shut down", segment="1"
+    )
+    results = RetrievalEngine._rerank_hits(
+        "pressure shut down",
+        [*both, sem_lead, lex_weak, lex_best],
+        14,
+        datetime(2026, 6, 1, tzinfo=timezone.utc),
+        window=10,
+    )
+    top_ids = [hit.memory_id for hit in results[:10]]
+    # Unprotected leaders stay in their original order; promoted notes come at the end in score order.
+    assert top_ids[:8] == [f"both-{i:02d}" for i in range(1, 9)]
+    assert top_ids[8:10] == ["sem-1", "lex-1"]
+    assert results[9].segment_id == "lex-1:1"
+
+
+def test_channel_quota_counts_distinct_notes_when_one_note_has_several_slices() -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    # One note holds lexical ranks 1, 2, 3, 4; a second note at lexical rank 5
+    # must still count as the 2nd distinct lexical note (quota = int(5 * 0.4) = 2).
+    multi = [
+        _quota_hit("multi", lex=i, sem=i, score=0.90 - i * 0.01, segment=str(i))
+        for i in range(1, 5)
+    ]
+    fillers = [
+        _quota_hit(f"fill-{i}", lex=i + 10, sem=i + 10, score=0.70 - i * 0.01)
+        for i in range(1, 6)
+    ]
+    second_lex = _quota_hit("lex-2nd-note", lex=5, score=0.40)
+    results = RetrievalEngine._rerank_hits(
+        "query",
+        [*multi, *fillers, second_lex],
+        9,
+        datetime(2026, 6, 1, tzinfo=timezone.utc),
+        window=5,
+    )
+    top_ids = [hit.memory_id for hit in results[:5]]
+    assert "lex-2nd-note" in top_ids
+    assert top_ids[-1] == "lex-2nd-note"
+
+
+def test_channel_quota_handles_small_limit() -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    hits = [
+        _quota_hit("both-1", lex=5, sem=5, score=0.80),
+        _quota_hit("both-2", lex=6, sem=6, score=0.75),
+        _quota_hit("lex-1", lex=1, score=0.40),
+    ]
+    # limit=2 -> quota=int(2 * 0.4)=0, so no promotion and order stays by score.
+    results = RetrievalEngine._rerank_hits(
+        "query", hits, 2, datetime(2026, 6, 1, tzinfo=timezone.utc)
+    )
+    assert [hit.memory_id for hit in results] == ["both-1", "both-2"]
+
+
+def test_channel_quota_never_evicts_exact_identifier_or_phrase_hits() -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    # Protected notes docA (2 slices) and docB (2 slices) plus rank-1 exact hit fill window=5;
+    # docC (semantic #2) enters by evicting a duplicate slice of docA/docB, never the exact hit.
+    exact = _quota_hit("exact-doc", lex=10, sem=10, score=0.80, text="incident INC-9999 report")
+    phrase = _quota_hit("phrase-doc", lex=11, sem=11, score=0.79, text="the blue harbor key")
+    doc_a = [
+        _quota_hit("docA", lex=1, sem=1, score=0.78 - i * 0.01, segment=str(i))
+        for i in range(2)
+    ]
+    doc_b = [
+        _quota_hit("docB", lex=2, sem=3, score=0.75 - i * 0.01, segment=str(i))
+        for i in range(2)
+    ]
+    doc_c = _quota_hit("docC", sem=2, score=0.40)
+
+    res_id = RetrievalEngine._rerank_hits(
+        "INC-9999",
+        [exact, *doc_a, *doc_b, doc_c],
+        9,
+        datetime(2026, 6, 1, tzinfo=timezone.utc),
+        window=5,
+    )
+    assert "exact-doc" in [hit.memory_id for hit in res_id[:5]]
+    assert "docC" in [hit.memory_id for hit in res_id[:5]]
+
+    res_phrase = RetrievalEngine._rerank_hits(
+        '"blue harbor key"',
+        [phrase, *doc_a, *doc_b, doc_c],
+        9,
+        datetime(2026, 6, 1, tzinfo=timezone.utc),
+        window=5,
+    )
+    assert "phrase-doc" in [hit.memory_id for hit in res_phrase[:5]]
+    assert "docC" in [hit.memory_id for hit in res_phrase[:5]]
+
+
+def test_channel_quota_evicts_extra_slices_of_protected_notes_for_missing_protected() -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    # docA (3 slices) + docB (2 slices) fill window=5; docC (protected semantic #2)
+    # must enter by evicting a non-first slice while keeping docA and docB present.
+    doc_a = [_quota_hit("docA", lex=1, sem=1, score=0.90 - i * 0.01, segment=str(i)) for i in range(3)]
+    doc_b = [_quota_hit("docB", lex=2, sem=3, score=0.85 - i * 0.01, segment=str(i)) for i in range(2)]
+    doc_c = _quota_hit("docC", sem=2, score=0.40)
+    res = RetrievalEngine._rerank_hits(
+        "query",
+        [*doc_a, *doc_b, doc_c],
+        9,
+        datetime(2026, 6, 1, tzinfo=timezone.utc),
+        window=5,
+    )
+    top_ids = [hit.memory_id for hit in res[:5]]
+    assert {"docA", "docB", "docC"} <= set(top_ids)

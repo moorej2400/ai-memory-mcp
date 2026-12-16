@@ -144,9 +144,13 @@ def test_memory_measurement_includes_all_worker_descendants(monkeypatch):
 
 
 def test_mcp_benchmark_overrides_ambient_resource_settings(artifact_settings, monkeypatch):
-    from ai_memory_mcp.real_world_benchmark import _mcp_environment
-    monkeypatch.setenv("AI_MEMORY_RECALL_WORKERS", "15")
-    monkeypatch.setenv("AI_MEMORY_ANN_CANDIDATE_LIMIT", "99000")
-    values = _mcp_environment(artifact_settings)
-    assert values["AI_MEMORY_RECALL_WORKERS"] == str(artifact_settings.recall_worker_count)
-    assert values["AI_MEMORY_ANN_CANDIDATE_LIMIT"] == str(artifact_settings.ann_candidate_limit)
+    from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
+    from ai_memory_mcp.recall_worker import _deserialize_settings
+
+    monkeypatch.setenv("AI_MEMORY_WORK_DIR", "/tmp/unrelated-vault")
+    params = _mcp_server_parameters(artifact_settings)
+    assert not any(key.startswith("AI_MEMORY_") for key in params.env or {})
+    config_path = Path(params.args[params.args.index("--settings-json") + 1])
+    loaded = _deserialize_settings(json.loads(config_path.read_text(encoding="utf-8")))
+    assert loaded.recall_worker_count == artifact_settings.recall_worker_count
+    assert loaded.memory_root == artifact_settings.memory_root

@@ -28,7 +28,9 @@ from .artifacts.models import ArtifactScope
 from .artifacts.models import ArtifactBatchManifest, ArtifactEvent, ParsedArtifactBatch
 from .artifacts.store import ArtifactStore
 from .artifacts.vector_index import search_artifact_vectors
+from . import constants
 from .config import Settings
+from .recall_worker import _serialize_settings
 from .service import MemoryService
 from .models import RecallToolResponse, SyncJobResponse
 
@@ -568,60 +570,39 @@ def compare_performance(
     return {"maximum_ratio": maximum_ratio, "ratios": ratios, "failures": failures}
 
 
-def _mcp_environment(settings: Settings) -> dict[str, str]:
-    environment = dict(os.environ)
-    environment.update(
-        {
-            "AI_MEMORY_WORK_DIR": str(settings.memory_root),
-            "AI_MEMORY_PRIMARY_SOURCE_ID": settings.primary_source_id,
-            "AI_MEMORY_RETRIEVAL_SOURCES": "{}",
-            "AI_MEMORY_PERSONAL_DIR": "",
-            "AI_MEMORY_MCP_STATE_DIR": str(settings.state_dir),
-            "AI_MEMORY_GRAPH_PATH": str(settings.graph_path),
-            "AI_MEMORY_LOG_DIR": str(settings.resolved_log_dir),
-            "AI_MEMORY_MCP_EMBEDDING_PROVIDER": settings.embedding_provider,
-            "AI_MEMORY_MCP_EMBEDDING_MODEL": settings.embedding_model,
-            "AI_MEMORY_MCP_SEMANTIC_DIMENSIONS": str(settings.semantic_dimensions),
-            "AI_MEMORY_MCP_RRF_K": str(settings.rrf_k),
-            "AI_MEMORY_MCP_GRAPH_DEPTH": str(settings.graph_depth),
-            "AI_MEMORY_MCP_RESULT_LIMIT": str(settings.result_limit),
-            "AI_MEMORY_MCP_HOST": "127.0.0.1",
-            "AI_MEMORY_MCP_PORT": str(settings.port),
-            "AI_MEMORY_MCP_RECALL_TIMEOUT_SECONDS": str(settings.recall_timeout_seconds),
-            "AI_MEMORY_RECALL_WORKERS": str(settings.recall_worker_count),
-            "AI_MEMORY_RECALL_QUEUE_CAPACITY": str(settings.recall_queue_capacity),
-            "AI_MEMORY_RECALL_WORKER_MAX_REQUESTS": str(settings.recall_worker_max_requests),
-            "AI_MEMORY_VECTOR_BLOCK_SIZE": str(settings.vector_block_size),
-            "AI_MEMORY_VECTOR_MAX_VECTORS": str(settings.vector_max_vectors),
-            "AI_MEMORY_VECTOR_MAX_SECONDS": str(settings.vector_max_seconds),
-            "AI_MEMORY_ANN_CANDIDATE_LIMIT": str(settings.ann_candidate_limit),
-            "AI_MEMORY_CONTEXT_MAX_CHARACTERS": str(settings.context_max_characters),
-            "AI_MEMORY_INDEX_LOCK_TIMEOUT_SECONDS": str(settings.index_lock_timeout_seconds),
-            "AI_MEMORY_ARTIFACT_BATCH_MAX_BYTES": str(settings.artifact_batch_max_bytes),
-            "AI_MEMORY_GENERATION_RETENTION_COUNT": str(settings.generation_retention_count),
-            "AI_MEMORY_GENERATION_LEASE_TTL_SECONDS": str(settings.generation_lease_ttl_seconds),
-            "AI_MEMORY_ARTIFACT_DB": str(settings.artifact_db),
-            "AI_MEMORY_ARTIFACT_OBJECTS_DIR": str(settings.artifact_objects_dir),
-            "AI_MEMORY_ARTIFACT_BACKUP_DIR": str(settings.artifact_backup_dir),
-            "AI_MEMORY_AUDIT_LOGGING": str(settings.audit_logging_enabled).lower(),
-            "AI_MEMORY_QUERY_LOG_CONTENT": str(settings.query_log_content).lower(),
-            # The server loads .env only for variables that are not set, so
-            # set the model selection here. Otherwise a reranker or model host
-            # of the local configuration changes the measured server.
-            "AI_MEMORY_RERANKER": settings.reranker,
-            "AI_MEMORY_RERANKER_MODEL": settings.reranker_model,
-            "AI_MEMORY_RERANK_DEPTH": str(settings.rerank_depth),
-            "AI_MEMORY_MODEL_HOST": settings.model_host,
-            "AI_MEMORY_MODEL_HOST_IDLE_SECONDS": str(settings.model_host_idle_seconds),
-            "AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS": str(
-                settings.model_host_timeout_seconds
-            ),
-        }
+def _write_mcp_settings_file(settings: Settings, target: Path | None = None) -> Path:
+    """Write serialized Settings for the benchmark MCP child process."""
+    path = target or (settings.state_dir / "benchmark-server-settings.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(_serialize_settings(settings), indent=2, sort_keys=True),
+        encoding="utf-8",
     )
-    mlx_limit = getattr(settings, "reranker_mlx_memory_limit_mb", None)
-    if mlx_limit is not None:
-        environment["AI_MEMORY_MLX_MEMORY_LIMIT_MB"] = str(mlx_limit)
-    return environment
+    return path
+
+
+def _mcp_server_parameters(
+    settings: Settings, settings_path: Path | None = None
+) -> StdioServerParameters:
+    """Build stdio launch parameters that pass Settings via --settings-json."""
+    config_path = _write_mcp_settings_file(settings, settings_path)
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("AI_MEMORY_")
+    }
+    return StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "ai_memory_mcp.server",
+            "--transport",
+            "stdio",
+            "--settings-json",
+            str(config_path),
+        ],
+        env=environment,
+    )
 
 
 def _validate_mcp_packet(payload: dict[str, Any], case: dict[str, Any]) -> None:
@@ -663,11 +644,7 @@ def _mcp_latencies(settings: Settings, cases: list[dict[str, Any]], repeats: int
     """Measure serialized stdio requests through the supervised worker boundary."""
 
     async def measure() -> dict[str, Any]:
-        parameters = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "ai_memory_mcp.server", "--transport", "stdio"],
-            env=_mcp_environment(settings),
-        )
+        parameters = _mcp_server_parameters(settings)
         values: list[float] = []
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:
@@ -801,7 +778,7 @@ def run_benchmark(
 
     started = time.perf_counter()
     with artifact_path.open("rb") as stream:
-        batch = read_artifact_batch(stream, max_bytes=settings.artifact_batch_max_bytes)
+        batch = read_artifact_batch(stream, max_bytes=constants.ARTIFACT_BATCH_MAX_BYTES)
     receipt = ingest_artifact_batch(settings, batch)
     intake_seconds = time.perf_counter() - started
     if receipt.accepted != profile.artifact_events:
@@ -1007,10 +984,10 @@ def run_benchmark(
         "resource_limits": {
             "query_log_content": settings.query_log_content,
             "audit_logging_enabled": settings.audit_logging_enabled,
-            "vector_block_size": settings.vector_block_size,
+            "vector_block_size": constants.VECTOR_BLOCK_SIZE,
             "vector_max_vectors": settings.vector_max_vectors,
             "vector_max_seconds": settings.vector_max_seconds,
-            "ann_candidate_limit": settings.ann_candidate_limit,
+            "ann_candidate_limit": constants.ANN_CANDIDATE_LIMIT,
             "worker_count": settings.recall_worker_count,
             "queue_capacity": settings.recall_queue_capacity,
         },

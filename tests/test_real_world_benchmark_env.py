@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pytest
 
+import json
+
 from ai_memory_mcp.config import Settings
-from ai_memory_mcp.real_world_benchmark import _mcp_environment
+from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
+from ai_memory_mcp.recall_worker import _deserialize_settings
 
 
 def _settings(root: Path, **overrides) -> Settings:
@@ -26,19 +29,19 @@ def _settings(root: Path, **overrides) -> Settings:
 def test_ambient_reranker_and_model_host_do_not_leak(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("AI_MEMORY_RERANKER", "qwen")
-    monkeypatch.setenv("AI_MEMORY_RERANKER_MODEL", "org/ambient-model")
-    monkeypatch.setenv("AI_MEMORY_RERANK_DEPTH", "7")
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST", "auto")
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST_IDLE_SECONDS", "11")
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS", "2")
-    environment = _mcp_environment(_settings(tmp_path))
-    assert environment["AI_MEMORY_RERANKER"] == "none"
-    assert environment["AI_MEMORY_RERANKER_MODEL"] == ""
-    assert environment["AI_MEMORY_RERANK_DEPTH"] == "20"
-    assert environment["AI_MEMORY_MODEL_HOST"] == "off"
-    assert float(environment["AI_MEMORY_MODEL_HOST_IDLE_SECONDS"]) == 900.0
-    assert float(environment["AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS"]) == 20.0
+    monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "other"))
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(tmp_path / "other-data"))
+    params = _mcp_server_parameters(_settings(tmp_path))
+    assert not any(key.startswith("AI_MEMORY_") for key in params.env or {})
+    assert "--settings-json" in params.args
+    config_path = Path(params.args[params.args.index("--settings-json") + 1])
+    loaded = _deserialize_settings(json.loads(config_path.read_text(encoding="utf-8")))
+    assert loaded.reranker == "none"
+    assert loaded.reranker_model == ""
+    assert loaded.rerank_depth == 20
+    assert loaded.model_host == "off"
+    assert loaded.model_host_idle_seconds == 900.0
+    assert loaded.model_host_timeout_seconds == 20.0
 
 
 def test_configured_reranker_reaches_the_server(tmp_path: Path) -> None:
@@ -51,21 +54,22 @@ def test_configured_reranker_reaches_the_server(tmp_path: Path) -> None:
         model_host_idle_seconds=60.0,
         model_host_timeout_seconds=5.0,
     )
-    environment = _mcp_environment(settings)
-    assert environment["AI_MEMORY_RERANKER"] == "gte"
-    assert environment["AI_MEMORY_RERANKER_MODEL"] == "org/benchmark-model"
-    assert environment["AI_MEMORY_RERANK_DEPTH"] == "12"
-    assert environment["AI_MEMORY_MODEL_HOST"] == "auto"
+    params = _mcp_server_parameters(settings)
+    config_path = Path(params.args[params.args.index("--settings-json") + 1])
+    loaded = _deserialize_settings(json.loads(config_path.read_text(encoding="utf-8")))
+    assert loaded.reranker == "gte"
+    assert loaded.reranker_model == "org/benchmark-model"
+    assert loaded.rerank_depth == 12
+    assert loaded.model_host == "auto"
 
 
 def test_environment_round_trips_through_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = _settings(tmp_path, reranker="gte", rerank_depth=12, model_host="auto")
-    for name, value in _mcp_environment(settings).items():
-        if name.startswith("AI_MEMORY_"):
-            monkeypatch.setenv(name, value)
-    loaded = Settings.from_env()
+    params = _mcp_server_parameters(settings)
+    config_path = Path(params.args[params.args.index("--settings-json") + 1])
+    loaded = _deserialize_settings(json.loads(config_path.read_text(encoding="utf-8")))
     assert (loaded.reranker, loaded.rerank_depth, loaded.model_host) == ("gte", 12, "auto")
     assert loaded.model_host_idle_seconds == settings.model_host_idle_seconds
     assert loaded.model_host_timeout_seconds == settings.model_host_timeout_seconds

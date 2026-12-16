@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator, Literal
 
+from ai_memory_mcp import constants
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.query_log import query_stage
 from ai_memory_mcp.text import fts_expressions, tokenize
@@ -232,7 +233,7 @@ class ArtifactSearch:
                        {_meeting_ancestor_expression('a', 'artifact_id')}
                            AS meeting_artifact_id,
                        bm25(
-                    artifacts_fts, 2.0, 1.0, 5.0, 1.0
+                    artifacts_fts, {", ".join(str(w) for w in constants.BM25_ARTIFACT_WEIGHTS)}
                 ) AS lexical_score
                 FROM artifacts_fts
                 JOIN artifacts AS a ON a.rowid = artifacts_fts.rowid

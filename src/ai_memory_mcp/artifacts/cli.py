@@ -10,6 +10,7 @@ from typing import Any, Sequence, TextIO
 
 from pydantic import BaseModel, ValidationError
 
+from ai_memory_mcp import constants
 from ai_memory_mcp.config import Settings
 
 from .ingest import ingest_artifact_batch, read_artifact_batch
@@ -184,13 +185,13 @@ def _ingest(settings: Settings, args: argparse.Namespace) -> Any:
         if args.input == "-":
             batch = read_artifact_batch(
                 sys.stdin.buffer,
-                max_bytes=settings.artifact_batch_max_bytes,
+                max_bytes=constants.ARTIFACT_BATCH_MAX_BYTES,
             )
         else:
             with Path(args.input).open("rb") as stream:
                 batch = read_artifact_batch(
                     stream,
-                    max_bytes=settings.artifact_batch_max_bytes,
+                    max_bytes=constants.ARTIFACT_BATCH_MAX_BYTES,
                 )
     except (ValueError, ValidationError) as exc:
         raise CliValidationError(str(exc)) from exc

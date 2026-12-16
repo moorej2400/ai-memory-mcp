@@ -15,7 +15,26 @@ from typing import Any, Iterable
 
 from .artifacts.models import ArtifactSearchHit
 
+from . import constants
 from .config import Settings
+from .constants import (
+    BM25_NOTE_WEIGHTS,
+    CHANNEL_QUOTA_SHARE,
+    FRESHNESS_CAP,
+    FRESHNESS_HALF_LIFE_DAYS,
+    FUSION_SCORE_BLEND,
+    HASHED_SEMANTIC_WEIGHT,
+    MAX_SLICES_PER_DOC,
+    RAW_CHAT_HALF_LIFE_DAYS,
+    RAW_FRESHNESS_CAP,
+    RAW_LEAD_MIN_COVERAGE,
+    RAW_MEETING_HALF_LIFE_DAYS,
+    REVIEW_OVERDUE_PENALTY,
+    RRF_K as MIXED_RRF_K,
+    SEMANTIC_COVERAGE_MIN,
+    SEMANTIC_MARGIN_MIN,
+    STRONG_HIT_MIN_SCORE,
+)
 from .embedding import EmbeddingProvider, EmbeddingUnavailable, resolve_provider
 from .feedback import (
     BODY_HASH_PREFIX,
@@ -41,11 +60,21 @@ from .text import (
     tokenize,
 )
 
-RAW_LEAD_MIN_COVERAGE = 0.5
 FUSION_WEIGHTS = {"lexical": 1.0, "semantic": 1.0}
-FUSION_SCORE_BLEND = 0.5
 FULL_TITLE_BONUS = 0.06
-HASHED_SEMANTIC_WEIGHT = 0.5
+EXACT_ID_BONUS = 0.15
+EXACT_ID_TITLE_BONUS = 0.06
+EXACT_PHRASE_BONUS = 0.08
+PARTIAL_TITLE_BONUS_CAP = 0.04
+PARTIAL_TITLE_BONUS_PER_TERM = 0.01
+HEADING_BONUS_CAP = 0.03
+HEADING_BONUS_SCALE = 0.02
+LEX_SEM_AGREEMENT_BONUS = 0.03
+RAW_VOTE_DECAY = 0.15
+RAW_COVERAGE_BONUS = 0.02
+RAW_SENDER_BONUS = 0.03
+RAW_EXACT_BONUS = 0.20
+_BM25_NOTE_WEIGHTS_SQL = ", ".join(str(weight) for weight in BM25_NOTE_WEIGHTS)
 STOPWORDS = {
     "a",
     "an",
@@ -69,17 +98,7 @@ STOPWORDS = {
     "with",
 }
 
-SEMANTIC_COVERAGE_MIN = 0.20
-SEMANTIC_MARGIN_MIN = 0.35
-MAX_SLICES_PER_DOC = 3
 MAX_FUSION_SLICES_PER_DOC = 16
-FRESHNESS_CAP = 0.025
-FRESHNESS_HALF_LIFE_DAYS = 180.0
-REVIEW_OVERDUE_PENALTY = 0.03
-RAW_FRESHNESS_CAP = 0.03
-RAW_CHAT_HALF_LIFE_DAYS = 30.0
-RAW_MEETING_HALF_LIFE_DAYS = 90.0
-MIXED_RRF_K = 60
 _BOT_QUERY_RE = re.compile(
     r"\b(?:bots?|ai-memory(?:-bot)?)\b",
     re.IGNORECASE,
@@ -490,12 +509,12 @@ def merge_artifact_evidence(
             (1.0 / (MIXED_RRF_K + rank) for rank in hit.ranks.values()),
             reverse=True,
         )
-        hit.score = votes[0] + 0.15 * sum(votes[1:])
+        hit.score = votes[0] + RAW_VOTE_DECAY * sum(votes[1:])
         coverage = _query_coverage(query_terms, hit)
         hit.signals["query_coverage"] = coverage
-        hit.score += 0.02 * coverage
+        hit.score += RAW_COVERAGE_BONUS * coverage
         if hit.author_name and set(tokenize(hit.author_name)) & query_terms:
-            hit.score += 0.03
+            hit.score += RAW_SENDER_BONUS
             hit.reasons.append("sender name match")
         occurred_dt = _parse_utc(hit.occurred_at or "")
         if occurred_dt is not None and coverage > 0.0:
@@ -513,7 +532,7 @@ def merge_artifact_evidence(
         raw = raw_by_uri[uri]
         reason = _raw_exact_reason(query, raw)
         if reason is not None:
-            hit.score += 0.20
+            hit.score += RAW_EXACT_BONUS
             hit.reasons.append(reason)
 
     sorted_raw = sorted(
@@ -1049,7 +1068,7 @@ class RetrievalEngine:
                 WITH candidates AS (
                     SELECT c.chunk_id, c.memory_id, c.ordinal,
                            bm25(
-                               chunks_fts, 0.0, 4.0, 2.0, 1.0, 7.0
+                               chunks_fts, {_BM25_NOTE_WEIGHTS_SQL}
                            ) AS lexical_score
                     FROM chunks_fts f
                     JOIN chunks c ON c.chunk_id = f.chunk_id
@@ -1268,7 +1287,7 @@ class RetrievalEngine:
         rankings: dict[str, list[SearchHit]],
     ) -> list[SearchHit]:
         by_key: dict[tuple[str, str], SearchHit] = {}
-        k = self.settings.rrf_k
+        k = constants.RRF_K
         source_weights = dict(FUSION_WEIGHTS)
         # The normalization uses the nominal weights, so a score keeps the
         # same scale for every provider and the relevance gates stay calibrated.
@@ -1396,6 +1415,7 @@ class RetrievalEngine:
         hits: list[SearchHit],
         limit: int,
         *,
+        window: int | None = None,
         feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
         content_hashes: dict[str, tuple[str, str]] | None = None,
     ) -> list[SearchHit]:
@@ -1404,6 +1424,7 @@ class RetrievalEngine:
             hits,
             limit,
             self.now(),
+            window=window,
             feedback_rollups=feedback_rollups,
             content_hashes=content_hashes,
             feedback_enabled=self.settings.feedback_ranking_enabled,
@@ -1435,6 +1456,7 @@ class RetrievalEngine:
         limit: int,
         now: datetime,
         *,
+        window: int | None = None,
         feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
         content_hashes: dict[str, tuple[str, str]] | None = None,
         feedback_enabled: bool = False,
@@ -1456,24 +1478,28 @@ class RetrievalEngine:
             texts = [searchable, *indexed_ids.splitlines()]
             matched_ids = _matching_identifiers(query, texts, identifiers)
             if matched_ids:
-                hit.score += 0.15
+                hit.score += EXACT_ID_BONUS
                 # The reason keeps the spelling of the query.
                 hit.reasons.append(f"exact identifier: {', '.join(matched_ids)}")
                 if any(
                     identifier_in(identifier, title) or identifier_in(identifier, hit.path)
                     for identifier in matched_ids
                 ):
-                    hit.score += 0.06
+                    hit.score += EXACT_ID_TITLE_BONUS
                     hit.reasons.append("identifier in title or path")
             if any(len(phrase) >= 4 and _holds_phrase(phrase, texts) for phrase in phrases):
-                hit.score += 0.08
+                hit.score += EXACT_PHRASE_BONUS
                 hit.reasons.append("exact phrase")
             title_tokens = set(tokenize(title))
             title_overlap = len(content_query & title_tokens)
             if title_overlap:
                 content_title = title_tokens - STOPWORDS
                 full_title = len(content_title) >= 2 and content_title.issubset(content_query)
-                hit.score += FULL_TITLE_BONUS if full_title else min(0.04, title_overlap * 0.01)
+                hit.score += (
+                    FULL_TITLE_BONUS
+                    if full_title
+                    else min(PARTIAL_TITLE_BONUS_CAP, title_overlap * PARTIAL_TITLE_BONUS_PER_TERM)
+                )
                 hit.reasons.append("title match")
             if hit.heading:
                 heading_tokens = set(tokenize(hit.heading)) - title_tokens
@@ -1481,10 +1507,10 @@ class RetrievalEngine:
                 heading_overlap = len(h_exact) + 0.75 * len(h_stem)
                 if heading_overlap > 0 and heading_tokens:
                     heading_precision = heading_overlap / len(heading_tokens)
-                    hit.score += min(0.03, 0.02 * heading_precision)
+                    hit.score += min(HEADING_BONUS_CAP, HEADING_BONUS_SCALE * heading_precision)
                     hit.reasons.append("heading match")
             if "lexical" in hit.ranks and "semantic" in hit.ranks:
-                hit.score += 0.03
+                hit.score += LEX_SEM_AGREEMENT_BONUS
                 hit.reasons.append("lexical-semantic agreement")
             base_relevance = hit.score
             content_overlap = len(content_query & set(tokenize(searchable)))
@@ -1547,25 +1573,67 @@ class RetrievalEngine:
             key=lambda hit: (hit.score, -min(hit.ranks.values()), hit.title.casefold()),
             reverse=True,
         )
+        # Protect each channel's top N distinct notes so single-channel leaders
+        # are not crowded out of the window by mediocre two-channel hits.
+        quota_window = limit if window is None else min(window, limit)
+        quota = int(quota_window * CHANNEL_QUOTA_SHARE)
+        protected: set[str] = set()
+        for channel in ("lexical", "semantic") if quota > 0 else ():
+            best_rank: dict[str, int] = {}
+            for hit in ranked:
+                rank = hit.ranks.get(channel)
+                if rank is not None and rank < best_rank.get(hit.memory_id, 10**9):
+                    best_rank[hit.memory_id] = rank
+            protected.update(
+                doc for doc, _ in sorted(best_rank.items(), key=lambda pair: pair[1])[:quota]
+            )
         # Note-level signals (title, freshness, a broad preface) are the same
-        # for every slice of a note. Only notes that can reach the limit need
-        # their slices ordered by own query coverage.
+        # for every slice of a note. Only notes that can reach the limit (or
+        # are protected by channel quota) need slices ordered by query coverage.
         top_docs: dict[str, int] = defaultdict(int)
         for hit in ranked:
             if top_docs[hit.memory_id] < MAX_SLICES_PER_DOC:
                 top_docs[hit.memory_id] += 1
                 if sum(top_docs.values()) >= limit:
                     break
-        candidates = [hit for hit in ranked if hit.memory_id in top_docs]
+        candidates = [
+            hit for hit in ranked if hit.memory_id in top_docs or hit.memory_id in protected
+        ]
         capped: list[SearchHit] = []
         per_doc: dict[str, int] = defaultdict(int)
+        best_by_doc: dict[str, SearchHit] = {}
         for hit in _order_note_slices(candidates, content_query):
-            if per_doc[hit.memory_id] >= MAX_SLICES_PER_DOC:
+            best_by_doc.setdefault(hit.memory_id, hit)
+            if hit.memory_id not in top_docs or per_doc[hit.memory_id] >= MAX_SLICES_PER_DOC:
                 continue
             per_doc[hit.memory_id] += 1
-            capped.append(hit)
-            if len(capped) >= limit:
-                break
+            if len(capped) < limit:
+                capped.append(hit)
+        if protected and len(capped) >= quota_window:
+            # Protected notes below the window replace its last unprotected hits.
+            head = capped[:quota_window]
+            present = {hit.memory_id for hit in head}
+            missing = [
+                hit
+                for doc, hit in best_by_doc.items()
+                if doc in protected and doc not in present
+            ]
+            seen_protected: set[str] = set()
+            keep = [
+                _has_exact_match(hit)
+                or (hit.memory_id in protected and hit.memory_id not in seen_protected and not seen_protected.add(hit.memory_id))
+                for hit in head
+            ]
+            spare = [
+                index
+                for index in reversed(range(len(head)))
+                if not keep[index]
+            ][: len(missing)]
+            head = [hit for index, hit in enumerate(head) if index not in spare]
+            head += missing[: len(spare)]
+            keys = {(hit.memory_id, hit.segment_id) for hit in head}
+            rest = [hit for hit in capped if (hit.memory_id, hit.segment_id) not in keys]
+            capped = (head + rest)[:limit]
         return capped
 
     def _redirect_superseded(
@@ -1916,7 +1984,7 @@ class RetrievalEngine:
         if len(content_query) < 3:
             return hits
         top = hits[0]
-        if top.score < 0.45:
+        if top.score < STRONG_HIT_MIN_SCORE:
             return hits
         if _has_exact_match(top):
             return hits
@@ -1927,7 +1995,7 @@ class RetrievalEngine:
         for hit in hits:
             if hit.memory_id in seen_seed_docs:
                 continue
-            if hit.score < 0.45:
+            if hit.score < STRONG_HIT_MIN_SCORE:
                 continue
             if "lexical" not in hit.ranks and "semantic" not in hit.ranks:
                 continue
@@ -2190,7 +2258,7 @@ class RetrievalEngine:
             ]
             expanded = winning
             for neighbor in neighbors:
-                remaining = self.settings.context_max_characters - len(expanded) - 2
+                remaining = constants.CONTEXT_MAX_CHARS - len(expanded) - 2
                 if remaining <= 0:
                     break
                 expanded += "\n\n" + neighbor[:remaining]
@@ -2198,7 +2266,7 @@ class RetrievalEngine:
             # the text of its neighbors.
             hit.text = expanded
             hit.continuation = any(
-                len(neighbor) > max(0, self.settings.context_max_characters - len(winning))
+                len(neighbor) > max(0, constants.CONTEXT_MAX_CHARS - len(winning))
                 for neighbor in neighbors
             )
 
@@ -2214,9 +2282,13 @@ class RetrievalEngine:
         query = query.strip()
         if not query:
             raise ValueError("query must not be empty")
-        requested_limit = max(1, min(limit or self.settings.result_limit, 25))
+        requested_limit = max(
+            1, min(limit or constants.DEFAULT_RESULT_LIMIT, constants.RERANK_MAX_DEPTH)
+        )
         planned_scope = self._plan(query, scope)
-        candidate_limit = max(requested_limit * 8, 40)
+        candidate_limit = max(
+            requested_limit * constants.CANDIDATE_MULTIPLIER, constants.CANDIDATE_MIN
+        )
         provider_latency_ms: dict[str, float] = {}
         provider_started = time.perf_counter()
         lexical = self._lexical(query, planned_scope, candidate_limit)
@@ -2261,6 +2333,7 @@ class RetrievalEngine:
             query,
             fused,
             max(requested_limit + 4, 8),
+            window=requested_limit,
             feedback_rollups=feedback_rollups,
             content_hashes=content_hashes,
         )
@@ -2338,7 +2411,7 @@ class RetrievalEngine:
         lexical_evidence = bool(
             top
             and corroborated_text
-            and top_score >= 0.45
+            and top_score >= STRONG_HIT_MIN_SCORE
             and top.signals.get("query_coverage", 0.0) >= 0.34
         )
         if (
@@ -2359,7 +2432,7 @@ class RetrievalEngine:
             plan={
                 "scope": asdict(planned_scope),
                 "retrievers": ["lexical", "semantic"],
-                "fusion": f"RRF(k={self.settings.rrf_k})",
+                "fusion": f"RRF(k={constants.RRF_K})",
                 "rerank": True,
                 "context_expansion": True,
             },

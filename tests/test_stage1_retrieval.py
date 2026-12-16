@@ -465,7 +465,8 @@ def test_long_section_late_variant_answer_orders_first_with_valid_slice_metadata
     assert top.heading == "Operations"
     assert top.slice_id == "mem-harbor#operations"
     assert "wait 42 seconds" in top.text
-    assert len(top.text) <= engine.settings.context_max_characters
+    from ai_memory_mcp import constants
+    assert len(top.text) <= constants.CONTEXT_MAX_CHARS
     # Verify slice hash and line span match the indexed chunk row.
     chunks = engine.index.chunks_for_memories(["mem-harbor"])["mem-harbor"]
     row = next(c for c in chunks if "wait 42 seconds" in str(c["text"]))

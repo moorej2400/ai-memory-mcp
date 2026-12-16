@@ -15,16 +15,7 @@ def _configure(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "vault"))
-    monkeypatch.setenv("AI_MEMORY_MCP_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("AI_MEMORY_ARTIFACT_DB", str(tmp_path / "artifacts.sqlite3"))
-    monkeypatch.setenv(
-        "AI_MEMORY_ARTIFACT_OBJECTS_DIR",
-        str(tmp_path / "objects"),
-    )
-    monkeypatch.setenv(
-        "AI_MEMORY_ARTIFACT_BACKUP_DIR",
-        str(tmp_path / "backups"),
-    )
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(tmp_path / "data"))
 
 
 def _batch_file(tmp_path: Path) -> Path:
@@ -163,12 +154,12 @@ def test_init_creates_current_artifact_database_and_is_repeatable(
     first = _one_json(capsys)
     assert first["to_version"] == 7
     assert first["applied"] == [1, 2, 3, 4, 5, 6, 7]
-    data_root = tmp_path / "vault" / ".ai-memory"
+    data_root = tmp_path / "data"
     for relative in ("migration", "provider-state"):
         assert (data_root / relative).is_dir()
-    assert (tmp_path / "backups").is_dir()
-    assert (tmp_path / "state").is_dir()
-    assert (tmp_path / "objects").is_dir()
+    assert (data_root / "backups").is_dir()
+    assert (data_root / "indexes").is_dir()
+    assert (data_root / "raw" / "objects").is_dir()
 
     assert main(["init"]) == 0
     second = _one_json(capsys)
@@ -182,7 +173,8 @@ def test_status_reports_an_old_schema_without_changing_it(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _configure(monkeypatch, tmp_path)
-    database = tmp_path / "artifacts.sqlite3"
+    database = tmp_path / "data" / "raw" / "artifacts.sqlite3"
+    database.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(database) as connection:
         connection.execute(
             "CREATE TABLE artifact_schema_migrations("

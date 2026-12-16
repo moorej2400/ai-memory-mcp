@@ -226,7 +226,7 @@ Graph ranking starts from seed notes.
 Label-token overlap with the query selects seed notes.
 The lexical and semantic results also supply seed notes.
 A bounded best-first expansion then follows the edges from each seed note.
-`AI_MEMORY_MCP_GRAPH_DEPTH` sets the expansion depth, with a default of 2 and a maximum of 4.
+The default expansion depth is `GRAPH_DEPTH` (2) in `src/ai_memory_mcp/constants.py`, with a maximum of 4.
 Each step multiplies the score by the edge confidence weight and by a 0.45 decay.
 
 Neighbor lookup uses breadth-first search.
@@ -376,7 +376,7 @@ The MCP tool records each event with the `agent` actor.
 The MCP tool cannot pin or unpin a memory.
 To pin or unpin a memory, the user runs the `ai-memory-pin` command.
 Rollups deduplicate repeated positive signals within one session episode.
-When `AI_MEMORY_FEEDBACK_RANKING_ENABLED` is `true`, ranking applies bounded bonuses and penalties.
+When `FEEDBACK_RANKING_ENABLED` in `src/ai_memory_mcp/constants.py` is `True`, ranking applies bounded bonuses and penalties.
 Validated items get bonuses, and contradicted or superseded items get penalties.
 A note edit clears a contradiction only when the note body text changes.
 Pinned entries promote into the bounded `MEMORY.md` briefing.
@@ -666,7 +666,11 @@ That message follows the notes only when places stay empty.
 
 ## Second-stage reranker
 
-With the `gte` or `qwen` reranker, a model scores each free result in its window and sorts these results.
+Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`CHANNEL_QUOTA_SHARE = 0.4` of the window).
+An unprotected note cannot push a protected note out of the reranker window.
+Protected notes that start outside the window enter at the end of the window in score order, while notes that stay keep their order.
+
+With the `gte` reranker, the model scores each free result in its window and sorts these results.
 The score is a probability from 0 to 1.
 The model does not run when the window has fewer than two free results.
 A result with an exact identifier match or an exact phrase match keeps its position at the top, and the model does not score it.
@@ -675,7 +679,7 @@ A superseded-note redirect and a multi-hop bridge result keep their first-stage 
 When the reranker is not available or fails, recall keeps the first-stage order and adds a warning.
 A runtime error of the model and a wrong number of scores have the same effect.
 A score that is not a finite number from 0 to 1 also has this effect.
-The [configuration guide](configuration.md#second-stage-reranker) describes the settings.
+The [configuration guide](configuration.md#models-and-defaults) describes the models and defaults.
 
 ## Research sources
 

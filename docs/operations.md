@@ -177,7 +177,7 @@ The command uses the SQLite backup API.
 The command checks database integrity and foreign keys before publication.
 The command does not remove an older backup.
 The database backup does not contain attachment object files.
-Back up `AI_MEMORY_ARTIFACT_OBJECTS_DIR` with the applicable filesystem backup.
+Back up `<AI_MEMORY_DATA_DIR>/raw/objects` (default `<AI_MEMORY_WORK_DIR>/.ai-memory/raw/objects`) with the applicable filesystem backup.
 
 Check the active artifact database:
 
@@ -352,7 +352,7 @@ The server rejects non-loopback hosts because this transport has no authenticati
 
 The model host is a background process that loads the reranker model one time.
 All recall workers of one state directory use it.
-See [Model host](configuration.md#model-host) for the settings.
+See [Models and defaults](configuration.md#models-and-defaults) for the defaults.
 
 The first recall that needs the reranker starts the model host.
 You do not start it manually.
@@ -396,7 +396,7 @@ If recall reports `reranker_unavailable`, do these steps:
 3. Run the `stop` command.
 4. Run a recall again.
 
-To load the model in each recall worker, set `AI_MEMORY_MODEL_HOST=off`.
+The model host runs by default (`MODEL_HOST_MODE = "auto"` in `src/ai_memory_mcp/constants.py`).
 
 ## Interpret recall results
 
@@ -468,8 +468,8 @@ The command never selects the active generation or the last good generation.
 The command also never selects a generation that an active recall lease pins.
 The command does not select a legacy directory that has a change in the retention age.
 
-`AI_MEMORY_GENERATION_RETENTION_DAYS` sets the retention age.
-The default retention age is seven days.
+The default retention age is `GENERATION_RETENTION_DAYS` (7 days) in `src/ai_memory_mcp/constants.py`.
+Use `--min-age-days` on the command line to override it for one run.
 
 The command makes no change by default.
 The command shows each candidate with its size and age, and the total size.
@@ -543,7 +543,7 @@ Each case contains one question and one expected evidence marker.
 
 Use real questions and expected evidence markers from the configured vault.
 Set `AI_MEMORY_RETRIEVAL_EVAL_CASES` before you run the script.
-The [configuration guide](configuration.md#retrieval-evaluation) gives the value format.
+The [configuration guide](configuration.md#developer-only-variables) gives the value format.
 
 Run the retrieval evaluation:
 
@@ -567,7 +567,7 @@ The retrieval log records safe counts, digests, component latency, and generatio
 Artifact routes record query hashes, evidence digests, and metadata.
 Intake and distillation logs record counts, latency, storage size, and sanitized failures.
 
-Read these files under `AI_MEMORY_LOG_DIR`:
+Read these files under `<AI_MEMORY_DATA_DIR>/logs` (default `<AI_MEMORY_WORK_DIR>/.ai-memory/logs`):
 
 - `index.jsonl`
 - `generation.jsonl`
@@ -575,7 +575,6 @@ Read these files under `AI_MEMORY_LOG_DIR`:
 - `distillation.jsonl`
 - `retrieval.jsonl`
 
-The default directory is `AI_MEMORY_WORK_DIR\.ai-memory\logs`.
 The logger moves a full active log to a timestamped local archive.
 
 The standard audit logs do not contain raw artifact text or sensitive queries.
@@ -648,7 +647,7 @@ The script unregisters the earlier login launcher and moves the launcher file to
 The script changes a launcher only when the launcher starts a script in this repository.
 The script reports and keeps a launcher that starts another checkout.
 The script moves the legacy Graphify state directory to the `provider-state/` archive directory.
-Both archive directories are under `AI_MEMORY_WORK_DIR/.ai-memory/backups/graphify-retirement/<stamp>/`.
+Both archive directories are under `<AI_MEMORY_DATA_DIR>/backups/graphify-retirement/<stamp>/` (default `AI_MEMORY_WORK_DIR/.ai-memory/backups/graphify-retirement/<stamp>/`).
 The script does not delete a file.
 
 The script looks for the earlier login launcher at these locations:

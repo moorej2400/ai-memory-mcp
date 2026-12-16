@@ -144,37 +144,21 @@ def test_factory_selects_hosted_or_in_process(state_dir: Path) -> None:
     assert Settings(memory_root=state_dir, state_dir=state_dir, graph_path=state_dir).model_host == "off"
 
 
-def test_settings_read_model_host_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (
-        "AI_MEMORY_MODEL_HOST",
-        "AI_MEMORY_MODEL_HOST_IDLE_SECONDS",
-        "AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS",
-    ):
-        monkeypatch.delenv(name, raising=False)
+def test_settings_from_env_uses_model_host_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "vault"))
+    monkeypatch.delenv("AI_MEMORY_DATA_DIR", raising=False)
     defaults = Settings.from_env()
     assert defaults.model_host == "auto"
     assert defaults.model_host_idle_seconds == 900.0
     assert defaults.model_host_timeout_seconds == 20.0
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST", "OFF")
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST_IDLE_SECONDS", "120")
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST_TIMEOUT_SECONDS", "5")
-    configured = Settings.from_env()
-    assert (configured.model_host, configured.model_host_idle_seconds) == ("off", 120.0)
-    assert configured.model_host_timeout_seconds == 5.0
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST", "maybe")
-    with pytest.raises(ValueError):
-        Settings.from_env()
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST", "auto")
-    monkeypatch.setenv("AI_MEMORY_MODEL_HOST_IDLE_SECONDS", "1")
-    with pytest.raises(ValueError):
-        Settings.from_env()
 
 
 def test_fingerprint_follows_reranker_settings(state_dir: Path) -> None:
     first = mh.model_spec(_settings(state_dir))
     assert first == {
         "reranker": "gte",
-        "reranker_mlx_memory_limit_mb": 4096,
         "reranker_model": "fake/model-a",
     }
     other = mh.model_spec(_settings(state_dir, reranker_model="fake/model-b"))
@@ -494,36 +478,20 @@ def test_cli_status_and_stop(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    data_dir = state_dir / "data"
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(state_dir / "vault"))
-    monkeypatch.setenv("AI_MEMORY_MCP_STATE_DIR", str(state_dir))
-    monkeypatch.setenv("AI_MEMORY_RERANKER", "gte")
-    monkeypatch.setenv("AI_MEMORY_RERANKER_MODEL", "fake/model-a")
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(data_dir))
+    index_state = data_dir / "indexes"
     assert mh.main(["status"]) == 0
     assert json.loads(capsys.readouterr().out)["running"] is False
-    _reranker(_settings(state_dir), fake_script).score("alpha", DOCUMENTS)
+    _reranker(_settings(index_state, reranker_model=""), fake_script).score("alpha", DOCUMENTS)
     assert mh.main(["status"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["running"] is True
     assert report["fingerprint_matches"] is True
     assert mh.main(["stop"]) == 0
     assert json.loads(capsys.readouterr().out) == {"stopped": True}
-    assert not mh.host_running(mh.HostPaths.for_state_dir(state_dir))
-
-
-def test_hosted_qwen_client_uses_the_qwen_document_text() -> None:
-    from types import SimpleNamespace
-
-    from ai_memory_mcp.model_host import HostedReranker
-    from ai_memory_mcp.rerank_mlx import qwen_document_text
-
-    hosted = HostedReranker(
-        SimpleNamespace(reranker="qwen"), client=SimpleNamespace(request=None)
-    )
-    assert hosted.document_text is qwen_document_text
-    gte = HostedReranker(
-        SimpleNamespace(reranker="gte"), client=SimpleNamespace(request=None)
-    )
-    assert not hasattr(gte, "document_text")
+    assert not mh.host_running(mh.HostPaths.for_state_dir(index_state))
 
 
 # ---------------------------------------------------------------------------
@@ -545,20 +513,14 @@ def test_relative_state_dir_resolves_before_spawn(
     assert mh.HostPaths.for_state_dir(state_dir).endpoint.exists()
 
 
-def test_settings_resolve_relative_state_dir_and_local_model(
+def test_settings_resolve_relative_data_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "models" / "local-reranker").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "vault"))
-    monkeypatch.setenv("AI_MEMORY_MCP_STATE_DIR", "state")
-    monkeypatch.setenv("AI_MEMORY_RERANKER_MODEL", "models/local-reranker")
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", "data")
     settings = Settings.from_env()
-    assert settings.state_dir == Path(os.path.abspath(tmp_path / "state"))
-    assert settings.reranker_model == str((tmp_path / "models" / "local-reranker").resolve())
-    # A model ID that names no local path stays unchanged.
-    monkeypatch.setenv("AI_MEMORY_RERANKER_MODEL", " org/remote-model ")
-    assert Settings.from_env().reranker_model == "org/remote-model"
+    assert settings.state_dir == Path(os.path.abspath(tmp_path / "data" / "indexes"))
 
 
 def test_model_spec_normalizes_reranker_settings(

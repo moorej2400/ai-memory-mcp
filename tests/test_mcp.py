@@ -261,30 +261,16 @@ def test_cancellation_replaces_the_assigned_worker(
 def test_serialized_stdio_request_uses_real_server_process(
     benchmark_settings: Settings,
 ) -> None:
-    environment = dict(os.environ)
-    environment.update(
-        {
-            "AI_MEMORY_WORK_DIR": str(benchmark_settings.memory_root),
-            "AI_MEMORY_MCP_STATE_DIR": str(benchmark_settings.state_dir),
-            "AI_MEMORY_GRAPH_PATH": str(benchmark_settings.graph_path),
-            "AI_MEMORY_MCP_EMBEDDING_PROVIDER": "hashed",
-            "AI_MEMORY_ARTIFACT_DB": str(benchmark_settings.artifact_db),
-            "AI_MEMORY_ARTIFACT_OBJECTS_DIR": str(
-                benchmark_settings.artifact_objects_dir
-            ),
-            "AI_MEMORY_ARTIFACT_BACKUP_DIR": str(
-                benchmark_settings.artifact_backup_dir
-            ),
-            "AI_MEMORY_AUDIT_LOGGING": "false",
-        }
+    from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
+
+    server_settings = replace(
+        benchmark_settings,
+        embedding_provider="hashed",
+        audit_logging_enabled=False,
     )
 
     async def call() -> None:
-        parameters = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "ai_memory_mcp.server", "--transport", "stdio"],
-            env=environment,
-        )
+        parameters = _mcp_server_parameters(server_settings)
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()

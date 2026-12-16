@@ -11,13 +11,12 @@ dependencies = [
   "mcp>=1.26,<2",
   "pydantic>=2.11,<3",
   "PyYAML>=6.0,<7",
+  "model2vec>=0.3,<1",
+  "sentence-transformers>=5,<7",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3,<9", "psutil>=7,<8"]
-semantic = ["model2vec>=0.3,<1"]
-rerank = ["sentence-transformers>=5,<7"]
-rerank-mlx = ["mlx-lm>=0.28,<1; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
 [project.urls]
 Documentation = "docs/architecture.md"

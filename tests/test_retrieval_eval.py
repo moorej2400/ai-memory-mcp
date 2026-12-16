@@ -44,7 +44,7 @@ def _regressions(gate: dict[str, Any]) -> list[str]:
 # Contract
 # ---------------------------------------------------------------------------
 # Each checked-in baseline was recorded by a passing CLI run on contract v5
-# (none, gte, and qwen). When a contract change makes the baselines stale,
+# (none and gte). When a contract change makes the baselines stale,
 # set the flag: the stale baseline is then a known gate failure (see
 # KNOWN_GATE_FAILURES), and the mutation tests below compare with an
 # in-memory baseline of the current fixture run until a passing CLI run
@@ -421,9 +421,9 @@ def test_bootstrap_checks_ndcg_as_well_as_mrr() -> None:
 def test_tier_b_gates_a_reranker_and_is_reported_without_one() -> None:
     assert not E.bm25_tier_gates("none")
     assert not E.bm25_tier_gates(None)
-    assert E.bm25_tier_gates("gte") and E.bm25_tier_gates("qwen")
+    assert E.bm25_tier_gates("gte")
 
-    for reranker in ("gte", "qwen"):
+    for reranker in ("gte",):
         worse = _report(0.5, 0.6, prod_holdout=0.5, bm25_holdout=0.6, reranker=reranker)
         worse["cases"] = _rows([-0.2] * 40)
         gate = E.evaluate_gate(worse, None)
@@ -478,7 +478,6 @@ def test_tier_a_and_tier_c_gate_without_a_reranker() -> None:
 def test_each_configuration_has_its_own_baseline_file(tmp_path: Path) -> None:
     assert E.baseline_name("none") == "baseline.json"
     assert E.baseline_name("gte") == "baseline-gte.json"
-    assert E.baseline_name("qwen") == "baseline-qwen.json"
     with pytest.raises(ValueError):
         E.baseline_name("other")
 

@@ -137,6 +137,7 @@ _SETTINGS_PATH_FIELDS = (
     "state_dir",
     "graph_path",
     "log_dir",
+    "data_dir",
     "artifact_db",
     "artifact_objects_dir",
     "artifact_backup_dir",
