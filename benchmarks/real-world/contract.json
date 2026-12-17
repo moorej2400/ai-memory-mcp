@@ -85,18 +85,21 @@
       "id": "incident-identifier",
       "query": "LANTERN-248",
       "expected_any": ["rw-lantern-incident"],
+      "expected_text": "LANTERN-248",
       "tags": ["identifier", "incident"]
     },
     {
       "id": "incident-error-remedy",
       "query": "What is the recovery action after error FL-208?",
       "expected_any": ["rw-lantern-incident"],
+      "expected_text": "FL-208",
       "tags": ["error", "procedure"]
     },
     {
       "id": "conceptual-produce",
       "query": "Which vegetable should I use to make a rich pasta sauce?",
       "expected_any": ["rw-kitchen-tomato"],
+      "expected_text": "ripe tomatoes",
       "requires_semantic": true,
       "tags": ["semantic", "conceptual"]
     },
@@ -105,6 +108,7 @@
       "query": "When is the deployment window?",
       "scope": {"repository": "cedar"},
       "expected_any": ["rw-cedar-window"],
+      "expected_text": "Tuesday at 09:00 UTC",
       "forbidden": ["rw-harbor-window"],
       "tags": ["scope", "repository"]
     },
@@ -113,6 +117,7 @@
       "query": "When is the deployment window?",
       "scope": {"repository": "harbor"},
       "expected_any": ["rw-harbor-window"],
+      "expected_text": "Thursday at 16:00 UTC",
       "forbidden": ["rw-cedar-window"],
       "tags": ["scope", "repository"]
     },
@@ -128,6 +133,7 @@
       "id": "current-retention",
       "query": "What is the current archive retention period?",
       "expected_any": ["rw-current-retention"],
+      "expected_text": "180 days",
       "forbidden": ["rw-old-retention"],
       "tags": ["supersession", "freshness"]
     },
@@ -136,6 +142,7 @@
       "query": "What was the retired archive retention period?",
       "scope": {"status": "superseded"},
       "expected_any": ["rw-old-retention"],
+      "expected_text": "30 days",
       "tags": ["supersession", "scope"]
     },
     {
@@ -148,12 +155,14 @@
       "id": "meeting-decision",
       "query": "What temperature starts the studio cooling fans?",
       "expected_any": ["rw-studio-cooling"],
+      "expected_text": "27 degrees Celsius",
       "tags": ["meeting", "distilled", "noise"]
     },
     {
       "id": "raw-chat-marker",
       "query": "\"The approved opal checkpoint is CP-731.\"",
       "expected_artifacts": ["message:target-chat-message"],
+      "expected_text": "CP-731",
       "expected_warning": "Raw artifact",
       "scope": {
         "source_label": "synthetic-chat",
@@ -165,6 +174,7 @@
       "id": "raw-meeting-marker",
       "query": "\"The accepted silver signal is SG-419.\"",
       "expected_artifacts": ["transcript-cue:target-meeting-cue"],
+      "expected_text": "SG-419",
       "expected_warning": "Raw artifact",
       "scope": {
         "source_label": "synthetic-chat",
@@ -176,6 +186,7 @@
       "id": "historical-fruit-link",
       "query": "Someone sent me a link to buy apples. Find the message.",
       "expected_artifacts": ["message:target-fruit-link"],
+      "expected_text": "https://fruit.example",
       "scope": {
         "source_label": "synthetic-chat",
         "source_instance": "real-world"
@@ -186,6 +197,7 @@
       "id": "meeting-descendant",
       "query": "silver signal SG-419",
       "expected_artifacts": ["transcript-cue:target-meeting-cue"],
+      "expected_text": "SG-419",
       "scope": {
         "source_label": "synthetic-chat",
         "source_instance": "real-world",
@@ -197,6 +209,7 @@
       "id": "historical-fruit-link-unscoped",
       "query": "Someone sent me a link to buy apples. Find the message.",
       "expected_artifacts": ["message:target-fruit-link"],
+      "expected_text": "https://fruit.example",
       "requires_semantic": true,
       "tags": ["artifact", "historical", "paraphrase", "unscoped"]
     },
@@ -210,6 +223,7 @@
       "id": "durable-citation",
       "query": "Where is the studio cooling threshold recorded?",
       "expected_any": ["rw-studio-cooling"],
+      "expected_text": "27 degrees Celsius",
       "expected_path": "Decisions/Studio Cooling.md",
       "tags": ["citation", "durable"]
     }

@@ -49,7 +49,9 @@ from .text import (
 # Version 17 stores whole identifiers only, keeps each declared identifier on
 # every chunk, separates the identifiers of superseded and archived sections
 # (INELIGIBLE_IDENTIFIER_PRIORITY), and omits a copied claim (own_preface).
-SCHEMA_VERSION = 17
+# Version 18 records file_size and ctime_ns alongside mtime_ns on documents so
+# edits with preserved mtime_ns are detected without reading unchanged notes.
+SCHEMA_VERSION = 18
 # The identity priorities of a title, and of a file name or an alias.
 NAME_PRIORITIES = (2, 3)
 # The identity priority of an identifier that the frontmatter declares or an
@@ -112,6 +114,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             tools_json TEXT NOT NULL,
             content_hash TEXT NOT NULL,
             mtime_ns INTEGER NOT NULL,
+            file_size INTEGER NOT NULL,
+            ctime_ns INTEGER NOT NULL,
             artifact_references_json TEXT NOT NULL,
             supersedes_json TEXT NOT NULL DEFAULT '[]',
             superseded_by TEXT NOT NULL DEFAULT ''
@@ -303,28 +307,95 @@ def _identity_alias_rows(
     ]
 
 
-def _eligible_markdown(root: Path) -> list[Path]:
+_FileFacts = tuple[int, int, int]
+
+
+def _facts(stat_result: os.stat_result) -> _FileFacts:
+    return (stat_result.st_mtime_ns, stat_result.st_size, stat_result.st_ctime_ns)
+
+
+def _source_label(location: Path | str, source_id: str | None) -> str:
+    return f"source {source_id} at {location}" if source_id else str(location)
+
+
+def _scan_error(target: Path, exc: OSError, *, source_id: str | None = None) -> OSError:
+    """Build an OSError that names the unreadable folder or source."""
+    message = (
+        f"The scanner cannot read {_source_label(target, source_id)}: "
+        f"{exc.strerror or str(exc) or type(exc).__name__}. "
+        "Correct folder permissions or availability. Then run sync again."
+    )
+    try:
+        return type(exc)(exc.errno, message) if exc.errno is not None else type(exc)(message)
+    except TypeError:
+        return OSError(message)
+
+
+def _scan_markdown_source(
+    root: Path, *, source_id: str | None = None, strict: bool = True
+) -> list[tuple[Path, _FileFacts]]:
+    """Return eligible notes and file facts for one source (never symlinks)."""
+    if not root.is_dir():
+        if not strict:
+            return []
+        raise FileNotFoundError(
+            f"The scanner cannot find {_source_label(root, source_id)}. "
+            "Restore the folder. Then run sync again."
+        )
+    items: list[tuple[Path, _FileFacts]] = []
+    stack: list[Path] = [root]
+    while stack:
+        current_dir = stack.pop()
+        try:
+            with os.scandir(current_dir) as iterator:
+                entries = list(iterator)
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and current_dir != root:
+                continue  # A subfolder removed mid-scan is a normal removal.
+            if strict:
+                raise _scan_error(current_dir, exc, source_id=source_id) from exc
+            continue
+        for entry in entries:
+            name = entry.name
+            if name.startswith("."):
+                continue
+            entry_path = Path(entry.path)
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if name.casefold() not in {"restricted", ".trash"}:
+                        stack.append(entry_path)
+                    continue
+                if not name.casefold().endswith(".md") or not entry.is_file(follow_symlinks=False):
+                    continue
+                facts = _facts(entry.stat(follow_symlinks=False))
+            except OSError as exc:
+                if strict and not isinstance(exc, FileNotFoundError):
+                    raise _scan_error(entry_path, exc, source_id=source_id) from exc
+                continue
+            items.append((entry_path, facts))
+    items.sort(key=lambda item: item[0].as_posix().casefold())
+    return items
+
+
+def _eligible_markdown(root: Path, *, strict: bool = False) -> list[Path]:
     """Return the notes of one source. A symbolic link is never a note, because
     its target can be a restricted file or a file outside the source."""
-    paths: list[Path] = []
-    # pathlib.rglob enters excluded subtrees before this filter runs. Prune
-    # them during os.walk and avoid glob-matcher overhead on every directory.
-    for directory, directories, filenames in os.walk(root):
-        directories[:] = [
-            name
-            for name in directories
-            if not name.startswith(".")
-            and name.casefold() not in {"restricted", ".trash"}
-        ]
-        parent = Path(directory)
-        paths.extend(
-            parent / name
-            for name in filenames
-            if name.casefold().endswith(".md")
-            and not name.startswith(".")
-            and not (parent / name).is_symlink()
+    return [path for path, _facts in _scan_markdown_source(root, strict=strict)]
+
+
+def _row_facts(row: sqlite3.Row) -> _FileFacts:
+    return (int(row["mtime_ns"]), int(row["file_size"]), int(row["ctime_ns"]))
+
+
+def _indexed_file_facts(connection: sqlite3.Connection) -> dict[str, _FileFacts]:
+    return {
+        str(row["path"]): _row_facts(row)
+        for row in connection.execute(
+            "SELECT path, mtime_ns, file_size, ctime_ns FROM documents"
         )
-    return sorted(paths, key=lambda item: item.as_posix().casefold())
+    }
 
 
 def _insert_document(
@@ -333,21 +404,33 @@ def _insert_document(
     chunks: list[MemoryChunk],
     *,
     semantic_dimensions: int,
+    file_facts: _FileFacts,
 ) -> None:
     values = asdict(document)
+    mtime_ns, file_size, ctime_ns = file_facts
     connection.execute(
         """
-        INSERT INTO documents VALUES (
+        INSERT INTO documents (
+            memory_id, source_id, path, title, body, status, root_scope,
+            memory_schema_version, record_type, collection, scope_kind,
+            scope_id, updated, review_after, related_json, aliases_json,
+            identifiers_json, projects_json, repos_json, tools_json,
+            content_hash, mtime_ns, file_size, ctime_ns,
+            artifact_references_json, supersedes_json, superseded_by
+        ) VALUES (
             :memory_id, :source_id, :path, :title, :body, :status, :root_scope,
             :schema_version, :record_type, :collection, :scope_kind, :scope_id,
             :updated, :review_after, :related_json, :aliases_json,
             :identifiers_json, :projects_json, :repos_json, :tools_json,
-            :content_hash, :mtime_ns, :artifact_references_json,
-            :supersedes_json, :superseded_by
+            :content_hash, :mtime_ns, :file_size, :ctime_ns,
+            :artifact_references_json, :supersedes_json, :superseded_by
         )
         """,
         {
             **values,
+            "mtime_ns": mtime_ns,
+            "file_size": file_size,
+            "ctime_ns": ctime_ns,
             "related_json": json.dumps(document.related),
             "aliases_json": json.dumps(document.aliases),
             "identifiers_json": json.dumps(document.identifiers),
@@ -568,7 +651,10 @@ def _build_index(
         unavailable = ", ".join(
             f"{source.source_id}={source.root}" for source in missing
         )
-        raise FileNotFoundError(f"Memory source not found: {unavailable}")
+        raise FileNotFoundError(
+            f"The scanner cannot find memory source: {unavailable}. "
+            "Restore the folder. Then run sync again."
+        )
     settings.state_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(
         settings.state_dir / "index.lock",
@@ -602,17 +688,15 @@ def _build_index(
             # vectors when the embedding provider changes.
             current = None
         eligible_by_source = {
-            source.source_id: _eligible_markdown(source.root)
+            source.source_id: _scan_markdown_source(
+                source.root,
+                source_id=source.source_id,
+            )
             for source in sources
         }
         if current and not force:
             with _connect(current, read_only=True) as connection:
-                existing_mtimes = {
-                    row["path"]: int(row["mtime_ns"])
-                    for row in connection.execute(
-                        "SELECT path, mtime_ns FROM documents"
-                    )
-                }
+                existing_facts = _indexed_file_facts(connection)
                 counts = connection.execute(
                     """
                     SELECT
@@ -620,14 +704,14 @@ def _build_index(
                         (SELECT COUNT(*) FROM chunks) AS chunks
                     """
                 ).fetchone()
-            current_mtimes = {
+            current_facts = {
                 f"{source.source_id}/{path.relative_to(source.root).as_posix()}":
-                    path.stat().st_mtime_ns
+                    facts
                 for source in sources
-                for path in eligible_by_source[source.source_id]
+                for path, facts in eligible_by_source[source.source_id]
             }
             if (
-                current_mtimes == existing_mtimes
+                current_facts == existing_facts
                 and _index_metadata_value(current, "ann_backend")
                 == target_ann_backend
             ):
@@ -651,7 +735,7 @@ def _build_index(
                     "chunks": int(counts["chunks"]),
                     "added": 0,
                     "changed": 0,
-                    "unchanged": len(current_mtimes),
+                    "unchanged": len(current_facts),
                     "removed": 0,
                     "parse_errors": [],
                     "_source_stats": source_stats,
@@ -677,19 +761,15 @@ def _build_index(
                 != target_ann_backend
             )
             existing = {
-                row["path"]: (
-                    row["memory_id"],
-                    row["content_hash"],
-                    row["mtime_ns"],
-                )
+                row["path"]: (row["memory_id"], row["content_hash"], _row_facts(row))
                 for row in connection.execute(
-                    "SELECT path, memory_id, content_hash, mtime_ns FROM documents"
+                    "SELECT path, memory_id, content_hash, mtime_ns, file_size, ctime_ns FROM documents"
                 )
             }
             current_paths = {
                 f"{source.source_id}/{path.relative_to(source.root).as_posix()}"
                 for source in sources
-                for path in eligible_by_source[source.source_id]
+                for path, _facts in eligible_by_source[source.source_id]
             }
             stale_paths = set(existing) - current_paths
             seen: set[str] = set()
@@ -703,24 +783,27 @@ def _build_index(
                 source_unchanged = unchanged
                 source_error_count = len(parse_errors)
                 eligible_paths = eligible_by_source[source.source_id]
-                for path in eligible_paths:
+                for path, facts in eligible_paths:
                     relative = path.relative_to(source.root).as_posix()
                     source_path = f"{source.source_id}/{relative}"
-                    seen.add(source_path)
                     old = existing.get(source_path)
                     if (
                         old
-                        and old[2] == path.stat().st_mtime_ns
+                        and old[2] == facts
                         and not force
                     ):
+                        seen.add(source_path)
                         unchanged += 1
                         continue
                     try:
-                        document = parse_document(
-                            path,
-                            source.root,
-                            source.source_id,
-                        )
+                        document = parse_document(path, source.root, source.source_id)
+                        post_facts = _facts(path.stat())
+                        if post_facts != facts:
+                            # The file changed during parse; re-read once to keep facts consistent.
+                            document = parse_document(path, source.root, source.source_id)
+                            post_facts = _facts(path.stat())
+                    except FileNotFoundError:
+                        continue
                     except (OSError, UnicodeError, ValueError) as exc:
                         parse_errors.append(
                             {
@@ -729,12 +812,16 @@ def _build_index(
                                 "error": str(exc),
                             }
                         )
+                        seen.add(source_path)
                         continue
+                    seen.add(source_path)
                     if old and old[1] == document.content_hash and not force:
-                        if old[2] != document.mtime_ns:
+                        if old[2] != post_facts:
                             connection.execute(
-                                "UPDATE documents SET mtime_ns = ? WHERE path = ?",
-                                (document.mtime_ns, source_path),
+                                "UPDATE documents "
+                                "SET mtime_ns = ?, file_size = ?, ctime_ns = ? "
+                                "WHERE path = ?",
+                                (*post_facts, source_path),
                             )
                         unchanged += 1
                         continue
@@ -779,6 +866,7 @@ def _build_index(
                         document,
                         chunk_document(document, provider),
                         semantic_dimensions=provider.dimensions,
+                        file_facts=post_facts,
                     )
                 source_stats.append(
                     {
@@ -874,6 +962,17 @@ def _publish_index_pointer(settings: Settings, snapshot: Path) -> None:
     os.replace(temporary, settings.pointer_path)
 
 
+def _mark_published_stale(settings: Settings) -> None:
+    from .freshness import publish_markdown_freshness
+
+    published = current_index_path(settings, any_schema=True)
+    if published is not None:
+        try:
+            publish_markdown_freshness(settings, published, stale=True)
+        except OSError:
+            pass
+
+
 def build_index(
     settings: Settings,
     *,
@@ -899,6 +998,7 @@ def build_index(
             publish_pointer=publish_pointer,
         )
     except Exception as exc:
+        _mark_published_stale(settings)
         append_event(
             settings,
             "index",
@@ -916,6 +1016,8 @@ def build_index(
             },
         )
         raise
+    if result.get("parse_errors"):
+        _mark_published_stale(settings)
     source_stats = result.pop("_source_stats")
     lock_wait_ms = result.pop("_lock_wait_ms")
     provider_load_ms = result.pop("_provider_load_ms")
@@ -969,20 +1071,17 @@ class MemoryIndex:
         """Return true when canonical Markdown differs from this snapshot."""
         try:
             current = {
-                f"{source.source_id}/{path.relative_to(source.root).as_posix()}":
-                    path.stat().st_mtime_ns
+                f"{source.source_id}/{path.relative_to(source.root).as_posix()}": facts
                 for source in self.settings.memory_sources
-                for path in _eligible_markdown(source.root)
+                for path, facts in _scan_markdown_source(source.root, source_id=source.source_id)
             }
         except OSError:
             return True
-        with self.connection() as connection:
-            indexed = {
-                str(row["path"]): int(row["mtime_ns"])
-                for row in connection.execute(
-                    "SELECT path, mtime_ns FROM documents"
-                )
-            }
+        try:
+            with self.connection() as connection:
+                indexed = _indexed_file_facts(connection)
+        except sqlite3.OperationalError:
+            return True
         return current != indexed
 
     def sources(self, memory_ids: list[str]) -> dict[str, tuple[str, str, str]]:

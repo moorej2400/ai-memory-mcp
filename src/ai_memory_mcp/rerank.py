@@ -10,6 +10,7 @@ cannot see frontmatter identifiers. The model does not score these items.
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 from collections.abc import Sequence
@@ -24,9 +25,11 @@ from .constants import (
     RERANK_MODEL_MAX_TOKENS as MODEL_MAX_LENGTH,
 )
 from .models import SearchHit
+from .text import query_identifiers, tokenize
 
 RERANKER_CHOICES = ("none", "gte")
 _PIN_PREFIXES = ("exact identifier", "exact phrase")
+_QUOTED_RE = re.compile(r'"[^"\r\n]*"|\u201c[^\u201d\r\n]*\u201d')
 # The first stage adds these hits from note metadata that a text model cannot
 # see: a declared successor of a superseded note, and a linked note of a
 # multi-hop bridge. Such a hit keeps its first-stage position in the window.
@@ -320,10 +323,36 @@ def is_anchored(hit: SearchHit) -> bool:
     return any(reason in ANCHOR_REASONS for reason in hit.reasons)
 
 
+def _is_bare_lookup(query: str) -> bool:
+    """Return True when the query is only an identifier, a quoted phrase, or a short name."""
+    cleaned = query.strip()
+    if not cleaned:
+        return True
+    quoted = _QUOTED_RE.findall(cleaned)
+    outside_quotes = _QUOTED_RE.sub(" ", cleaned)
+    if quoted:
+        return not tokenize(outside_quotes)
+    ids = query_identifiers(outside_quotes)
+    if not ids:
+        return len(tokenize(outside_quotes)) <= 1
+    id_tokens: set[str] = set()
+    for identifier in ids:
+        id_tokens.update(tokenize(identifier))
+    extra_tokens = [token for token in tokenize(outside_quotes) if token not in id_tokens]
+    return not extra_tokens
+
+
+def _order_by_score(hits: list[SearchHit], scores: Sequence[float]) -> list[SearchHit]:
+    return [hit for _, hit in sorted(zip(scores, hits), key=lambda pair: -pair[0])]
+
+
 def document_text(hit: SearchHit) -> str:
     """Return the text that the model scores for one item."""
     if hit.evidence_class == "distilled":
         parts = [hit.title, hit.heading, hit.text]
+    elif "\n" in hit.text:
+        # Multi-line conversation/meeting excerpt already includes speakers and title.
+        parts = [hit.text]
     else:
         author = f"{hit.author_name}: " if hit.author_name else ""
         parts = [f"{author}{hit.text}"]
@@ -350,11 +379,12 @@ def rerank_hits(
 ) -> RerankOutcome:
     """Reorder the top ``depth`` hits with ``reranker`` and cut to ``limit``.
 
-    Pinned hits keep the lead in their original order. Anchored hits keep
-    their first-stage position. The model scores the other hits in the window
-    jointly, and they fill the remaining positions. It does not run for fewer
-    than two such hits. Hits after the window keep their order. A tie keeps
-    the first-stage order.
+    Pinned hits stay ahead of unpinned hits. For a bare lookup, pinned hits
+    keep their first-stage order. When the query has words beyond the
+    identifier and more than one pinned hit matches, the model orders the
+    pinned hits among themselves. Anchored hits keep their first-stage
+    position. The model scores the remaining free hits jointly. Hits after the
+    window keep their order. A tie keeps the first-stage order.
     """
     items = list(hits)
     if isinstance(reranker, NullReranker) or not items or depth < 1:
@@ -364,15 +394,27 @@ def rerank_hits(
     pinned = [hit for hit in window if is_pinned(hit)]
     rest = [hit for hit in window if not is_pinned(hit)]
     free = [hit for hit in rest if not is_anchored(hit)]
+    rank_pinned = len(pinned) > 1 and not _is_bare_lookup(query)
     started = time.perf_counter()
-    scored = len(free) if len(free) > 1 else 0
+    to_score: list[SearchHit] = []
+    if rank_pinned:
+        to_score.extend(pinned)
+    if len(free) > 1:
+        to_score.extend(free)
+    scored = len(to_score)
     if scored:
         scores = _checked_scores(
-            reranker.score(query, [document_text(hit) for hit in free]), scored
+            reranker.score(query, [document_text(hit) for hit in to_score]), scored
         )
-        free = [hit for _, hit in sorted(zip(scores, free), key=lambda pair: -pair[0])]
+        offset = 0
+        if rank_pinned:
+            pinned = _order_by_score(pinned, scores[: len(pinned)])
+            offset = len(pinned)
+        if len(free) > 1:
+            free = _order_by_score(free, scores[offset:])
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
     reordered = iter(free)
     middle = [hit if is_anchored(hit) else next(reordered) for hit in rest]
     ranked = pinned + middle + tail
-    return RerankOutcome(ranked[:limit], bool(scored), scored, len(pinned), latency_ms)
+    fixed_pinned = 0 if rank_pinned else len(pinned)
+    return RerankOutcome(ranked[:limit], bool(scored), scored, fixed_pinned, latency_ms)

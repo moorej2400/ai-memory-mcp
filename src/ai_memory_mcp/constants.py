@@ -50,6 +50,13 @@ RAW_FRESHNESS_CAP = 0.03
 RAW_CHAT_HALF_LIFE_DAYS = 30.0
 RAW_MEETING_HALF_LIFE_DAYS = 90.0
 SELF_ECHO_AUTHORS = ("ai-memory", "ai-memory-bot")
+SELF_ECHO_TEXT_PREFIX = "[ai-memory-bot]"
+# Bounded non-exact raw candidates appended alongside the full note window for reranking.
+RERANK_EXTRA_RAW_MAX = DEFAULT_RESULT_LIMIT
+# Thread excerpt window around a matched message or transcript cue (4 before, 8 after, 2h max gap).
+EXCERPT_WINDOW_BEFORE = 4
+EXCERPT_WINDOW_AFTER = 8
+EXCERPT_MAX_GAP_SECONDS = 7200
 # Feedback is recorded always; ranking adjustment waits for a benchmark gate.
 FEEDBACK_RANKING_ENABLED = False
 FEEDBACK_RELEVANCE_GATE_MIN = 0.45

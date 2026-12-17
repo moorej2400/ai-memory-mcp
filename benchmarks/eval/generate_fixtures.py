@@ -2820,6 +2820,134 @@ NO_ANSWER_CATEGORIES = ("no_answer", "scoped_no_answer")
 SPLIT_PATTERN = ("dev", "holdout", "dev", "dev", "holdout")
 
 
+# Exact fact text required for dev grade-2 targets that have one clear fact.
+# Holdout targets are not modified; the general source-grounding rule applies to all cases.
+DEV_EXPECTED_TEXT: dict[tuple[str, str], str] = {
+    ("exact-identifier-01", "id:hal-dec-idempotency"): "HAL-204",
+    ("exact-identifier-03", "id:mar-dec-conflicts"): "MAR-517",
+    ("exact-identifier-04", "id:tes-dec-schema-v2"): "TES-61",
+    ("exact-identifier-06", "id:cor-plugins"): "COR-77",
+    ("exact-identifier-08", "id:hal-pg-failover"): "HAL-311",
+    ("exact-identifier-09", "id:qui-synonyms"): "QUI-205",
+    ("exact-identifier-11", "id:brm-contracts"): "BRM-902",
+    ("error-string-01", "id:hal-runbook-skew"): "E_LEDGER_SKEW",
+    ("error-string-03", "id:mar-runbook-cursor"): "ERR_SYNC_CURSOR_EXPIRED",
+    ("error-string-04", "id:tes-inc-mistarget"): "TARGETING_KEY_MISSING",
+    ("error-string-08", "id:cor-plugins"): "CORVID_E_PLUGIN_ABI",
+    ("error-string-09", "id:hal-runbook-skew"): "LedgerSkewHigh",
+    ("path-01", "id:proj-halyard-readme"): "services/halyard/config/ledger.toml",
+    ("path-03", "id:proj-marlin-readme"): "scripts/marlin/seed-device.sh",
+    ("path-04", "id:brm-contracts"): "pipelines/bramble/contracts/orders.avsc",
+    ("path-06", "id:qui-synonyms"): "data/synonyms/en.txt",
+    ("path-08", "id:proj-halyard-readme"): "reports/reconciliation/<date>.csv",
+    ("paraphrase-01", "id:hal-dec-idempotency"): "idempotency key",
+    ("paraphrase-03", "id:qui-dec-tokenizer"): "ICU word segmentation",
+    ("paraphrase-06", "id:tes-killswitch"): "under five seconds",
+    ("paraphrase-08", "id:brm-dec-late-data"): "48 hours",
+    ("paraphrase-09", "id:brm-backfill"): "bramble backfill",
+    ("paraphrase-11", "id:dec-secrets-rotation"): "90 days",
+    ("paraphrase-13", "id:hal-pg-failover"): "halyardctl db promote",
+    ("paraphrase-14", "id:qui-relevance"): "boost of 3",
+    ("paraphrase-31", "id:proj-wicket-readme"): "30 days before expiry",
+    ("paraphrase-32", "id:oncall-handbook"): "handover note",
+    ("paraphrase-34", "id:dec-backups-new"): "every quarter",
+    ("multi-hop-01", "id:person-tomas-ibarra"): "@pager-bramble",
+    ("multi-hop-03", "id:team-ledger"): "Monday at 10:00 UTC",
+    ("multi-hop-04", "id:person-lev-haddad"): "Bea Lindqvist",
+    ("multi-hop-06", "id:tool-shipwright"): "shipwright rollback",
+    ("multi-hop-08", "id:person-ines-wolde"): "internal build images",
+    ("multi-hop-09", "id:meeting-2026-11-03"): "read replica",
+    ("multi-hop-25", "id:person-ruth-calder"): "Kofi Mensah",
+    ("multi-hop-26", "id:proj-wicket-readme"): "port 8701",
+    ("multi-hop-27", "id:wkt-dec-tls"): "TLS ends at Wicket",
+    ("multi-hop-28", "id:person-dana-okafor"): "@pager-ledger-primary",
+    ("multi-hop-29", "id:team-mobile"): "Omar Feld",
+    ("superseded-01", "id:dec-queue-v3"): "eventbus-2",
+    ("superseded-03", "id:dec-logs-new"): "14 days",
+    ("superseded-04", "id:dec-logs-new"): "180 days",
+    ("superseded-06", "id:cor-handbook"): "scripts/install-corvid.sh",
+    ("scope-isolation-01", "id:proj-halyard-readme"): "shipwright rollback halyard --to previous",
+    ("scope-isolation-03", "id:proj-marlin-readme"): "scripts/marlin/seed-device.sh --records 500",
+    ("scope-isolation-06", "id:proj-halyard-readme"): "posting_batch_size",
+    ("scope-isolation-08", "id:cor-handbook"): "Ines Wolde",
+    ("same-stem-01", "id:proj-halyard-readme"): "port 8082",
+    ("same-stem-03", "id:proj-marlin-readme"): "15 minutes",
+    ("same-stem-08", "id:mar-changelog"): "five work orders offline",
+    ("same-stem-19", "id:proj-halyard-readme"): "port 8443",
+    ("same-stem-20", "id:proj-quillon-readme"): "QX-4410",
+    ("same-stem-21", "id:proj-marlin-readme"): "external beta ring",
+    ("same-stem-22", "id:proj-wicket-readme"): "HTTP 429",
+    ("section-targeting-01", "id:proj-halyard-readme"): "shipwright rollback halyard --to previous",
+    ("section-targeting-03", "id:proj-halyard-readme"): "LedgerSkewHigh",
+    ("section-targeting-04", "id:proj-halyard-readme"): "correcting posting pair",
+    ("section-targeting-06", "id:proj-tessera-readme"): "90 days",
+    ("section-targeting-08", "id:proj-marlin-readme"): "15 minutes",
+    ("section-targeting-09", "id:proj-halyard-readme"): "500",
+    ("section-targeting-23", "id:proj-wicket-readme"): "internal listener",
+    ("section-targeting-24", "id:mar-release-guide"): "major.minor.patch",
+    ("section-targeting-25", "id:oncall-handbook"): "00:00 and 06:00",
+    ("section-targeting-26", "id:mar-release-guide"): "two days",
+    ("raw-chat-lead-01", "art:m-hal-01"): "02:30 UTC",
+    ("raw-chat-lead-03", "art:m-qui-01"): "3h40m",
+    ("raw-chat-lead-04", "art:m-qui-07"): "CRLF",
+    ("raw-chat-lead-06", "art:m-rel-02"): "December 18",
+    ("raw-chat-lead-08", "art:c-tes-01"): "January 15",
+    ("raw-chat-lead-09", "art:c-brm-03"): "BRM-930",
+    ("raw-chat-lead-23", "art:c-mar-04"): "null file",
+    ("raw-chat-lead-24", "art:m-inc-09"): "down until tomorrow",
+    ("raw-chat-lead-25", "art:c-wkt-05"): "today it only logs",
+    ("raw-chat-lead-26", "art:m-hal-10"): "0.02 percent",
+    ("short-message-01", "art:m-hal-03"): "7443",
+    ("short-message-03", "art:m-qui-03"): "shard 3",
+    ("short-message-04", "art:m-qui-04"): "https://grafana.example.invalid/d/qui-lag-v2",
+    ("short-message-06", "art:m-rel-05"): "https://status.example.invalid/incidents/sync-degraded",
+    ("short-message-17", "art:m-rel-09"): "15s",
+    ("short-message-18", "art:m-wkt-11"): "NAT",
+    ("short-message-18", "id:proj-wicket-readme"): "NAT address",
+    ("short-message-19", "art:m-hal-03"): "7443",
+    ("short-message-20", "art:m-inc-11"): "plugins rebuilt",
+    ("bot-exact-id-01", "art:m-hal-05"): "BLD-55821",
+    ("bot-exact-id-03", "art:m-qui-02"): "QUILLON_MERGE_FACTOR=12",
+    ("bot-exact-id-04", "art:m-rel-01"): "tessera v3.8.2",
+    ("bot-exact-id-06", "art:m-rel-03"): "bramble 2026.11.3",
+    ("scoped-multi-note-01", "id:proj-halyard-readme"): "250",
+    ("scoped-multi-note-02", "id:proj-marlin-readme"): "15 minutes",
+    ("scoped-multi-note-04", "id:tes-runbook-cleanup"): "tessera flags prune --older-than 90d --dry-run",
+    ("scoped-multi-note-04", "id:proj-tessera-readme"): "90 days",
+    ("scoped-multi-note-05", "id:proj-wicket-readme"): "10 second default",
+    ("scoped-multi-note-07", "id:hal-dec-idempotency"): "24 hours",
+    ("scoped-multi-note-10", "id:wkt-inc-cert"): "21 days",
+    ("scoped-multi-note-10", "id:wkt-dec-tls"): "30 days",
+    ("scoped-multi-note-11", "id:mar-storage"): "MIGRATION_GAP",
+    ("scoped-multi-note-11", "id:mar-release-guide"): "release tag",
+    ("scoped-multi-note-13", "id:person-dana-okafor"): "@pager-ledger-primary",
+    ("scoped-multi-note-13", "id:person-lev-haddad"): "@pager-discovery",
+    ("scoped-multi-note-14", "id:team-edge"): "Selma Varga",
+    ("scoped-multi-note-14", "id:oncall-handbook"): "10 minutes",
+    ("scoped-multi-note-16", "id:team-ledger"): "Monday at 10:00 UTC",
+    ("scoped-multi-note-16", "id:team-edge"): "Thursday at 16:00 UTC",
+    ("scoped-multi-note-17", "id:person-tomas-ibarra"): "Aiko Tran",
+    ("scoped-multi-note-17", "id:person-ines-wolde"): "Omar Feld",
+    ("scoped-multi-note-19", "id:proj-quillon-readme"): "defaults to 8",
+    ("scoped-multi-note-20", "id:hal-dec-idempotency"): "24 hours",
+    ("scoped-multi-note-20", "id:hal-changelog"): "Idempotency keys are reused across client retries",
+    ("scoped-multi-note-22", "id:wkt-dec-tls"): "TLS ends at Wicket",
+    ("scoped-multi-note-22", "id:proj-wicket-readme"): "30 days before expiry",
+    ("scoped-multi-note-22", "id:wkt-inc-cert"): "21 days",
+    ("scoped-multi-note-23", "id:brm-dec-late-data"): "48 hours",
+    ("scoped-multi-note-23", "id:brm-backfill"): "bramble backfill",
+    ("scoped-multi-note-23", "id:proj-bramble-readme"): "07:00 UTC",
+    ("scoped-multi-note-25", "id:hal-dec-idempotency"): "24 hours",
+    ("scoped-multi-note-25", "id:hal-runbook-skew"): "20 minutes",
+    ("scoped-multi-note-26", "id:team-edge"): "#wicket-edge",
+    ("scoped-multi-note-26", "id:proj-wicket-readme"): "90 days",
+    ("scoped-multi-note-28", "id:qui-dec-tokenizer"): "15 percent",
+    ("scoped-multi-note-28", "id:qui-relevance"): "k1 = 1.2 and b = 0.75",
+    ("scoped-multi-note-29", "id:cor-handbook"): "scripts/install-corvid.sh",
+    ("scoped-multi-note-29", "id:cor-telemetry"): "CORVID_TELEMETRY=off",
+}
+
+
 def _cases() -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     for category, items in CASES.items():
@@ -2837,7 +2965,18 @@ def _cases() -> dict[str, Any]:
             elif category == "restricted":
                 case["restricted"] = True
             else:
-                case["relevant"] = item["relevant"]
+                targets: list[dict[str, Any]] = []
+                for target in item["relevant"]:
+                    entry = dict(target)
+                    if case["split"] == "dev" and int(entry.get("grade", 0)) >= 2:
+                        target_key = (
+                            f"art:{entry['artifact']}" if "artifact" in entry else f"id:{entry['id']}"
+                        )
+                        expected = DEV_EXPECTED_TEXT.get((case["id"], target_key))
+                        if expected:
+                            entry["expected_text"] = expected
+                    targets.append(entry)
+                case["relevant"] = targets
             for key in ("forbidden", "superseded", "note"):
                 if key in item:
                     case[key] = item[key]

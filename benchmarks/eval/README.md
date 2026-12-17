@@ -196,6 +196,7 @@ That result does not hide the target section at a lower rank.
 The report gives these metrics for each split and each category:
 
 - MRR@10 of the first grade 2 result
+- Rank-1 rate of the first grade 2 result, reported as `rank_1_rate` and `R@1`
 - Recall@5 of grade 2 targets
 - Graded nDCG@10
 - All-targets rate: the share of the cases with two or more grade 2 targets that return all of these targets
@@ -203,19 +204,26 @@ The report gives these metrics for each split and each category:
 - Scope leak count
 - Latency p50 and p95
 
+Full credit requires non-empty body text from the target source, without headings.
+Dev targets with one clear fact also require the exact `expected_text` value on whole-value boundaries.
+Duplicate results keep their real rank positions and earn no extra credit.
+For each scoped case, the runner finds allowed sources directly from fixture files.
+The runner flags every other returned source as a scope leak.
+
 A no-answer case has no target, so it has no ranking metric.
 The runner uses the no-answer cases to find leaks.
 
-The default embedding provider is `hashed`, which gives the same result on each run.
+The default command evaluates the shipping configuration: `model2vec` with `gte`.
 The runner also uses a fixed ranking clock, so freshness scores do not change over time.
-When the `model2vec` model is in the local cache, the command also runs and gates the `model2vec` provider.
-An installation normally uses `model2vec`, so this run shows the ranking that a user gets.
-Use `--skip-model2vec` to skip that run.
-Each baseline file holds one entry for `hashed` and one entry for `model2vec`.
-Use `--write-baseline --embedding-provider model2vec` to record the second entry.
+The gate fails when a requested provider does not run or has no baseline.
+The gate also fails when the shipping configuration does not run or has no baseline.
 
-Use `--reranker gte` to add the second-stage cross-encoder reranker.
-The default value `none` keeps the first-stage order.
+The `--quick` option runs the offline `hashed` check without a reranker.
+The quick output shows that the result is not a release result.
+Each baseline file holds one entry for `hashed` and one entry for `model2vec`.
+The `--write-baseline` option records one entry for the selected `--embedding-provider` and `--reranker`.
+
+Use `--reranker none` to keep the first-stage order.
 The `gte` reranker uses the cached model files that setup downloads.
 The pytest gate uses `none`, so the gate needs no model.
 The run stops with an error when a recall fails or the selected reranker is not available.
@@ -345,7 +353,7 @@ If a change causes a gate failure, do these steps:
 
 ## Run the gate
 
-Run the gate from the repository root:
+Run the release gate with `model2vec` and `gte` from the repository root:
 
 ```bash
 ./.venv/bin/ai-memory-retrieval-eval
@@ -354,22 +362,30 @@ Run the gate from the repository root:
 The command exits with 0 when the gate passes, with 1 when the gate fails, and with 2 when the contract changed.
 The JSON report goes to the ignored `benchmarks/runs/` directory.
 
-Record a new baseline only after an intentional, reviewed change.
-Use the default `hashed` provider:
+Run the quick offline check without a reranker:
 
 ```bash
-./.venv/bin/ai-memory-retrieval-eval --write-baseline --label <commit>
+./.venv/bin/ai-memory-retrieval-eval --quick
+```
+
+This quick check is not a release result.
+
+Record a new baseline only after an intentional, reviewed change.
+Specify the provider and reranker explicitly:
+
+```bash
+./.venv/bin/ai-memory-retrieval-eval --embedding-provider hashed --reranker none --write-baseline --label <commit>
 ```
 
 To record the baseline of the `gte` configuration, add `--reranker gte`:
 
 ```bash
-./.venv/bin/ai-memory-retrieval-eval --reranker gte --write-baseline --label <commit>
+./.venv/bin/ai-memory-retrieval-eval --embedding-provider model2vec --reranker gte --write-baseline --label <commit>
 ```
 
 The command does not write the baseline when the gate fails.
 The command then exits with 1.
-A reranker run without its baseline file gives a warning, but the missing file does not fail the gate.
+A run without a baseline for its provider and reranker fails the gate.
 
 Refresh the lock only after an intentional contract change:
 

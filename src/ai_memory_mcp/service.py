@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.metadata
 import hashlib
 import json
+import os
 import platform
 import sqlite3
 import threading
@@ -666,6 +667,7 @@ class MemoryService:
                     except (OSError, sqlite3.Error, TypeError, ValueError):
                         if not markdown_scope_requested:
                             execution_state.reason_codes.append("semantic_unavailable")
+                excerpt_sources: dict[str, str] = {}
                 response, diagnostics = self._recall(
                     query,
                     source_id=source_id,
@@ -689,16 +691,26 @@ class MemoryService:
                     limit=limit,
                     pinned=pinned,
                     execution_state=execution_state,
+                    excerpt_sources=excerpt_sources,
                 )
                 if diagnostics["route"] in {"exact", "relationship"}:
                     supporting, warnings = self._supporting_artifact_references(response.evidence)
                     for item in response.evidence:
                         item.supporting_artifact_uris = supporting.get(item.memory_id, [])
                     response.warnings.extend(warnings)
+
+                def _sources_with_excerpts(ids: list[str]) -> Sources:
+                    base = pinned.sources(ids)
+                    for aid, extra_text in excerpt_sources.items():
+                        if aid in base:
+                            title, uri, orig = base[aid]
+                            base[aid] = (title, uri, f"{orig}\n{extra_text}")
+                    return base
+
                 self._postprocess_recall_response(
                     response,
                     include_secrets=include_secrets,
-                    sources=pinned.sources,
+                    sources=_sources_with_excerpts if excerpt_sources else pinned.sources,
                 )
                 if pinned.engine is not None and "markdown" in execution_state.completed_providers:
                     if pinned.engine.provider_warning:
@@ -793,6 +805,7 @@ class MemoryService:
         limit: int | None = None,
         pinned: RecallGeneration,
         execution_state: RecallExecutionState,
+        excerpt_sources: dict[str, str] | None = None,
     ) -> tuple[RecallResponse, dict[str, Any]]:
         query = query.strip()
         if not query:
@@ -1099,6 +1112,15 @@ class MemoryService:
                             "Artifact semantic search reached its work budget. "
                             "Raw artifact search remains available."
                         )
+            if artifact_hits and "artifact_unavailable" not in execution_state.reason_codes:
+                artifact_hits, built_sources = pinned.artifact_search.build_excerpts(
+                    artifact_hits,
+                    artifact_scope,
+                    query=query,
+                    self_echo_authors=self.settings.self_echo_authors,
+                )
+                if excerpt_sources is not None:
+                    excerpt_sources.update(built_sources)
         elif use_artifacts and not artifact_available:
             execution_state.reason_codes.append("artifact_unavailable")
             artifact_warning = "Artifact database is not available for this filter."
@@ -1196,16 +1218,18 @@ class MemoryService:
             settings=self.settings,
             now=datetime.now(timezone.utc),
             limit=search_limit,
+            for_rerank=not isinstance(reranker, NullReranker),
         )
         rerank_diagnostics: dict[str, Any] | None = None
         reranker_warning: str | None = None
         if not isinstance(reranker, NullReranker):
+            rerank_depth = max(search_limit, len(packet.results))
             try:
                 outcome = rerank_hits(
                     query,
                     packet.results,
                     reranker,
-                    depth=search_limit,
+                    depth=rerank_depth,
                     limit=requested_limit,
                 )
             except (RerankerUnavailable, OSError) as exc:
@@ -1217,12 +1241,14 @@ class MemoryService:
                     f"Second-stage reranker {reranker.name!r} is not available: "
                     f"{str(exc).rstrip('.')}. Recall uses the first-stage order."
                 )
-                packet.results = list(packet.results)[:requested_limit]
+                packet.results = list(
+                    packet.fallback_results if packet.fallback_results else packet.results
+                )[:requested_limit]
                 rerank_diagnostics = {
                     "reranker": reranker.name,
                     "applied": False,
                     "error": type(exc).__name__,
-                    "depth": search_limit,
+                    "depth": rerank_depth,
                 }
             else:
                 packet.results = outcome.hits
@@ -1231,7 +1257,7 @@ class MemoryService:
                     "applied": outcome.applied,
                     "scored": outcome.scored,
                     "pinned": outcome.pinned,
-                    "depth": search_limit,
+                    "depth": rerank_depth,
                 }
                 artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
         response, diagnostics = self._packet_response(
@@ -1296,7 +1322,6 @@ class MemoryService:
                 source_id=hit.source_id,
                 heading=hit.heading,
                 text=hit.text,
-                score=max(0.0, hit.score),
                 reasons=hit.reasons,
                 evidence_class=hit.evidence_class,
                 artifact_uri=hit.artifact_uri,
@@ -1311,7 +1336,11 @@ class MemoryService:
                 meeting_artifact_uri=hit.meeting_artifact_uri,
                 continuation=hit.continuation,
                 **_slice_fields(hit),
-                supporting_artifact_uris=supporting.get(hit.memory_id, []),
+                supporting_artifact_uris=(
+                    supporting.get(hit.memory_id, [])
+                    if hit.evidence_class == "distilled"
+                    else list(hit.supporting_artifact_uris)
+                ),
             )
             for hit in packet.results
         ]
@@ -1355,6 +1384,7 @@ class MemoryService:
             ),
             {
                 "route": "artifact" if not markdown_used else "search",
+                "evidence_scores": [max(0.0, hit.score) for hit in packet.results],
                 **packet.diagnostics,
             },
         )
@@ -1500,11 +1530,13 @@ class MemoryService:
             "warning_count": len(response.warnings),
         }
         sanitized: list[dict[str, Any]] = []
-        for evidence in response.evidence:
+        scores = response._diagnostics.get("evidence_scores", [])
+        for index, evidence in enumerate(response.evidence):
+            score = float(scores[index]) if index < len(scores) else 0.0
             sanitized.append(
                 {
                     "evidence_class": evidence.evidence_class,
-                    "score": evidence.score,
+                    "score": score,
                     "text_sha256": hashlib.sha256(
                         evidence.text.encode("utf-8")
                     ).hexdigest(),
@@ -1849,15 +1881,19 @@ class MemoryService:
                 )
             except ValueError:
                 generation_consistent = False
+        def _dir_readable(path: Path) -> bool:
+            return path.is_dir() and os.access(path, os.R_OK | os.X_OK)
+
+        primary_available = _dir_readable(self.settings.memory_root)
         return StatusResponse(
             ok=(
                 generation_consistent
-                and self.settings.memory_root.is_dir()
+                and primary_available
             ),
             canonical_memory_root=CanonicalMemoryStatus(
                 source_id=self.settings.primary_source_id,
                 path=str(self.settings.memory_root),
-                available=self.settings.memory_root.is_dir(),
+                available=primary_available,
                 writable=True,
                 authority="canonical-markdown",
             ),
@@ -1865,7 +1901,7 @@ class MemoryService:
                 CanonicalMemoryStatus(
                     source_id=source.source_id,
                     path=str(source.root),
-                    available=source.root.is_dir(),
+                    available=_dir_readable(source.root),
                     writable=False,
                     authority="canonical-markdown",
                 )
@@ -2076,6 +2112,15 @@ class MemoryService:
             constants.GRAPH_DEPTH,
             scope,
         )
+        reasons = ["exact identity"]
+        warnings = self._graph_warnings()
+        successor = self.engine.active_successor(document, scope)
+        if successor is not None:
+            successor_id = str(successor["memory_id"])
+            reasons.append(f"superseded by {successor_id}")
+            warnings.append(
+                f"Note {successor_id} ({successor['path']}) supersedes this note."
+            )
         return RecallResponse(
             intent="exact",
             query=query,
@@ -2085,8 +2130,7 @@ class MemoryService:
                     source_id=str(document["source_id"]),
                     heading="",
                     text=body[:EXACT_NOTE_MAX_CHARACTERS],
-                    score=1.0,
-                    reasons=["exact identity"],
+                    reasons=reasons,
                     continuation=len(body) > EXACT_NOTE_MAX_CHARACTERS,
                 )
             ],
@@ -2101,7 +2145,7 @@ class MemoryService:
                 document,
                 neighbor_packet,
             )[:6],
-            warnings=self._graph_warnings(),
+            warnings=warnings,
         )
 
     def _relationship_response(
@@ -2150,7 +2194,6 @@ class MemoryService:
                     source_id=str(document["source_id"]),
                     heading="",
                     text=body[:ENDPOINT_MAX_CHARACTERS],
-                    score=1.0,
                     reasons=["named relationship endpoint"],
                     continuation=len(body) > ENDPOINT_MAX_CHARACTERS,
                 )

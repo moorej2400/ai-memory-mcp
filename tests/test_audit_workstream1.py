@@ -570,7 +570,6 @@ def test_postprocess_masks_headings_titles_and_relationship_labels() -> None:
                 source_id="core",
                 heading="Token sk_live_1234567890abcdef1234",
                 text="Safe body text",
-                score=0.9,
             )
         ],
         citations=[

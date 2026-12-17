@@ -106,6 +106,7 @@ class SearchHit:
     slice_sha256: str = ""
     line_start: int = 0
     line_end: int = 0
+    supporting_artifact_uris: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -119,6 +120,7 @@ class EvidencePacket:
     diagnostics: dict[str, Any]
     # A note matches the query well. Otherwise, a raw message can lead.
     notes_match: bool = False
+    fallback_results: list[SearchHit] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -153,7 +155,6 @@ class RecallEvidence(CompactOutput):
     source_id: str
     heading: str
     text: str
-    score: float = Field(ge=0.0)
     reasons: list[str] = Field(default_factory=list)
     evidence_class: Literal["distilled", "raw", "burst"] = "distilled"
     artifact_uri: str | None = None

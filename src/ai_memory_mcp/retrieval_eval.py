@@ -47,11 +47,16 @@ from unittest import mock
 
 import yaml
 
+from . import constants
+from .frontmatter import split_frontmatter
+
 SCHEMA_VERSION = 1
 LOCK_NAME = "eval-lock.json"
 BASELINE_NAME = "baseline.json"
 RERANKERS = ("none", "gte")
 BASELINE_PROVIDERS = ("hashed", "model2vec")
+SHIPPING_PROVIDER = "model2vec"
+SHIPPING_RERANKER = constants.DEFAULT_RERANKER
 DEFAULT_TOLERANCE = 0.02
 RESULT_DEPTH = 10
 # Freshness scoring depends on the current time. A fixed ranking clock keeps
@@ -59,6 +64,7 @@ RESULT_DEPTH = 10
 FIXED_CLOCK = datetime(2026, 12, 12, 0, 0, tzinfo=timezone.utc)
 HEADLINE_METRICS = (
     "mrr_at_10",
+    "rank_1_rate",
     "recall_at_5",
     "ndcg_at_10",
     "active_first_rate",
@@ -219,12 +225,26 @@ def load_cases(path: Path) -> dict[str, Any]:
 # World construction
 # ---------------------------------------------------------------------------
 @dataclass(slots=True)
+class FixtureDocument:
+    memory_id: str
+    path: str
+    title: str
+    scalars: dict[str, str]
+    scopes: dict[str, frozenset[str]]
+    body: str
+    sections: dict[str, str]
+    restricted: bool = False
+    superseded_slices: frozenset[str] = frozenset()
+
+
+@dataclass(slots=True)
 class EvalWorld:
     settings: Any
     restricted_ids: set[str]
     restricted_canaries: list[str]
     artifact_by_uri: dict[str, str] = field(default_factory=dict)
     artifact_text: dict[str, str] = field(default_factory=dict)
+    documents: dict[str, FixtureDocument] = field(default_factory=dict)
     corpus: dict[str, int] = field(default_factory=dict)
 
 
@@ -234,12 +254,12 @@ def _is_restricted_path(relative: Path) -> bool:
 
 def _frontmatter_memory_id(path: Path) -> str | None:
     raw = path.read_text(encoding="utf-8-sig")
-    if not raw.startswith("---"):
+    header, _ = split_frontmatter(raw)
+    if header is None:
         return None
     try:
-        header = raw.split("---", 2)[1]
         metadata = yaml.safe_load(header) or {}
-    except (IndexError, yaml.YAMLError):
+    except yaml.YAMLError:
         return None
     value = metadata.get("memory_id") if isinstance(metadata, dict) else None
     return str(value) if value else None
@@ -255,6 +275,107 @@ def _restricted_ids(vault: Path) -> set[str]:
                 found.add(memory_id)
             found.add(f"path:core/{relative.as_posix()}".casefold())
     return found
+
+
+def strip_headings(text: str) -> str:
+    """Remove Markdown heading lines and slice marker lines from ``text``."""
+    return "\n".join(
+        line for line in text.splitlines()
+        if not re.match(r"^\s*(?:#{1,6}\s+|%%\s*slice:.*%%\s*$)", line)
+    ).strip()
+
+
+def _parse_markdown_sections(body: str) -> tuple[dict[str, str], set[str]]:
+    """Parse section text hierarchically and note non-active slice headings."""
+    sections: dict[str, list[str]] = {}
+    active: list[tuple[int, str]] = []
+    superseded: set[str] = set()
+    current = ""
+    for line in body.splitlines():
+        if m := re.match(r"^(#{1,6})\s+(.*?)\s*$", line):
+            level, current = len(m.group(1)), _normalize(m.group(2))
+            while active and active[-1][0] >= level:
+                active.pop()
+            active.append((level, current))
+            sections.setdefault(current, [])
+        elif m := re.match(r"^\s*%%\s*slice:(.*)%%\s*$", line):
+            if re.search(r"\bstatus=(?:superseded|archived)\b", m.group(1), re.I):
+                superseded.add(current)
+        else:
+            for _, name in active:
+                sections[name].append(line)
+    return {k: "\n".join(v) for k, v in sections.items()}, superseded
+
+
+def _norm_scope(value: Any) -> str:
+    return str(value or "").strip().casefold()
+
+
+def _repo_aliases(value: str) -> set[str]:
+    cleaned = _norm_scope(value)
+    aliases = {cleaned} if cleaned else set()
+    if "/" in cleaned:
+        aliases.add(cleaned.rsplit("/", 1)[-1])
+    parts = [p for p in cleaned.split("--") if p] if "--" in cleaned else []
+    if len(parts) >= 2:
+        aliases.update((parts[-1], "/".join(parts[1:])))
+    return aliases
+
+
+def _parse_fixture_documents(vault: Path) -> dict[str, FixtureDocument]:
+    """Parse Markdown notes directly from the vault, independent of production indexing."""
+    def _vals(raw: Any) -> list[str]:
+        items = raw if isinstance(raw, list) else ([raw] if isinstance(raw, str) else [])
+        return [_norm_scope(v) for v in items if _norm_scope(v)]
+
+    documents: dict[str, FixtureDocument] = {}
+    for path in sorted(vault.rglob("*.md")):
+        relative = path.relative_to(vault)
+        header, body = split_frontmatter(path.read_text(encoding="utf-8-sig"))
+        try:
+            loaded = yaml.safe_load(header) if header is not None else {}
+        except yaml.YAMLError:
+            loaded = {}
+        meta = loaded if isinstance(loaded, dict) else {}
+        memory_id = str(meta.get("memory_id") or "").strip()
+        if not memory_id:
+            continue
+        primary = meta.get("primary_scope") if isinstance(meta.get("primary_scope"), dict) else {}
+        scope_kind = _norm_scope(primary.get("kind") or meta.get("scope_kind") or "reference")
+        scope_id = _norm_scope(primary.get("id") or meta.get("scope_id") or "")
+        dirs = [_norm_scope(part) for part in relative.parts[:-1]]
+        path_vals = lambda marker: {dirs[i + 1] for i, p in enumerate(dirs[:-1]) if p == marker and dirs[i + 1]}
+        collect = lambda kinds, keys, marker: (
+            ({scope_id} if scope_kind in kinds and scope_id else set())
+            | {v for k in keys for v in _vals(meta.get(k))}
+        ) or path_vals(marker)
+        scopes = {
+            "project": frozenset(collect(("project",), ("projects", "related_projects"), "projects")),
+            "repository": frozenset(
+                a for v in collect(("repo", "repository"), ("repos", "related_repos"), "repos") for a in _repo_aliases(v)
+            ),
+            "ticket": frozenset(collect(("ticket",), ("identifiers",), "tickets")),
+        }
+        sections, superseded = _parse_markdown_sections(body)
+        documents[memory_id] = FixtureDocument(
+            memory_id=memory_id,
+            path=relative.as_posix(),
+            title=str(meta.get("title") or "").strip(),
+            scalars={
+                "status": _norm_scope(meta.get("status") or "active"),
+                "root_scope": _norm_scope(meta.get("root_scope") or "general"),
+                "record_type": _norm_scope(meta.get("record_type") or meta.get("type") or "note"),
+                "collection": _norm_scope(meta.get("collection") or ""),
+                "scope_kind": scope_kind,
+                "scope_id": scope_id,
+            },
+            scopes=scopes,
+            body=body,
+            sections=sections,
+            restricted=_is_restricted_path(relative),
+            superseded_slices=frozenset(superseded),
+        )
+    return documents
 
 
 def _parsed_batches(payload: dict[str, Any]) -> list[Any]:
@@ -336,6 +457,7 @@ def build_world(
         settings=settings,
         restricted_ids=_restricted_ids(vault_copy),
         restricted_canaries=list(restricted_canaries or []),
+        documents=_parse_fixture_documents(vault_copy),
     )
     with sqlite3.connect(settings.artifact_db) as connection:
         rows = connection.execute(
@@ -401,17 +523,17 @@ def _normalize(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
-def _artifact_matches(world: EvalWorld, uri: str | None, text: str) -> tuple[str, ...]:
+def _artifact_matches(
+    world: EvalWorld,
+    uri: str | None,
+    supporting_uris: Iterable[str] = (),
+) -> tuple[str, ...]:
     matches: list[str] = []
-    if uri and uri in world.artifact_by_uri:
-        matches.append(world.artifact_by_uri[uri])
-    normalized = _normalize(text)
-    for external_id, message in world.artifact_text.items():
-        candidate = _normalize(message)
-        # A burst or a context window can hold several messages. Very short
-        # chit-chat is skipped here because it is a substring of many texts.
-        if len(candidate) >= 12 and candidate in normalized and external_id not in matches:
-            matches.append(external_id)
+    for candidate_uri in (uri, *supporting_uris):
+        if candidate_uri and candidate_uri in world.artifact_by_uri:
+            external_id = world.artifact_by_uri[candidate_uri]
+            if external_id not in matches:
+                matches.append(external_id)
     return tuple(matches)
 
 
@@ -439,7 +561,11 @@ def production_items(world: EvalWorld, response: Any) -> list[RankedItem]:
                 )
             )
             continue
-        matched = _artifact_matches(world, evidence.artifact_uri, evidence.text)
+        matched = _artifact_matches(
+            world,
+            evidence.artifact_uri,
+            getattr(evidence, "supporting_artifact_uris", ()),
+        )
         items.append(
             RankedItem(
                 key=f"art:{evidence.artifact_uri or evidence.memory_id}",
@@ -457,16 +583,104 @@ def _target_key(target: dict[str, Any]) -> str:
     return f"art:{target['artifact']}" if "artifact" in target else f"id:{target['id']}"
 
 
-def _item_grade(item: RankedItem, target: dict[str, Any]) -> int:
+def contains_whole_value(text: str, expected: str) -> bool:
+    """Match ``expected`` on whole-value boundaries (no code/number extensions)."""
+    cleaned = expected.strip()
+    if not cleaned:
+        return True
+    prefix = (
+        (r"(?<![A-Za-z0-9_-])" + (r"(?<!\d\.)" if cleaned[0].isdigit() else ""))
+        if re.match(r"^[A-Za-z0-9_]", cleaned) else ""
+    )
+    suffix = (
+        (r"(?![A-Za-z0-9_-])" + (r"(?!\.\d)" if cleaned[-1].isdigit() else ""))
+        if re.search(r"[A-Za-z0-9_]$", cleaned) else ""
+    )
+    return bool(re.search(f"{prefix}{re.escape(cleaned)}{suffix}", text, re.I))
+
+
+_REDACTION_RE = re.compile(r"\[redacted(?:_[a-z_]+)?\]", re.I)
+_SPEAKER_RE = re.compile(r"^[^:\n]{1,48}:\s+")
+
+
+def _substantive(line: str, source: str) -> bool:
+    return len(line.split()) >= 2 or len(line) >= len(source)
+
+
+def _line_grounded(line: str, source: str) -> bool:
+    """Return True when ``line`` (possibly secret-masked) appears in ``source``."""
+    if not line:
+        return False
+    if line in source:
+        return True
+    if not _REDACTION_RE.search(line):
+        return False
+    parts = [_normalize(p) for p in _REDACTION_RE.split(line) if _normalize(p)]
+    cursor = 0
+    for part in parts:
+        pos = source.find(part, cursor)
+        if pos < 0:
+            return False
+        cursor = pos + len(part)
+    return bool(parts)
+
+
+def _has_real_source_text(item: RankedItem, target: dict[str, Any], world: EvalWorld | None) -> bool:
+    """Require non-empty body text grounded in the target source (fail-closed when ``world`` is given)."""
+    body = strip_headings(item.text)
+    normalized_body = _normalize(body)
+    if not normalized_body:
+        return False
+    if target.get("expected_text") and not contains_whole_value(body, str(target["expected_text"])):
+        return False
+    if world is None:
+        return True
+    lines = [_normalize(line) for line in body.splitlines() if _normalize(line)]
+    if "artifact" in target:
+        source = _normalize(world.artifact_text.get(str(target["artifact"]), ""))
+        if not source:
+            return False
+        if source in normalized_body:
+            return True
+        candidates = [normalized_body, *(_normalize(_SPEAKER_RE.sub("", line, count=1)) for line in body.splitlines() if line.strip())]
+        return any(
+            _substantive(c, source) and _line_grounded(c, source)
+            for c in candidates if c
+        )
+    doc = world.documents.get(str(target["id"]))
+    if doc is None:
+        return False
+    heading = target.get("heading")
+    sec_norm = _normalize(strip_headings(doc.sections.get(_normalize(str(heading)), "") if heading else doc.body))
+    doc_norm = _normalize(strip_headings(doc.body))
+    if not sec_norm:
+        return False
+    if doc.title and len(lines) > 1 and lines[0] == _normalize(doc.title):
+        lines = lines[1:]
+    if not lines or not all(_line_grounded(line, doc_norm) for line in lines):
+        return False
+    return any(_substantive(line, sec_norm) and _line_grounded(line, sec_norm) for line in dict.fromkeys(lines))
+
+
+def _item_grade(
+    item: RankedItem,
+    target: dict[str, Any],
+    world: EvalWorld | None = None,
+) -> int:
     grade = int(target["grade"])
     if "artifact" in target:
-        return grade if target["artifact"] in item.artifact_ids else 0
-    if item.memory_id != target["id"]:
+        return grade if (target["artifact"] in item.artifact_ids and _has_real_source_text(item, target, world)) else 0
+    if item.memory_id != target["id"] or not strip_headings(item.text):
         return 0
     heading = target.get("heading")
-    if heading and grade == 2 and not _contains_section(item, heading):
-        # The right note but the wrong section is useful, not the answer.
-        return 1
+    note_target = {"id": target["id"], "grade": 1}
+    if grade >= 2:
+        if heading and not _contains_section(item, heading):
+            return 1 if _has_real_source_text(item, note_target, world) else 0
+        if not _has_real_source_text(item, target, world):
+            return 1 if (target.get("expected_text") and _has_real_source_text(item, note_target, world)) else 0
+    elif not _has_real_source_text(item, target, world):
+        return 0
     return grade
 
 
@@ -482,13 +696,18 @@ def _gain(grade: int) -> int:
     return 2**grade - 1
 
 
-def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, Any]:
+def grade_ranking(
+    case: dict[str, Any],
+    items: list[RankedItem],
+    world: EvalWorld | None = None,
+) -> dict[str, Any]:
     """Grade one ranked list.
 
-    Each distinct slice takes one rank position. A target can earn credit from
-    more than one slice, but its total gain never exceeds the gain of its own
-    grade. A wrong section of the target note earns grade 1 first. The target
-    section that ranks later still upgrades the target to grade 2.
+    Every returned item takes its real rank position, including duplicates.
+    A target can earn credit from more than one slice, but its total gain never
+    exceeds the gain of its own grade. A wrong section of the target note earns
+    grade 1 first. The target section that ranks later still upgrades the target
+    to grade 2.
     """
     targets = case.get("relevant", [])
     earned: dict[str, int] = {}
@@ -497,23 +716,18 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
     answer_keys = {_target_key(t) for t in targets if int(t["grade"]) >= 2}
     answers_in_5: set[str] = set()
     seen_keys: set[str] = set()
-    position = 0
-    for item in items:
-        if item.key in seen_keys:
-            continue
-        seen_keys.add(item.key)
-        position += 1
-        if position > RESULT_DEPTH:
-            break
+    for position, item in enumerate(items[:RESULT_DEPTH], start=1):
         best_gain = 0
         best_grade = 0
         best_key = ""
-        for target in targets:
-            key = _target_key(target)
-            grade = _item_grade(item, target)
-            gain = _gain(grade) - _gain(earned.get(key, 0))
-            if gain > best_gain:
-                best_gain, best_grade, best_key = gain, grade, key
+        if item.key not in seen_keys:
+            seen_keys.add(item.key)
+            for target in targets:
+                key = _target_key(target)
+                grade = _item_grade(item, target, world)
+                gain = _gain(grade) - _gain(earned.get(key, 0))
+                if gain > best_gain:
+                    best_gain, best_grade, best_key = gain, grade, key
         if best_key:
             earned[best_key] = best_grade
         gains.append(best_gain)
@@ -527,6 +741,7 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
     idcg = sum(g / math.log2(i + 2) for i, g in enumerate(ideal))
     result = {
         "rr": 1.0 / first_answer if first_answer else 0.0,
+        "rank_1": first_answer == 1,
         "answer_rank": first_answer,
         "recall_at_5": len(answers_in_5 & answer_keys) / len(answer_keys) if answer_keys else 0.0,
         "ndcg_at_10": dcg / idcg if idcg else 0.0,
@@ -537,13 +752,7 @@ def grade_ranking(case: dict[str, Any], items: list[RankedItem]) -> dict[str, An
 
 
 def _rank_of(items: list[RankedItem], memory_ids: set[str]) -> int | None:
-    position = 0
-    seen: set[str] = set()
-    for item in items:
-        if item.key in seen:
-            continue
-        seen.add(item.key)
-        position += 1
+    for position, item in enumerate(items[:RESULT_DEPTH], start=1):
         if item.memory_id in memory_ids:
             return position
     return None
@@ -561,6 +770,49 @@ def restricted_leaks(world: EvalWorld, items: list[RankedItem]) -> list[str]:
         ):
             leaks.append(item.memory_id)
     return leaks
+
+
+def allowed_sources_for_scope(world: EvalWorld, scope: dict[str, Any]) -> set[str]:
+    """Compute allowed Markdown memory_ids for ``scope`` directly from fixture files."""
+    primary_source_id = _norm_scope(getattr(world.settings, "primary_source_id", constants.PRIMARY_SOURCE_ID))
+    wanted_source = _norm_scope(scope.get("source_id"))
+    if wanted_source and wanted_source != primary_source_id:
+        return set()
+    wanted_status = _norm_scope(scope.get("status") or "active")
+    scalars = [(k, _norm_scope(scope.get(k))) for k in ("root_scope", "record_type", "collection", "scope_kind", "scope_id") if _norm_scope(scope.get(k))]
+    sets = [(k, _norm_scope(scope.get(k))) for k in ("project", "repository", "ticket") if _norm_scope(scope.get(k))]
+    prefix = str(scope.get("path_prefix") or "").replace("\\", "/").strip("/ ").casefold()
+    prefix = prefix.removeprefix(f"{primary_source_id}/")
+    return {
+        doc.memory_id
+        for doc in world.documents.values()
+        if not doc.restricted
+        and (wanted_status == "all" or doc.scalars["status"] == wanted_status)
+        and all(doc.scalars[k] == v for k, v in scalars)
+        and all(v in doc.scopes[k] for k, v in sets)
+        and (not prefix or doc.path.casefold() in (prefix, f"{prefix}.md") or doc.path.casefold().startswith(f"{prefix}/"))
+    }
+
+
+def scope_leaks_for_case(world: EvalWorld, case: dict[str, Any], items: list[RankedItem]) -> list[str]:
+    """Flag every returned item outside the fixture-defined scope or in ``forbidden``."""
+    forbidden = set(case.get("forbidden", []))
+    scope = case.get("scope") or {}
+    allowed = allowed_sources_for_scope(world, scope) if scope else None
+    wanted_status = _norm_scope(scope.get("status") or "active")
+    leaked: set[str] = set()
+    for item in items[:RESULT_DEPTH]:
+        if item.memory_id in forbidden:
+            leaked.add(item.memory_id)
+        elif allowed is None:
+            continue
+        elif item.key.startswith("art:"):
+            leaked.add(",".join(item.artifact_ids) or item.memory_id or item.key)
+        elif item.memory_id not in allowed:
+            leaked.add(item.memory_id)
+        elif wanted_status == "active" and _normalize(item.heading) in world.documents[item.memory_id].superseded_slices:
+            leaked.add(f"{item.memory_id}#{item.heading}")
+    return sorted(leaked)
 
 
 def _briefing_scopes(world: EvalWorld, cases: list[dict[str, Any]]) -> list[str]:
@@ -750,6 +1002,7 @@ def summarize(rows: list[dict[str, Any]], system: str) -> dict[str, Any]:
         "cases": len(rows),
         "answerable": len(answerable),
         "mrr_at_10": _mean([r["rr"] for r in answerable]),
+        "rank_1_rate": _mean([1.0 if r.get("rank_1") else 0.0 for r in answerable]),
         "recall_at_5": _mean([r["recall_at_5"] for r in answerable]),
         "ndcg_at_10": _mean([r["ndcg_at_10"] for r in answerable]),
         "all_targets_rate": _mean([1.0 if r["all_targets"] else 0.0 for r in multi_note]),
@@ -775,12 +1028,10 @@ def _system_case(
         "restricted_leaks": restricted_leaks(world, items),
     }
     if case.get("relevant"):
-        result.update(grade_ranking(case, items))
-    forbidden = set(case.get("forbidden", []))
-    if forbidden:
-        result["scope_leaks"] = sorted(
-            {item.memory_id for item in items[:RESULT_DEPTH] if item.memory_id in forbidden}
-        )
+        result.update(grade_ranking(case, items, world))
+    leaks = scope_leaks_for_case(world, case, items)
+    if leaks or case.get("scope") or case.get("forbidden"):
+        result["scope_leaks"] = leaks
     superseded = set(case.get("superseded", []))
     if superseded:
         answer_rank = result.get("answer_rank")
@@ -1200,8 +1451,8 @@ def baseline_entry(report: dict[str, Any]) -> dict[str, Any]:
         "categories": {
             name: {
                 key: values["all"][key]
-                for key in ("mrr_at_10", "recall_at_5", "ndcg_at_10", "active_first_rate",
-                            "all_targets_rate", "restricted_leaks", "scope_leaks")
+                for key in ("mrr_at_10", "rank_1_rate", "recall_at_5", "ndcg_at_10",
+                            "active_first_rate", "all_targets_rate", "restricted_leaks", "scope_leaks")
             }
             for name, values in categories.items()
         },
@@ -1264,12 +1515,13 @@ def _fmt(value: Any) -> str:
 
 
 def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -> str:
+    release_note = " [NON-RELEASE CHECK]" if report.get("release_result") is False else ""
     lines = [
         f"Retrieval evaluation ({report['mode']}, provider={report['embedding_provider']}, "
         f"reranker={report.get('reranker', 'none')}, "
-        f"{len(report['cases'])} cases, {report['elapsed_seconds']} s)",
+        f"{len(report['cases'])} cases, {report['elapsed_seconds']} s){release_note}",
         "",
-        f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@5':>8}{'nDCG@10':>9}"
+        f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@1':>8}{'R@5':>8}{'nDCG@10':>9}"
         f"{'all-tgt':>9}{'leaks':>7}"
         f"{'p50 ms':>9}{'p95 ms':>9}",
     ]
@@ -1278,11 +1530,15 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
             values = report["systems"][system][split]
             lines.append(
                 f"{system:<11}{split:<9}{_fmt(values['mrr_at_10']):>8}"
+                f"{_fmt(values.get('rank_1_rate')):>8}"
                 f"{_fmt(values['recall_at_5']):>8}{_fmt(values['ndcg_at_10']):>9}"
                 f"{_fmt(values['all_targets_rate']):>9}{values['restricted_leaks']:>7}"
                 f"{_fmt(values['latency_p50_ms']):>9}{_fmt(values['latency_p95_ms']):>9}"
             )
-    lines.extend(["", f"{'category':<24}{'prod MRR':>9}{'bm25 MRR':>9}{'prod nDCG':>10}{'other':>22}"])
+    lines.extend([
+        "",
+        f"{'category':<24}{'prod MRR':>9}{'prod R@1':>9}{'bm25 MRR':>9}{'prod nDCG':>10}{'other':>22}",
+    ])
     prod_categories = report["systems"]["production"]["categories"]
     bm25_categories = report["systems"]["bm25"]["categories"]
     for name, values in prod_categories.items():
@@ -1298,6 +1554,7 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
             other = f"leaks {prod['restricted_leaks']}"
         lines.append(
             f"{name:<24}{_fmt(prod['mrr_at_10']):>9}"
+            f"{_fmt(prod.get('rank_1_rate')):>9}"
             f"{_fmt(bm25_categories[name]['all']['mrr_at_10']):>9}"
             f"{_fmt(prod['ndcg_at_10']):>10}{other:>22}"
         )
@@ -1336,6 +1593,8 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
     if gate is not None:
         lines.append("")
         lines.append("GATE: " + ("PASS" if gate["passed"] else "FAIL"))
+        if report.get("release_result") is False:
+            lines.append("  NOT A RELEASE RESULT: quick non-release check only (shipping gate needs model2vec + gte).")
         tiers = gate.get("tiers") or {}
         if tiers:
             lines.append(
@@ -1373,12 +1632,19 @@ def secondary_summary(report: dict[str, Any]) -> dict[str, Any]:
     """Keep the headline numbers of an ungated comparison run."""
     return {
         "embedding_provider": report["embedding_provider"],
+        "reranker": report.get("reranker", "none"),
         "systems": {
             system: {split: report["systems"][system][split] for split in (*SPLITS, "all")}
             for system in ("production", "bm25")
         },
         "categories": {
-            name: {split: values[split]["mrr_at_10"] for split in (*SPLITS, "all")}
+            name: {
+                split: {
+                    "mrr_at_10": values[split]["mrr_at_10"],
+                    "rank_1_rate": values[split].get("rank_1_rate"),
+                }
+                for split in (*SPLITS, "all")
+            }
             for name, values in report["systems"]["production"]["categories"].items()
         },
     }
@@ -1387,14 +1653,15 @@ def secondary_summary(report: dict[str, Any]) -> dict[str, Any]:
 def render_secondary(secondary: dict[str, Any]) -> str:
     lines = [
         "",
-        f"Second run (provider={secondary['embedding_provider']}):",
-        f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@5':>8}{'nDCG@10':>9}",
+        f"Second run (provider={secondary['embedding_provider']}, reranker={secondary.get('reranker', 'none')}):",
+        f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@1':>8}{'R@5':>8}{'nDCG@10':>9}",
     ]
     for system in ("production", "bm25"):
         for split in (*SPLITS, "all"):
             values = secondary["systems"][system][split]
             lines.append(
                 f"{system:<11}{split:<9}{_fmt(values['mrr_at_10']):>8}"
+                f"{_fmt(values.get('rank_1_rate')):>8}"
                 f"{_fmt(values['recall_at_5']):>8}{_fmt(values['ndcg_at_10']):>9}"
             )
     return "\n".join(lines)
@@ -1413,47 +1680,19 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--label", default="manual", help="Label for the report file.")
-    parser.add_argument(
-        "--embedding-provider",
-        default="hashed",
-        help="Embedding provider. The default hashed provider is deterministic.",
-    )
-    parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE,
-                        help="Allowed drop of a headline metric below the baseline.")
-    parser.add_argument(
-        "--baseline",
-        type=Path,
-        default=None,
-        help=(
-            "Baseline file. The default is benchmarks/eval/baseline.json without a "
-            "reranker and benchmarks/eval/baseline-<reranker>.json with a reranker."
-        ),
-    )
-    parser.add_argument("--write-baseline", action="store_true",
-                        help="Record the current headline metrics as the baseline.")
-    parser.add_argument("--refresh-lock", action="store_true",
-                        help="Write a new contract lock after an intentional contract change.")
-    parser.add_argument("--output-dir", type=Path, default=None,
-                        help="Directory for the JSON report. The default is benchmarks/runs/.")
+    parser.add_argument("--embedding-provider", default=None, help="Embedding provider. The default is model2vec.")
+    parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE, help="Allowed drop of a headline metric below the baseline.")
+    parser.add_argument("--baseline", type=Path, default=None, help="Baseline file. Defaults to baseline.json or baseline-<reranker>.json.")
+    parser.add_argument("--write-baseline", action="store_true", help="Record the current headline metrics as the baseline.")
+    parser.add_argument("--refresh-lock", action="store_true", help="Write a new contract lock after an intentional contract change.")
+    parser.add_argument("--output-dir", type=Path, default=None, help="Directory for the JSON report. The default is benchmarks/runs/.")
     parser.add_argument("--json", action="store_true", help="Print the full JSON report.")
-    parser.add_argument(
-        "--skip-model2vec",
-        action="store_true",
-        help="Do not run and gate the model2vec provider after the hashed provider.",
-    )
-    parser.add_argument(
-        "--reranker",
-        choices=RERANKERS,
-        default="none",
-        help=(
-            "Second-stage reranker. The default none keeps the first-stage order. "
-            "Use gte to evaluate with the gte second-stage reranker."
-        ),
-    )
+    parser.add_argument("--quick", action="store_true", help="Run the quick offline hashed check without a reranker. This check is not a release result.")
+    parser.add_argument("--skip-model2vec", action="store_true", help="Do not run and gate the model2vec provider after the hashed provider.")
+    parser.add_argument("--reranker", choices=RERANKERS, default=None, help="Second-stage reranker. The default is gte. Use none for first-stage order.")
     parser.add_argument("--cases", type=Path, help="Private mode: graded cases file.")
     parser.add_argument("--vault", type=Path, help="Private mode: Markdown vault directory.")
-    parser.add_argument("--artifact-db", type=Path,
-                        help="Private mode: artifact SQLite database. The command reads a copy.")
+    parser.add_argument("--artifact-db", type=Path, help="Private mode: artifact SQLite database. The command reads a copy.")
     args = parser.parse_args(argv)
 
     root = eval_root()
@@ -1466,66 +1705,58 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Private mode needs both --cases and --vault.")
     if private and args.write_baseline:
         parser.error("Private mode cannot write the public baseline.")
-    if args.write_baseline and args.embedding_provider not in BASELINE_PROVIDERS:
-        parser.error(f"Write a baseline only for {' or '.join(BASELINE_PROVIDERS)}.")
+    if args.quick:
+        if args.write_baseline:
+            parser.error("Do not combine --quick with --write-baseline.")
+        if args.embedding_provider not in (None, "hashed") or args.reranker not in (None, "none"):
+            parser.error("--quick uses hashed embeddings with no reranker. Remove the conflicting flags.")
+        args.embedding_provider, args.reranker, args.skip_model2vec = "hashed", "none", True
+    else:
+        args.embedding_provider = args.embedding_provider or SHIPPING_PROVIDER
+        args.reranker = args.reranker or SHIPPING_RERANKER
+    if args.embedding_provider == "auto":
+        args.embedding_provider = SHIPPING_PROVIDER if model2vec_available() else "hashed"
+    if not private and args.embedding_provider not in BASELINE_PROVIDERS:
+        parser.error(f"Select a supported embedding provider: {', '.join(BASELINE_PROVIDERS)}.")
+
+    fixture_run = lambda provider, digest: run_evaluation(
+        cases_path=root / "cases.json", vault=root / "fixtures" / "vault",
+        artifacts_json=root / "fixtures" / "artifacts.json", embedding_provider=provider,
+        label=args.label, contract_sha256=digest, reranker=args.reranker,
+    )
     try:
         if private:
             report = run_evaluation(
-                cases_path=args.cases,
-                vault=args.vault,
-                artifact_db=args.artifact_db,
-                embedding_provider=args.embedding_provider,
-                label=args.label,
-                mode="private",
-                reranker=args.reranker,
+                cases_path=args.cases, vault=args.vault, artifact_db=args.artifact_db,
+                embedding_provider=args.embedding_provider, label=args.label,
+                mode="private", reranker=args.reranker,
             )
         else:
-            digest = verify_contract(root)
-            report = run_evaluation(
-                cases_path=root / "cases.json",
-                vault=root / "fixtures" / "vault",
-                artifacts_json=root / "fixtures" / "artifacts.json",
-                embedding_provider=args.embedding_provider,
-                label=args.label,
-                contract_sha256=digest,
-                reranker=args.reranker,
-            )
+            report = fixture_run(args.embedding_provider, verify_contract(root))
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    comparison_warning = ""
-    real_embedder_report: dict[str, Any] | None = None
-    if (
-        not private
-        and not args.write_baseline
-        and not args.skip_model2vec
-        and args.embedding_provider == "hashed"
-        and model2vec_available()
-    ):
-        # The hashed provider needs no model, so it gates everywhere. An
-        # installation normally uses model2vec, so that run gates here too.
-        try:
-            real_embedder_report = run_evaluation(
-                cases_path=root / "cases.json",
-                vault=root / "fixtures" / "vault",
-                artifacts_json=root / "fixtures" / "artifacts.json",
-                embedding_provider="model2vec",
-                label=args.label,
-                contract_sha256=report.get("contract_sha256"),
-                reranker=args.reranker,
-            )
-            report["secondary"] = secondary_summary(real_embedder_report)
-        except (RuntimeError, ValueError) as exc:
-            comparison_warning = f"the model2vec comparison run failed: {exc}"
 
+    comparison_failure = ""
+    real_embedder_report: dict[str, Any] | None = None
+    if not private and not args.write_baseline and not args.skip_model2vec and args.embedding_provider == "hashed":
+        if not model2vec_available():
+            comparison_failure = "model2vec: required shipping provider is unavailable"
+        else:
+            try:
+                real_embedder_report = fixture_run("model2vec", report.get("contract_sha256"))
+                report["secondary"] = secondary_summary(real_embedder_report)
+            except (OSError, RuntimeError, ValueError) as exc:
+                comparison_failure = f"model2vec: run failed: {exc}"
+
+    shipping_ran = args.reranker == SHIPPING_RERANKER and (args.embedding_provider == SHIPPING_PROVIDER or real_embedder_report is not None)
+    report["release_result"] = not private and not args.quick and shipping_ran
     baseline_path = args.baseline or root / baseline_name(args.reranker)
     if args.write_baseline:
         # A new baseline replaces the regression reference, so only the
         # absolute rules apply. A failing run never becomes the baseline.
         gate = evaluate_gate(report, None, tolerance=args.tolerance)
-        gate["warnings"] = [
-            item for item in gate["warnings"] if not item.startswith("baseline: no recorded")
-        ]
+        gate["warnings"] = [w for w in gate["warnings"] if not w.startswith("baseline: no recorded")]
         if gate["passed"]:
             write_baseline(baseline_path, report)
             gate["warnings"].append(f"baseline written to {baseline_path}")
@@ -1535,31 +1766,24 @@ def main(argv: list[str] | None = None) -> int:
         gate = evaluate_gate(report, None, tolerance=args.tolerance)
         gate["warnings"].append("private mode compares with BM25 only")
     else:
-        baseline = (
-            json.loads(baseline_path.read_text(encoding="utf-8"))
-            if baseline_path.is_file()
-            else None
-        )
-        gate = evaluate_gate(
-            report,
-            baseline,
-            tolerance=args.tolerance,
-            # The configuration without a reranker must have a baseline. A
-            # reranker baseline exists only after a passing reranker run.
-            require_baseline=(
-                args.embedding_provider in BASELINE_PROVIDERS
-                and args.reranker == "none"
-            ),
-        )
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else None
+        gate = evaluate_gate(report, baseline, tolerance=args.tolerance, require_baseline=True)
         if real_embedder_report is not None:
-            real_gate = evaluate_gate(
-                real_embedder_report, baseline, tolerance=args.tolerance
-            )
+            real_gate = evaluate_gate(real_embedder_report, baseline, tolerance=args.tolerance, require_baseline=True)
             for kind in ("failures", "warnings", "reported"):
                 gate[kind].extend(f"model2vec: {item}" for item in real_gate[kind])
             gate["passed"] = gate["passed"] and real_gate["passed"]
-    if comparison_warning:
-        gate["warnings"].append(comparison_warning)
+    if comparison_failure:
+        gate["failures"].append(comparison_failure)
+        gate["passed"] = False
+    if not report["release_result"] and not private and not args.write_baseline:
+        if not args.quick:
+            gate["failures"].append(
+                f"shipping: release gate requires {SHIPPING_PROVIDER} with {SHIPPING_RERANKER} "
+                "(use --quick for a non-release hashed check)"
+            )
+            gate["passed"] = False
+        gate["warnings"].append("not a release result: run model2vec with gte for the release gate")
     report["gate"] = gate
 
     output_dir = args.output_dir or _runs_dir()

@@ -39,13 +39,18 @@ The `scale` profile can require substantial time and disk space.
 ./.venv/bin/ai-memory-real-world-benchmark --profile scale --repeats 5
 ```
 
-The default provider uses Model2Vec when Model2Vec is available.
+The default configuration matches the shipping installation.
+It uses the `auto` embedding provider, the `gte` reranker, and the `auto` model host.
+The report records the reranker name and the selected device (`cpu`, `mps`, `cuda`, or `none`).
 The runner skips cases that require semantic retrieval when it uses the hashed fallback.
 
 ## Planted facts
 
 The benchmark also asks questions about planted facts.
-A result counts only when the evidence shows the text of the answer.
+A result counts only when evidence has non-empty body text with the whole answer value.
+A longer number or code does not satisfy a shorter value, such as `9410` for `410`.
+Each key-holder room uses a distinct person name.
+Direct latency measurements and serialized MCP latency measurements both include the planted questions.
 The other notes and messages use the words of the questions, but they do not contain the answers.
 
 | Kind | Purpose | Minimum |

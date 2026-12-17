@@ -1,19 +1,23 @@
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
 
 import pytest
 
+from ai_memory_mcp import constants
 from ai_memory_mcp.real_world_benchmark import (
     WorkloadProfile,
     compare_performance,
+    probe_cases,
     run_benchmark,
     write_artifacts,
     write_vault,
     _validate_mcp_packet,
     _process_tree_resident_bytes,
+    _reranker_device,
 )
 
 
@@ -49,6 +53,8 @@ def test_real_world_smoke_profile_uses_memory_recall(tmp_path: Path) -> None:
         tmp_path / "run",
         profile_name="smoke",
         embedding_provider="hashed",
+        reranker="none",
+        model_host="off",
         repeats=1,
     )
     metrics = report["metrics"]
@@ -68,8 +74,10 @@ def test_real_world_smoke_profile_uses_memory_recall(tmp_path: Path) -> None:
     assert metrics["storage_bytes"] > 0
     assert metrics["recall_p95_ms"] >= metrics["recall_p50_ms"] > 0
     assert metrics["mcp_recall_p95_ms"] >= metrics["mcp_recall_p50_ms"] > 0
-    assert metrics["mcp_transport_queries"] == 17
+    assert metrics["mcp_transport_queries"] == 17 + len(probe_cases())
     assert metrics["mcp_quality_validated_queries"] == 17
+    assert metrics["reranker"] == "none"
+    assert metrics["reranker_device"] == "none"
     assert metrics["process_tree_peak_resident_bytes"] > 0
     assert "artifact_vector" in metrics["per_layer_latency_ms"]
     assert "semantic" in metrics["per_layer_latency_ms"]
@@ -121,7 +129,7 @@ def test_serialized_quality_rejects_failed_execution_and_missing_citations():
     with pytest.raises(RuntimeError, match="missed"):
         _validate_mcp_packet(payload, case)
     payload["evidence"] = [RecallEvidence(memory_id="expected", source_id="core", heading="",
-                                          text="Expected evidence", score=.5).model_dump()]
+                                          text="Expected evidence").model_dump()]
     payload["result_kind"] = "ranked"
     with pytest.raises(RuntimeError, match="cite"):
         _validate_mcp_packet(payload, case)
@@ -154,3 +162,80 @@ def test_mcp_benchmark_overrides_ambient_resource_settings(artifact_settings, mo
     loaded = _deserialize_settings(json.loads(config_path.read_text(encoding="utf-8")))
     assert loaded.recall_worker_count == artifact_settings.recall_worker_count
     assert loaded.memory_root == artifact_settings.memory_root
+
+
+@pytest.mark.parametrize(
+    ("text", "error_pattern"),
+    [("", "empty evidence text"), ("Shuts down at 9410 kilopascals.", "expected answer text")],
+)
+def test_mcp_packet_validation_rejects_empty_and_wrong_value_bodies(text: str, error_pattern: str) -> None:
+    from ai_memory_mcp.models import RecallCitation, RecallEvidence, RecallToolResponse
+
+    case = {"id": "val-check", "expected_any": ["rw-machine-0"], "expected_text": "410 kilopascals"}
+    packet = RecallToolResponse(
+        execution="complete", result_kind="ranked", intent="search", query="pressure?",
+        evidence=[RecallEvidence(memory_id="rw-machine-0", source_id="core", heading="Operation", text=text)],
+        citations=[RecallCitation(memory_id="rw-machine-0", title="Falcon pump", path="core/Equipment/Falcon pump.md")],
+    ).model_dump()
+    with pytest.raises(RuntimeError, match=error_pattern):
+        _validate_mcp_packet(packet, case)
+
+
+def test_real_world_benchmark_defaults_to_shipping_configuration() -> None:
+    sig = inspect.signature(run_benchmark)
+    assert sig.parameters["embedding_provider"].default == "auto"
+    assert sig.parameters["reranker"].default == constants.DEFAULT_RERANKER
+    assert sig.parameters["model_host"].default == constants.MODEL_HOST_MODE
+    assert _reranker_device("none") == "none"
+    assert _reranker_device("gte") in ("cpu", "mps", "cuda")
+
+
+def test_real_world_benchmark_checks_supporting_artifact_uris_and_requires_named_source() -> None:
+    from ai_memory_mcp.artifacts.identity import artifact_id, artifact_uri
+    from ai_memory_mcp.models import RecallCitation, RecallEvidence, RecallToolResponse
+    from ai_memory_mcp.real_world_benchmark import SOURCE, SOURCE_INSTANCE, _shows_the_answer
+
+    anchor_id = artifact_id(SOURCE, SOURCE_INSTANCE, "message", "message-0002-000003")
+    target_id = artifact_id(SOURCE, SOURCE_INSTANCE, "message", "target-fruit-link")
+    anchor_uri = artifact_uri("message", anchor_id)
+    target_uri = artifact_uri("message", target_id)
+    case = {
+        "id": "historical-fruit-link",
+        "expected_artifacts": ["message:target-fruit-link"],
+        "expected_text": "https://fruit.example",
+    }
+    text = (
+        "Where can I buy apples for the weekend?\n"
+        "Here is the link to buy the fruit you like: https://fruit.example"
+    )
+    unnamed_ev = RecallEvidence(
+        memory_id=anchor_id,
+        source_id="artifact-synthetic-chat",
+        heading="message",
+        text=text,
+        evidence_class="raw",
+        artifact_uri=anchor_uri,
+    )
+    assert _shows_the_answer([unnamed_ev], case) is False
+    unnamed_packet = RecallToolResponse(
+        execution="complete",
+        result_kind="ranked",
+        intent="search",
+        query="apples link",
+        evidence=[unnamed_ev],
+        citations=[RecallCitation(memory_id=anchor_id, title="Chat", path=anchor_uri)],
+    ).model_dump()
+    with pytest.raises(RuntimeError, match="missed"):
+        _validate_mcp_packet(unnamed_packet, case)
+
+    named_ev = unnamed_ev.model_copy(update={"supporting_artifact_uris": [target_uri]})
+    assert _shows_the_answer([named_ev], case) is True
+    named_packet = RecallToolResponse(
+        execution="complete",
+        result_kind="ranked",
+        intent="search",
+        query="apples link",
+        evidence=[named_ev],
+        citations=[RecallCitation(memory_id=anchor_id, title="Chat", path=anchor_uri)],
+    ).model_dump()
+    _validate_mcp_packet(named_packet, case)

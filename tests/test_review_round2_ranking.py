@@ -105,9 +105,9 @@ def _raw(
 # ---------------------------------------------------------------------------
 # #3: slice identity in grading
 # ---------------------------------------------------------------------------
-def _item(memory_id: str, heading: str = "") -> E.RankedItem:
+def _item(memory_id: str, heading: str = "", text: str = "Supporting body text.") -> E.RankedItem:
     return E.RankedItem(
-        key=E._slice_key(memory_id, heading), memory_id=memory_id, heading=heading, text=""
+        key=E._slice_key(memory_id, heading), memory_id=memory_id, heading=heading, text=text
     )
 
 
@@ -284,6 +284,7 @@ def test_write_baseline_refuses_a_failing_gate(
     baseline_path = tmp_path / "baseline.json"
     code = E.main(
         [
+            "--embedding-provider", "hashed",
             "--write-baseline",
             "--skip-model2vec",
             "--json",
@@ -297,6 +298,7 @@ def test_write_baseline_refuses_a_failing_gate(
     monkeypatch.setattr(E, "run_evaluation", lambda **kwargs: _report())
     code = E.main(
         [
+            "--embedding-provider", "hashed",
             "--write-baseline",
             "--skip-model2vec",
             "--json",

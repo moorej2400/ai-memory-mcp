@@ -334,6 +334,79 @@ def test_service_falls_back_when_the_reranker_is_unavailable(
     ]
 
 
+@pytest.mark.parametrize(
+    ("query", "reason"),
+    [
+        ("How did we resolve PAY-311?", "exact identifier: PAY-311"),
+        ('Who owns "exact phrase"?', "exact phrase"),
+    ],
+)
+def test_question_with_repeated_pinned_match_reranks_pinned_hits(
+    query: str, reason: str
+) -> None:
+    hits = [
+        _hit("decoy1", "PAY-311 exact phrase: still investigating.", reasons=[reason]),
+        _hit("decoy2", "PAY-311 exact phrase: waiting on logs.", reasons=[reason]),
+        _hit("answer", "PAY-311 exact phrase resolved with kiwi pool size 80.", reasons=[reason]),
+        _hit("other", "kiwi kiwi kiwi unrelated note without match"),
+    ]
+    outcome = rerank_hits(
+        query,
+        hits,
+        KeywordReranker("kiwi"),
+        depth=20,
+        limit=4,
+    )
+    # Pinned matches are reranked among themselves and stay ahead of unpinned hits.
+    assert [hit.memory_id for hit in outcome.hits] == [
+        "mem-answer",
+        "mem-decoy1",
+        "mem-decoy2",
+        "mem-other",
+    ]
+    assert outcome.applied is True
+    assert outcome.scored == 3
+    assert outcome.pinned == 0
+
+
+@pytest.mark.parametrize("query", ("PAY-311", '"exact phrase"', '"PAY-311 update"', "Relay"))
+def test_bare_lookup_keeps_pinned_order(query: str) -> None:
+    hits = [
+        _hit("first", "PAY-311 update: first", reasons=["exact identifier: PAY-311"]),
+        _hit("second", "PAY-311 update: kiwi kiwi", reasons=["exact identifier: PAY-311"]),
+    ]
+    outcome = rerank_hits(query, hits, KeywordReranker("kiwi"), depth=20, limit=2)
+    assert [hit.memory_id for hit in outcome.hits] == ["mem-first", "mem-second"]
+    assert outcome.applied is False
+    assert outcome.pinned == 2
+
+
+def test_identifier_with_extra_word_without_query_identifiers_is_not_bare_lookup() -> None:
+    hits = [
+        _hit("first", "ERR_SYNC_CURSOR_EXPIRED log entry", reasons=["exact identifier: ERR_SYNC_CURSOR_EXPIRED"]),
+        _hit("second", "ERR_SYNC_CURSOR_EXPIRED kiwi fix", reasons=["exact identifier: ERR_SYNC_CURSOR_EXPIRED"]),
+    ]
+    outcome = rerank_hits(
+        "ERR_SYNC_CURSOR_EXPIRED fix", hits, KeywordReranker("kiwi"), depth=20, limit=2
+    )
+    assert [hit.memory_id for hit in outcome.hits] == ["mem-second", "mem-first"]
+    assert outcome.applied is True
+
+
+def test_public_evidence_omits_score_while_diagnostics_keeps_it(
+    service_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = KeywordReranker("kiwi")
+    monkeypatch.setattr(MemoryService, "_reranker", lambda self: fake)
+    response = MemoryService(service_settings).recall(
+        "schedule for the harbor crane", limit=2
+    )
+    payload = response.model_dump(mode="json")
+    assert len(payload["evidence"]) == 2
+    assert all("score" not in item for item in payload["evidence"])
+    assert len(response._diagnostics["evidence_scores"]) == 2
+
+
 def test_missing_sentence_transformers_raises_reranker_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
 

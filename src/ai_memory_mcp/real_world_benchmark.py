@@ -22,7 +22,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from .ann import tie_aware_candidate_recall_at_k
-from .artifacts.identity import artifact_id
+from .artifacts.identity import artifact_id, parse_artifact_uri
 from .artifacts.ingest import ingest_artifact_batch, read_artifact_batch
 from .artifacts.models import ArtifactScope
 from .artifacts.models import ArtifactBatchManifest, ArtifactEvent, ParsedArtifactBatch
@@ -31,6 +31,8 @@ from .artifacts.vector_index import search_artifact_vectors
 from . import constants
 from .config import Settings
 from .recall_worker import _serialize_settings
+from .rerank import _selected_device_and_kwargs
+from .retrieval_eval import contains_whole_value, strip_headings
 from .service import MemoryService
 from .models import RecallToolResponse, SyncJobResponse
 
@@ -216,6 +218,7 @@ _SITES = (
     "Quorn", "Ripley", "Selby", "Thirsk", "Upton", "Verwood", "Wetherby", "Yarrow",
 )
 _ROOMS = ("archive", "bakery", "chapel", "darkroom", "foundry", "greenhouse")
+_KEY_HOLDERS = ("Avery", "Bram", "Celine", "Dario", "Eleni", "Farah")
 
 
 def _probe_notes() -> dict[str, str]:
@@ -269,6 +272,7 @@ def probe_cases() -> list[dict[str, Any]]:
             "kind": "late-text",
         })
     for index, site in enumerate(_SITES):
+        station = f"Station {chr(65 + index)}{index + 3}"
         cases.append({
             "id": f"linked-note-{index}",
             "query": f"What is the valve code of the station that supplies water to the {site} site?",
@@ -281,6 +285,7 @@ def probe_cases() -> list[dict[str, Any]]:
             "query": f"Where does the {site} water supply come from?",
             "scope": {"path_prefix": "Sites"},
             "expected_any": [f"rw-site-{index}"],
+            "expected_text": station,
             "forbidden": [f"rw-closed-site-{item}" for item in range(len(_SITES))],
             "kind": "folder",
         })
@@ -289,7 +294,7 @@ def probe_cases() -> list[dict[str, Any]]:
             "id": f"chat-fact-{index}",
             "query": f"Who has the spare key for the {room}?",
             "expected_artifacts": [f"message:probe-message-{index}"],
-            "expected_text": f"desk {301 + 13 * index}",
+            "expected_text": _KEY_HOLDERS[index],
             "kind": "chat-fact",
         })
     return cases
@@ -422,7 +427,10 @@ def _artifact_records(profile: WorkloadProfile) -> Iterable[dict[str, Any]]:
             if conversation_index == 0 and message_index % 3 == 1 and message_index // 3 < len(_ROOMS):
                 probe = message_index // 3
                 external_id = f"probe-message-{probe}"
-                text = f"fyi the spare key for the {_ROOMS[probe]} is with Robin at desk {301 + 13 * probe}"
+                text = (
+                    f"fyi the spare key for the {_ROOMS[probe]} is with "
+                    f"{_KEY_HOLDERS[probe]} at desk {301 + 13 * probe}"
+                )
             elif message_index % 11 == 5:
                 text = f"did anyone lock the {_ROOMS[message_index % len(_ROOMS)]} last night? I lost my key"
             if conversation_index == 2 and message_index == 2:
@@ -539,14 +547,35 @@ def _expected_ids(case: dict[str, Any]) -> set[str]:
     return expected
 
 
+def _item_has_answer(text: str, expected_text: str = "") -> bool:
+    body = strip_headings(text)
+    return bool(body) and (not expected_text or contains_whole_value(body, expected_text))
+
+
+def _item_named_ids(item: Any) -> set[str]:
+    ids: set[str] = set()
+    if getattr(item, "memory_id", None):
+        ids.add(str(item.memory_id))
+    uris = [getattr(item, "artifact_uri", None)]
+    if getattr(item, "evidence_class", None) != "distilled":
+        uris.extend(getattr(item, "supporting_artifact_uris", ()) or ())
+    for uri in uris:
+        if isinstance(uri, str) and uri.startswith("artifact://"):
+            try:
+                ids.add(parse_artifact_uri(uri)[1])
+            except ValueError:
+                pass
+    return ids
+
+
 def _shows_the_answer(evidence: Iterable[Any], case: dict[str, Any]) -> bool:
     """Return True when an expected result shows the answer and nothing leaks."""
     items = list(evidence)
-    if {item.memory_id for item in items} & set(case.get("forbidden", [])):
+    if {ident for item in items for ident in _item_named_ids(item)} & set(case.get("forbidden", [])):
         return False
     expected = _expected_ids(case)
     answer = case.get("expected_text", "")
-    return any(item.memory_id in expected and answer in item.text for item in items)
+    return any(bool(_item_named_ids(item) & expected) and _item_has_answer(item.text, answer) for item in items)
 
 
 def compare_performance(
@@ -608,18 +637,32 @@ def _mcp_server_parameters(
 def _validate_mcp_packet(payload: dict[str, Any], case: dict[str, Any]) -> None:
     packet = RecallToolResponse.model_validate(payload)
     if packet.execution != "complete":
-        raise RuntimeError(f"MCP execution was incomplete for {case['id']}: {packet.reason_codes}")
-    returned = {item.memory_id for item in packet.evidence[:5]}
+        raise RuntimeError(f"MCP returned an incomplete result for {case['id']}: {packet.reason_codes}")
+    top_items = packet.evidence[:5]
+    returned = {ident for item in top_items for ident in _item_named_ids(item)}
     expected = _expected_ids(case)
     if expected and not expected & returned:
         raise RuntimeError(f"MCP missed the expected source for {case['id']}.")
     if returned & set(case.get("forbidden", [])):
         raise RuntimeError(f"MCP returned an excluded source for {case['id']}.")
+    if expected:
+        expected_items = [item for item in top_items if _item_named_ids(item) & expected]
+        if not any(strip_headings(item.text) for item in expected_items):
+            raise RuntimeError(f"MCP returned empty evidence text for {case['id']}.")
+        expected_text = case.get("expected_text", "")
+        if expected_text and not any(_item_has_answer(item.text, expected_text) for item in expected_items):
+            raise RuntimeError(f"MCP omitted the expected answer text for {case['id']}.")
     if case.get("expected_path") and not any(
         item.path.endswith(case["expected_path"]) for item in packet.citations
     ):
         raise RuntimeError(f"MCP returned an incorrect citation for {case['id']}.")
-    if expected and not any(item.memory_id in expected for item in packet.citations):
+    cited_ids = {item.memory_id for item in packet.citations} | {
+        ident
+        for item in top_items
+        if item.memory_id in {c.memory_id for c in packet.citations}
+        for ident in _item_named_ids(item)
+    }
+    if expected and not (expected & cited_ids):
         raise RuntimeError(f"MCP did not cite the expected source for {case['id']}.")
     if case.get("expected_warning") and not any(
         case["expected_warning"].casefold() in warning.casefold() for warning in packet.warnings
@@ -640,16 +683,28 @@ def _process_tree_resident_bytes() -> int:
     return total
 
 
-def _mcp_latencies(settings: Settings, cases: list[dict[str, Any]], repeats: int = 1) -> dict[str, Any]:
+def _reranker_device(reranker: str) -> str:
+    return "none" if reranker == "none" else (_selected_device_and_kwargs(None)[0] or "cpu")
+
+
+def _mcp_latencies(
+    settings: Settings,
+    cases: list[dict[str, Any]],
+    repeats: int = 1,
+    *,
+    probe_queries: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Measure serialized stdio requests through the supervised worker boundary."""
 
     async def measure() -> dict[str, Any]:
         parameters = _mcp_server_parameters(settings)
         values: list[float] = []
+        validated_count = 0
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
-                async def recall(case):
+                async def recall(case: dict[str, Any], *, validate: bool = True) -> None:
+                    nonlocal validated_count
                     arguments = {
                         "query": case["query"],
                         "limit": 5,
@@ -662,10 +717,20 @@ def _mcp_latencies(settings: Settings, cases: list[dict[str, Any]], repeats: int
                         raise RuntimeError(
                             "The serialized MCP benchmark request failed."
                         )
-                    _validate_mcp_packet(result.structuredContent, case)
+                    if validate:
+                        _validate_mcp_packet(result.structuredContent, case)
+                        validated_count += 1
+                    else:
+                        packet = RecallToolResponse.model_validate(result.structuredContent)
+                        if packet.execution != "complete":
+                            raise RuntimeError(
+                                f"MCP returned an incomplete result for {case['id']}: {packet.reason_codes}"
+                            )
                 for _ in range(repeats):
                     for case in cases:
                         await recall(case)
+                for case in probe_queries or ():
+                    await recall(case, validate=False)
                 # Exercise the real pool with overlapping accepted requests. These
                 # calls use the same quality checks as sequential cold/warm calls.
                 await asyncio.gather(*(recall(case) for case in cases[:settings.recall_worker_count]))
@@ -719,7 +784,7 @@ def _mcp_latencies(settings: Settings, cases: list[dict[str, Any]], repeats: int
                 refreshed = await session.call_tool("memory_recall", arguments)
                 _validate_mcp_packet(refreshed.structuredContent, intake_case)
                 intake_ms = (time.perf_counter() - intake_started) * 1000
-        return {"latencies_ms": values, "validated_queries": len(values),
+        return {"latencies_ms": values, "validated_queries": validated_count,
                 "active_intake_checks": 3, "active_intake_refresh_ms": intake_ms}
 
     stop = threading.Event()
@@ -751,6 +816,8 @@ def run_benchmark(
     *,
     profile_name: str = "standard",
     embedding_provider: str = "auto",
+    reranker: str = constants.DEFAULT_RERANKER,
+    model_host: str = constants.MODEL_HOST_MODE,
     repeats: int = 3,
     enforce_quality: bool = True,
     baseline_path: Path | None = None,
@@ -774,6 +841,8 @@ def run_benchmark(
         artifact_objects_dir=run_dir / "objects",
         artifact_backup_dir=run_dir / "backups",
         query_log_content=query_log_content,
+        reranker=reranker,
+        model_host=model_host,
     )
 
     started = time.perf_counter()
@@ -857,7 +926,12 @@ def run_benchmark(
                 # Recall returns evidence, not a verdict. This case checks only leaks.
                 passed, rank = True, None
             else:
-                ranks = [returned.index(value) + 1 for value in expected if value in returned]
+                expected_text = case.get("expected_text", "")
+                ranks = [
+                    index
+                    for index, item in enumerate(packet.evidence, start=1)
+                    if (_item_named_ids(item) & expected) and _item_has_answer(item.text, expected_text)
+                ]
                 rank = min(ranks) if ranks else None
                 passed = rank is not None and rank <= 5
                 recall_at_5 += int(passed)
@@ -903,14 +977,18 @@ def run_benchmark(
 
     probe_results: dict[str, list[bool]] = defaultdict(list)
     probe_latencies: list[float] = []
-    for case in probe_cases():
+    probes = probe_cases()
+    for case in probes:
         started = time.perf_counter()
         packet = service.recall(case["query"], limit=5, **case.get("scope", {}))
-        probe_latencies.append((time.perf_counter() - started) * 1000)
+        elapsed = (time.perf_counter() - started) * 1000
+        probe_latencies.append(elapsed)
+        latencies.append(elapsed)
         probe_results[case["kind"]].append(_shows_the_answer(packet.evidence, case))
 
-    mcp_measurement = _mcp_latencies(settings, cases, repeats)
+    mcp_measurement = _mcp_latencies(settings, cases, repeats, probe_queries=probes)
     mcp_latencies = mcp_measurement["latencies_ms"]
+    reranker_device = _reranker_device(settings.reranker)
 
     metrics = {
         "profile": profile_name,
@@ -918,7 +996,8 @@ def run_benchmark(
         "embedding_model": status.index.embedding_model,
         "embedding_dimensions": status.index.semantic_dimensions,
         "ann_backend": status.artifact_vector.ann_backend,
-        "reranker": "none",
+        "reranker": settings.reranker,
+        "reranker_device": reranker_device,
         "ann_candidate_recall_at_10": (
             statistics.mean(ann_recall_values) if ann_recall_values else 1.0
         ),
@@ -1088,6 +1167,11 @@ def main() -> None:
         default="standard",
     )
     parser.add_argument("--embedding-provider", default="auto")
+    parser.add_argument(
+        "--reranker",
+        choices=("none", "gte"),
+        default=constants.DEFAULT_RERANKER,
+    )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--baseline", type=Path)
@@ -1102,6 +1186,7 @@ def main() -> None:
             output,
             profile_name=args.profile,
             embedding_provider=args.embedding_provider,
+            reranker=args.reranker,
             repeats=args.repeats,
             enforce_quality=not args.no_quality_gate,
             baseline_path=args.baseline,

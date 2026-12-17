@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .artifacts.models import ArtifactSearchHit
+from .artifacts.search import is_self_echo as _is_self_echo_row, parse_utc as _parse_utc
 
 from . import constants
 from .config import Settings
@@ -29,6 +30,7 @@ from .constants import (
     RAW_FRESHNESS_CAP,
     RAW_LEAD_MIN_COVERAGE,
     RAW_MEETING_HALF_LIFE_DAYS,
+    RERANK_EXTRA_RAW_MAX,
     REVIEW_OVERDUE_PENALTY,
     RRF_K as MIXED_RRF_K,
     SEMANTIC_COVERAGE_MIN,
@@ -99,11 +101,6 @@ STOPWORDS = {
 }
 
 MAX_FUSION_SLICES_PER_DOC = 16
-_BOT_QUERY_RE = re.compile(
-    r"\b(?:bots?|ai-memory(?:-bot)?)\b",
-    re.IGNORECASE,
-)
-_SELF_ECHO_TEXT_PREFIX = "[ai-memory-bot]"
 SHORT_BURST_MIN_CHARACTERS = 30
 _INFORMATIVE_SHORT_RE = re.compile(
     r"https?://|www\.|\d"
@@ -247,18 +244,10 @@ def _raw_exact_reason(query: str, hit: ArtifactSearchHit) -> str | None:
 def _is_bot_self_echo(
     hit: SearchHit | ArtifactSearchHit,
     query: str,
-    self_echo_authors: tuple[str, ...] = ("ai-memory", "ai-memory-bot"),
+    self_echo_authors: tuple[str, ...] = constants.SELF_ECHO_AUTHORS,
 ) -> bool:
     """Match only this server's own echoes, not human or CI bot accounts."""
-    if _BOT_QUERY_RE.search(query):
-        return False
-    author = (hit.author_name or "").strip().strip("[]()").casefold()
-    markers = {marker.strip().casefold() for marker in self_echo_authors}
-    text_stripped = (hit.text or "").lstrip().casefold()
-    return bool(
-        (author and author in markers)
-        or text_stripped.startswith(_SELF_ECHO_TEXT_PREFIX)
-    )
+    return _is_self_echo_row(hit.author_name, hit.text, query, self_echo_authors)
 
 
 def _is_low_information_burst(text: str) -> bool:
@@ -275,7 +264,7 @@ def _deduplicate_raw_hits(hits: list[SearchHit]) -> list[SearchHit]:
     seen: set[tuple[str, str]] = set()
     deduped: list[SearchHit] = []
     for hit in hits:
-        norm_text = " ".join(hit.text.split()).casefold()[:160]
+        norm_text = " ".join(hit.text.split()).casefold()
         dedup_key = (
             (norm_text, hit.parent_artifact_uri or hit.artifact_uri or hit.memory_id)
             if norm_text
@@ -286,6 +275,40 @@ def _deduplicate_raw_hits(hits: list[SearchHit]) -> list[SearchHit]:
         seen.add(dedup_key)
         deduped.append(hit)
     return deduped
+
+
+def _raw_rerank_candidate(hit: SearchHit) -> bool:
+    """Return True when a raw hit is strong enough to share the rerank window."""
+    return (
+        _has_exact_raw_reason(hit)
+        or hit.signals.get("query_coverage", 0.0) > 0.0
+        or hit.signals.get("artifact-fts", 0.0) > 0.0
+        or hit.signals.get("artifact-vector", 0.0) >= SEMANTIC_MARGIN_MIN
+    )
+
+
+def _append_raw_for_rerank(
+    distilled: list[SearchHit],
+    ordered_raw: list[SearchHit],
+    exact_raw: list[SearchHit],
+    exact_leaders: list[SearchHit],
+    limit: int,
+) -> list[SearchHit]:
+    """Keep the full note window, all exact raw hits (up to limit), and bounded non-exact raw."""
+    notes = distilled[:limit]
+    kept_exact = exact_raw[:limit]
+    leader_ids = {id(hit) for hit in exact_leaders}
+    ahead = [hit for hit in kept_exact if id(hit) in leader_ids]
+    rest_exact = [hit for hit in kept_exact if id(hit) not in leader_ids]
+    non_exact = [hit for hit in ordered_raw if not _has_exact_raw_reason(hit)]
+    qualified = [hit for hit in non_exact if _raw_rerank_candidate(hit)]
+    non_exact_budget = max(RERANK_EXTRA_RAW_MAX, limit - len(notes) - len(kept_exact))
+    extras = qualified[:non_exact_budget]
+    deficit = limit - len(notes) - len(kept_exact) - len(extras)
+    if deficit > 0:
+        seen = {id(hit) for hit in extras}
+        extras.extend([hit for hit in non_exact if id(hit) not in seen][:deficit])
+    return ahead + notes + rest_exact + extras
 
 
 def _coverage_terms(query: str) -> set[str]:
@@ -376,6 +399,7 @@ def merge_artifact_evidence(
     settings: Settings,
     now: datetime,
     limit: int,
+    for_rerank: bool = False,
 ) -> EvidencePacket:
     """Fuse distilled and raw rankings with tiered two-band recall."""
     if not artifact_hits and markdown_packet is not None:
@@ -437,6 +461,7 @@ def merge_artifact_evidence(
             segment_end=raw.segment_end,
             meeting_artifact_uri=raw.meeting_artifact_uri,
             continuation=raw.continuation,
+            supporting_artifact_uris=list(raw.supporting_artifact_uris),
         )
         existing = raw_combined.get(raw.artifact_uri)
         records_by_uri.setdefault(raw.artifact_uri, []).append(raw)
@@ -495,6 +520,9 @@ def merge_artifact_evidence(
         winner.segment_end = shown.segment_end
         winner.meeting_artifact_uri = shown.meeting_artifact_uri
         winner.continuation = shown.continuation
+        winner.supporting_artifact_uris = list(
+            dict.fromkeys(s for s in shown.supporting_artifact_uris if s != uri)
+        )
 
     artifact_fusion_ms = round(
         (time.perf_counter() - fusion_started) * 1000,
@@ -546,6 +574,7 @@ def merge_artifact_evidence(
         reverse=True,
     )
     deduped_raw = _deduplicate_raw_hits(sorted_raw)
+    first_stage_ranked: list[SearchHit] | None = None
 
     if markdown_packet is None:
         ranked = deduped_raw[:limit]
@@ -581,27 +610,27 @@ def merge_artifact_evidence(
             return hit.signals.get("query_coverage", 0.0)
 
         top_note_coverage = coverage(distilled_hits[0]) if distilled_hits else 0.0
+        exact_leaders: list[SearchHit] = []
         if exact_raw and distilled_exact:
             # Both a note and a message match exactly. The note keeps the
             # lead unless a message matches more of the query, or the
             # query asks for messages and the message shares a topic term.
-            leaders = [
+            exact_leaders = [
                 hit
                 for hit in exact_raw
                 if coverage(hit) > top_note_coverage
                 or (trigger_reason == "intent" and coverage(hit) > 0.0)
             ]
-            others = [hit for hit in exact_raw if hit not in leaders]
+            others = [hit for hit in exact_raw if hit not in exact_leaders]
             ranked = (
-                leaders[:limit]
+                exact_leaders[:limit]
                 + distilled_hits[:1]
                 + others[: max(0, limit - 1)]
                 + distilled_hits[1:]
-            )[:limit]
+            )
         elif exact_raw:
-            lead_exact = exact_raw[:limit]
-            remaining = max(0, limit - len(lead_exact))
-            ranked = (lead_exact + distilled_hits[:remaining])[:limit]
+            exact_leaders = exact_raw[:limit]
+            ranked = exact_raw[:limit] + distilled_hits[:limit]
         elif not distilled_hits:
             ranked = ordered_raw[:limit]
         else:
@@ -661,7 +690,19 @@ def merge_artifact_evidence(
                 ranked = (
                     distilled_hits[:1] + followers + distilled_hits[1:limit] + weak
                 )
-            ranked = ranked[:limit]
+        if distilled_hits and ordered_raw:
+            seen_raw = {id(hit) for hit in ranked}
+            extra_raw = [hit for hit in ordered_raw if id(hit) not in seen_raw]
+            if extra_raw and len(ranked) < limit:
+                ranked = ranked + extra_raw[: limit - len(ranked)]
+            first_stage = ranked[:limit]
+            if for_rerank:
+                first_stage_ranked = first_stage
+                ranked = _append_raw_for_rerank(
+                    distilled_hits, ordered_raw, exact_raw, exact_leaders, limit
+                )
+            else:
+                ranked = first_stage
     plan = (
         copy.deepcopy(markdown_packet.plan)
         if markdown_packet is not None
@@ -706,7 +747,7 @@ def merge_artifact_evidence(
             ),
         }
     )
-    for hit in ranked:
+    for hit in (*ranked, *(first_stage_ranked or ())):
         # The ranking uses the raw record of an artifact. The result names the
         # class of the record that gave the shown title and text.
         shown = raw_by_uri.get(hit.artifact_uri or "")
@@ -717,20 +758,8 @@ def merge_artifact_evidence(
         results=ranked,
         plan=plan,
         diagnostics=diagnostics,
+        fallback_results=list(first_stage_ranked) if markdown_packet is not None and first_stage_ranked is not None else [],
     )
-
-
-def _parse_utc(value: str) -> datetime | None:
-    raw = (value or "").strip()
-    if not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
 
 
 def _lexical_score(bm25: float) -> float:
@@ -1636,20 +1665,19 @@ class RetrievalEngine:
             capped = (head + rest)[:limit]
         return capped
 
-    def _redirect_superseded(
+    def _resolve_active_successors(
         self,
-        hits: list[SearchHit],
+        items: list[tuple[str, str, str, SearchHit | None]],
         scope: ScopeFilter | None = None,
         *,
-        query: str = "",
         feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
-    ) -> list[SearchHit]:
-        """Resolve superseded_by and reverse supersedes links to active successors."""
-        if not hits:
-            return hits
+    ) -> dict[str, tuple[dict[str, object], list[Any], str]]:
+        """Resolve each source memory_id to its active successor (doc, active_chunks, slice_hint)."""
+        if not items:
+            return {}
         active_scope = copy.deepcopy(scope) if scope is not None else ScopeFilter()
         if active_scope.status in {"superseded", "archived", "needs-review"}:
-            return hits
+            return {}
         chain_scope = copy.deepcopy(active_scope)
         chain_scope.status = ""
         excluded = self.settings.archive_source_ids
@@ -1662,9 +1690,8 @@ class RetrievalEngine:
             ),
         )
         scope_clause = where.replace("WHERE", "AND", 1) if where else ""
+        item_ids = list(dict.fromkeys(memory_id for memory_id, _, _, _ in items))
         with self.index.connection() as connection:
-            # Build reverse supersedes map across all statuses within scope so chains
-            # like A <- B (superseded) <- C (active) resolve cleanly to C.
             reverse_rows = connection.execute(
                 f"""
                 SELECT d.memory_id, d.supersedes_json
@@ -1686,9 +1713,6 @@ class RetrievalEngine:
                     for key in self._supersedes_target_keys(target):
                         reverse_map.setdefault(key, successor_id)
 
-            # Short names (a file stem, a partial path, or a title) identify a
-            # note only when exactly one note has that name. Without this,
-            # superseding [[proj-a/README]] or [[README]] hijacks every README.
             short_name_owners: dict[str, set[str]] = {}
             if reverse_map:
                 cached = getattr(self, "_short_name_owners_cache", None)
@@ -1706,13 +1730,12 @@ class RetrievalEngine:
                     self._short_name_owners_cache = cached
                 short_name_owners = cached
 
-            hit_ids = list(dict.fromkeys(hit.memory_id for hit in hits))
-            placeholders = ", ".join("?" for _ in hit_ids)
+            placeholders = ", ".join("?" for _ in item_ids)
             superseded_by_map = {
                 str(row["memory_id"]): str(row["superseded_by"] or "").strip()
                 for row in connection.execute(
                     f"SELECT memory_id, superseded_by FROM documents WHERE memory_id IN ({placeholders})",
-                    hit_ids,
+                    item_ids,
                 ).fetchall()
             }
 
@@ -1768,14 +1791,17 @@ class RetrievalEngine:
                 return rollup.superseded_by.strip()
             return ""
 
-        def _find_successor(hit: SearchHit) -> tuple[dict[str, object] | None, str]:
-            visited: set[str] = {hit.memory_id}
-            current_id = hit.memory_id
-            current_path = hit.path
-            current_title = hit.title
+        resolved: dict[str, tuple[dict[str, object], list[Any], str]] = {}
+        for memory_id, path, title, hit_obj in items:
+            if memory_id in resolved:
+                continue
+            visited: set[str] = {memory_id}
+            current_id = memory_id
+            current_path = path
+            current_title = title
             current_superseded_by = (
-                superseded_by_map.get(hit.memory_id, "")
-                or _feedback_superseded_by(hit.memory_id, hit)
+                superseded_by_map.get(memory_id, "")
+                or _feedback_superseded_by(memory_id, hit_obj)
             )
             final_doc: dict[str, object] | None = None
             target_slice_hint = ""
@@ -1787,13 +1813,13 @@ class RetrievalEngine:
                         target_slice_hint = current_superseded_by
                     next_doc = _resolve_target(current_superseded_by)
                 if next_doc is None and reverse_map:
-                    keys = _identity_keys(current_id, current_path, current_title)
-                    for key in keys:
+                    for key in _identity_keys(current_id, current_path, current_title):
                         successor_id = reverse_map.get(key)
                         if not successor_id or successor_id == current_id:
                             continue
                         if successor_id in visited:
-                            return None, ""
+                            final_doc = None
+                            break
                         next_doc = self.index.document(
                             successor_id,
                             chain_scope,
@@ -1805,7 +1831,8 @@ class RetrievalEngine:
                     break
                 next_id = str(next_doc["memory_id"])
                 if next_id in visited:
-                    return None, ""
+                    final_doc = None
+                    break
                 visited.add(next_id)
                 final_doc = next_doc
                 current_id = next_id
@@ -1816,11 +1843,40 @@ class RetrievalEngine:
                     or _feedback_superseded_by(next_id)
                 )
             else:
-                return None, ""
+                final_doc = None
 
-            if final_doc is not None and str(final_doc.get("status", "")) == "active":
-                return final_doc, target_slice_hint
-            return None, ""
+            if final_doc is None or str(final_doc.get("status", "")) != "active":
+                continue
+            successor_id = str(final_doc["memory_id"])
+            all_chunks = self.index.chunks_for_memories([successor_id]).get(successor_id, [])
+            active_chunks = [
+                c
+                for c in all_chunks
+                if str(_row_value(c, "slice_status", "active"))
+                not in {"superseded", "archived"}
+            ]
+            if active_chunks:
+                resolved[memory_id] = (final_doc, active_chunks, target_slice_hint)
+        return resolved
+
+    def _redirect_superseded(
+        self,
+        hits: list[SearchHit],
+        scope: ScopeFilter | None = None,
+        *,
+        query: str = "",
+        feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
+    ) -> list[SearchHit]:
+        """Resolve superseded_by and reverse supersedes links to active successors."""
+        if not hits:
+            return hits
+        successors = self._resolve_active_successors(
+            [(hit.memory_id, hit.path, hit.title, hit) for hit in hits],
+            scope,
+            feedback_rollups=feedback_rollups,
+        )
+        if not successors:
+            return hits
 
         query_tokens = set(tokenize(query)) - STOPWORDS
         if not query_tokens and query:
@@ -1833,8 +1889,8 @@ class RetrievalEngine:
         seen_memory_ids: set[str] = set()
         seen_redirected_ids: set[str] = set()
         for hit in hits:
-            successor, target_slice_hint = _find_successor(hit)
-            if successor is None:
+            resolved = successors.get(hit.memory_id)
+            if resolved is None:
                 if hit.memory_id in seen_redirected_ids:
                     continue
                 hit_key = (hit.memory_id, hit.segment_id or hit.heading)
@@ -1843,19 +1899,12 @@ class RetrievalEngine:
                     seen_memory_ids.add(hit.memory_id)
                     redirected.append(hit)
                 continue
+            successor, chunks, target_slice_hint = resolved
             successor_id = str(successor["memory_id"])
             if successor_id in seen_memory_ids or successor_id in seen_redirected_ids:
                 continue
             seen_memory_ids.add(successor_id)
             seen_redirected_ids.add(successor_id)
-            all_chunks = self.index.chunks_for_memories([successor_id]).get(successor_id, [])
-            active_chunks = [
-                c
-                for c in all_chunks
-                if str(_row_value(c, "slice_status", "active"))
-                not in {"superseded", "archived"}
-            ]
-            chunks = active_chunks or all_chunks
             selected_chunk = chunks[0] if chunks else None
             if target_slice_hint and chunks:
                 hint_match = next(
@@ -1950,6 +1999,34 @@ class RetrievalEngine:
                 )
             )
         return redirected
+
+    def active_successor(
+        self,
+        document: dict[str, object],
+        scope: ScopeFilter | None = None,
+    ) -> dict[str, object] | None:
+        """Return the active successor of a superseded document, if one exists."""
+        active_scope = copy.deepcopy(scope) if scope is not None else ScopeFilter()
+        active_scope.status = "active"
+        feedback_rollups = (
+            load_feedback_rollups(self.settings)
+            if self.settings.feedback_ranking_enabled
+            else {}
+        )
+        memory_id = str(document["memory_id"])
+        resolved = self._resolve_active_successors(
+            [(memory_id, str(document.get("path") or ""), str(document.get("title") or ""), None)],
+            active_scope,
+            feedback_rollups=feedback_rollups,
+        ).get(memory_id)
+        if resolved is None:
+            return None
+        successor = resolved[0]
+        return {
+            "memory_id": str(successor["memory_id"]),
+            "path": str(successor["path"]),
+            "title": str(successor["title"]),
+        }
 
     @staticmethod
     def _format_chunk_text(chunk: sqlite3.Row) -> str:

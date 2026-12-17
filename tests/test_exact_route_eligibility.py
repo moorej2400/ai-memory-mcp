@@ -11,10 +11,10 @@ from ai_memory_mcp.config import Settings
 from ai_memory_mcp.service import MemoryService
 
 
-def _write(root: Path, name: str, body: str, extra: str = "") -> None:
+def _write(root: Path, name: str, body: str, extra: str = "", status: str = "active") -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / f"{name}.md").write_text(
-        f"---\nmemory_id: mem-{name}\ntitle: {name.title()} notes\nstatus: active\n{extra}---\n\n"
+        f"---\nmemory_id: mem-{name}\ntitle: {name.title()} notes\nstatus: {status}\n{extra}---\n\n"
         f"# {name.title()} notes\n\n{body}\n",
         encoding="utf-8",
     )
@@ -27,20 +27,10 @@ OLD = (
 )
 
 
-@pytest.fixture
-def service(tmp_path: Path) -> MemoryService:
+def _make_service(tmp_path: Path, notes: list[tuple[str, str, str, str]]) -> MemoryService:
     vault = tmp_path / "vault"
-    _write(vault, "relay", OLD.format(name="relay", status="superseded", old="HAL-777"))
-    _write(vault, "pilot", OLD.format(name="pilot", status="archived", old="HAL-888"))
-    _write(
-        vault, "berth", OLD.format(name="berth", status="superseded", old="HAL-999"),
-        extra="identifiers: [HAL-999, HAL-555]\n",
-    )
-    _write(vault, "crane", "The flag EX-12_debug and the branch EX-12-3 exist.")
-    _write(
-        vault, "flags", "The flag HAL-321_debug is enabled.", extra="identifiers: [HAL-321]\n"
-    )
-    _write(vault, "cache", "The cache keeps entries for ten minutes.")
+    for name, body, extra, status in notes:
+        _write(vault, name, body, extra=extra, status=status)
     settings = Settings(
         memory_root=vault, state_dir=tmp_path / "state", graph_path=tmp_path / "graph.json",
         embedding_provider="hashed", audit_logging_enabled=False, log_dir=tmp_path / "logs",
@@ -51,6 +41,18 @@ def service(tmp_path: Path) -> MemoryService:
     service = MemoryService(settings)
     assert service.sync().ok
     return service
+
+
+@pytest.fixture
+def service(tmp_path: Path) -> MemoryService:
+    return _make_service(tmp_path, [
+        ("relay", OLD.format(name="relay", status="superseded", old="HAL-777"), "", "active"),
+        ("pilot", OLD.format(name="pilot", status="archived", old="HAL-888"), "", "active"),
+        ("berth", OLD.format(name="berth", status="superseded", old="HAL-999"), "identifiers: [HAL-999, HAL-555]\n", "active"),
+        ("crane", "The flag EX-12_debug and the branch EX-12-3 exist.", "", "active"),
+        ("flags", "The flag HAL-321_debug is enabled.", "identifiers: [HAL-321]\n", "active"),
+        ("cache", "The cache keeps entries for ten minutes.", "", "active"),
+    ])
 
 
 @pytest.mark.parametrize("query", ("HAL-777", "show HAL-777", "HAL-888", "EX-12"))
@@ -197,3 +199,92 @@ def test_a_name_of_two_notes_uses_the_ranked_route(service: MemoryService) -> No
         response = service.recall(**scope)
         assert response._diagnostics["route"] == "exact"
         assert response.evidence[0].memory_id == "mem-owner-a"
+
+
+_RETIRED = "## Retired\n%% slice: id=mem-{n}#retired kind=fact status={s} %%\n\nThe ceiling was {p} psi."
+
+
+@pytest.mark.parametrize(
+    ("notes", "forbidden_text", "forbidden_id", "expected_first"),
+    [
+        ([("old", "The Glider turbine shutdown pressure is 109 psi.", "", "active"),
+          ("new", _RETIRED.format(n="new", s="archived", p=904), "supersedes: [mem-old]\n", "active")],
+         "904 psi", "mem-new", "mem-old"),
+        ([("a", "The Glider turbine shutdown pressure is 109 psi.", "", "active"),
+          ("b", "The Glider turbine shutdown pressure is 205 psi.", "supersedes: [mem-a]\n", "active"),
+          ("c", _RETIRED.format(n="c", s="superseded", p=999), "supersedes: [mem-b]\n", "active")],
+         "999 psi", "mem-c", None),
+        ([("a", "The Glider turbine shutdown pressure is 109 psi.", "", "active"),
+          ("b", "The Glider turbine shutdown pressure is 205 psi.", "supersedes: [mem-a]\n", "active"),
+          ("c", "The ceiling was 999 psi.", "supersedes: [mem-b]\n", "archived")],
+         "999 psi", "mem-c", None),
+    ],
+)
+def test_superseded_redirect_does_not_return_inactive_replacement(
+    tmp_path: Path, notes: list[tuple[str, str, str, str]],
+    forbidden_text: str, forbidden_id: str, expected_first: str | None,
+) -> None:
+    service = _make_service(tmp_path, notes)
+    search = service.recall("Glider turbine shutdown pressure?")
+    assert search.evidence
+    assert all(forbidden_text not in i.text and i.memory_id != forbidden_id and i.slice_status != "archived" for i in search.evidence)
+    if expected_first is not None:
+        assert search.evidence[0].memory_id == expected_first
+    exact = service.recall(f"mem-{notes[0][0]}")
+    assert exact._diagnostics["route"] == "exact"
+    assert not any(forbidden_id in w for w in exact.warnings)
+    assert not any(r.startswith("superseded by ") for r in exact.evidence[0].reasons)
+
+
+@pytest.mark.parametrize(
+    ("lookup_status", "mid_body"),
+    [
+        (None, "The Glider turbine shutdown pressure is 205 psi."),
+        ("superseded", "The Glider turbine shutdown pressure is 205 psi."),
+        (None, _RETIRED.format(n="mid", s="archived", p=205)),
+    ],
+)
+def test_superseded_chain_and_exact_lookup_reports_active_successor(
+    tmp_path: Path, lookup_status: str | None, mid_body: str,
+) -> None:
+    is_sup = lookup_status == "superseded"
+    service = _make_service(tmp_path, [
+        ("old", "The Glider turbine shutdown pressure is 109 psi.", "superseded_by: mem-mid\n" if is_sup else "", "superseded" if is_sup else "active"),
+        ("mid", mid_body, "supersedes: [mem-old]\n", "active"),
+        ("cur", "The Glider turbine shutdown pressure is 905 psi.", "supersedes: [mem-mid]\n", "active"),
+    ])
+    search = service.recall("Glider turbine shutdown pressure?")
+    assert search.evidence[0].memory_id == "mem-cur"
+    assert "905 psi" in search.evidence[0].text
+    exact = service.recall("mem-old", **({"status": lookup_status} if lookup_status is not None else {}))
+    assert exact._diagnostics["route"] == "exact"
+    assert exact.evidence[0].memory_id == "mem-old"
+    assert "109 psi" in exact.evidence[0].text
+    assert "superseded by mem-cur" in exact.evidence[0].reasons
+    assert any("mem-cur" in w for w in exact.warnings)
+
+
+@pytest.mark.parametrize(("exact_count", "limit"), ((6, 8), (12, 8), (18, 20), (25, 20)))
+def test_exact_identifier_matches_are_never_evicted_by_channel_leaders(
+    exact_count: int, limit: int
+) -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.models import SearchHit
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    def _mk(mid: str, title: str, text: str, score: float, lex: int, sem: int) -> SearchHit:
+        return SearchHit(
+            memory_id=mid, source_id="core", path=f"core/{mid}.md", title=title,
+            heading="", text=text, score=score, ranks={"lexical": lex, "semantic": sem}, segment_id=f"c-{mid}",
+        )
+
+    hits = [
+        *(_mk(f"mem-id{i:02d}", f"ZQ-118 log {i:02d}", f"ZQ-118 work checked by team {i}.", 0.55 - i * 0.001, i + 2, i + 2) for i in range(exact_count)),
+        *(_mk(f"mem-o{i:02d}", f"Outage review {i:02d}", f"The outage review looked at what finally fixed the outage in week {i}.", 0.45 - i * 0.001, 1 + i, exact_count + 1 + i) for i in range(15)),
+    ]
+    ranked = RetrievalEngine._rerank_hits(
+        "What finally fixed the outage in ZQ-118?", hits, limit, datetime(2026, 12, 1, tzinfo=timezone.utc),
+    )
+    expected = min(exact_count, limit)
+    assert sum(hit.memory_id.startswith("mem-id") for hit in ranked) == expected
+    assert all(hit.memory_id.startswith("mem-id") for hit in ranked[:expected])

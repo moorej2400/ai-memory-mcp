@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterator, Literal
 
 from ai_memory_mcp import constants
@@ -35,6 +35,37 @@ from .schema import connect_artifact_db, require_current_artifact_schema
 ReadDirection = Literal["around", "before", "after"]
 MAX_SEARCH_HIT_TEXT = 5000
 QUOTED_PHRASE_RE = re.compile(r'"([^"\r\n]{1,2000})"')
+_REPLY_RELATIONS = ("reply", "reply-to", "in-reply-to")
+_EXCERPT_MAX_GAP = timedelta(seconds=constants.EXCERPT_MAX_GAP_SECONDS)
+BOT_QUERY_RE = re.compile(r"\b(?:bots?|ai-memory(?:-bot)?)\b", re.IGNORECASE)
+
+
+def parse_utc(value: object) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def is_self_echo(
+    author_name: object,
+    text: object,
+    query: str,
+    self_echo_authors: tuple[str, ...] = constants.SELF_ECHO_AUTHORS,
+) -> bool:
+    """Match only this server's own echoes, not human or CI bot accounts."""
+    if BOT_QUERY_RE.search(query):
+        return False
+    author = str(author_name or "").strip().strip("[]()").casefold()
+    markers = {m.strip().casefold() for m in self_echo_authors if m.strip()}
+    return bool(
+        (author and author in markers)
+        or str(text or "").lstrip().casefold().startswith(constants.SELF_ECHO_TEXT_PREFIX)
+    )
 
 
 def _parent_id(reference: str) -> str:
@@ -139,6 +170,48 @@ def _utc_iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
+def _scope_where(
+    scope: ArtifactScope,
+    alias: str,
+    *,
+    meeting_lineage: bool = True,
+) -> tuple[list[str], list[object]]:
+    """Build SQL scope predicates and parameters for an ``artifacts`` table alias."""
+    p = f"{alias}." if alias else ""
+    conditions: list[str] = []
+    parameters: list[object] = []
+    if scope.source is not None:
+        conditions.append(f"{p}source = ?")
+        parameters.append(scope.source)
+    if scope.source_instance is not None:
+        conditions.append(f"{p}source_instance = ?")
+        parameters.append(scope.source_instance)
+    if scope.author_name is not None:
+        conditions.append(f"{p}author_name = ? COLLATE NOCASE")
+        parameters.append(scope.author_name)
+    use_meeting = meeting_lineage and scope.entities == ("meeting",)
+    if scope.entities:
+        if use_meeting:
+            conditions.append(f"{_meeting_ancestor_expression(alias, 'artifact_id')} IS NOT NULL")
+        else:
+            placeholders = ", ".join("?" for _ in scope.entities)
+            conditions.append(f"{p}entity IN ({placeholders})")
+            parameters.extend(scope.entities)
+    if scope.parent is not None:
+        conditions.append(f"{p}parent_artifact_id = ?")
+        parameters.append(_parent_id(scope.parent))
+    date_expr = (
+        _meeting_ancestor_expression(alias, "occurred_at") if use_meeting else f"{p}occurred_at"
+    )
+    if scope.date_from is not None:
+        conditions.append(f"{date_expr} >= ?")
+        parameters.append(_utc_iso(scope.date_from))
+    if scope.date_to is not None:
+        conditions.append(f"{date_expr} <= ?")
+        parameters.append(_utc_iso(scope.date_to))
+    return conditions, parameters
+
+
 class ArtifactSearch:
     """Search and read canonical raw artifacts without using Markdown state."""
 
@@ -176,50 +249,14 @@ class ArtifactSearch:
         if not tokenize(query):
             return []
         selected_scope = scope or ArtifactScope()
+        scope_conditions, parameters = _scope_where(selected_scope, "a")
         conditions = [
             "artifacts_fts MATCH ?",
             "a.deleted_at IS NULL",
             "a.redacted_at IS NULL",
             active_ancestor_predicate("a"),
+            *scope_conditions,
         ]
-        parameters: list[object] = []
-        if selected_scope.source is not None:
-            conditions.append("a.source = ?")
-            parameters.append(selected_scope.source)
-        if selected_scope.source_instance is not None:
-            conditions.append("a.source_instance = ?")
-            parameters.append(selected_scope.source_instance)
-        if selected_scope.author_name is not None:
-            conditions.append("a.author_name = ? COLLATE NOCASE")
-            parameters.append(selected_scope.author_name)
-        if selected_scope.entities:
-            if selected_scope.entities == ("meeting",):
-                conditions.append(
-                    f"{_meeting_ancestor_expression('a', 'artifact_id')} IS NOT NULL"
-                )
-            else:
-                placeholders = ", ".join("?" for _ in selected_scope.entities)
-                conditions.append(f"a.entity IN ({placeholders})")
-                parameters.extend(selected_scope.entities)
-        if selected_scope.parent is not None:
-            conditions.append("a.parent_artifact_id = ?")
-            parameters.append(_parent_id(selected_scope.parent))
-        if selected_scope.date_from is not None:
-            date_expression = (
-                _meeting_ancestor_expression("a", "occurred_at")
-                if selected_scope.entities == ("meeting",)
-                else "a.occurred_at"
-            )
-            conditions.append(f"{date_expression} >= ?")
-            parameters.append(_utc_iso(selected_scope.date_from))
-        if selected_scope.date_to is not None:
-            date_expression = (
-                _meeting_ancestor_expression("a", "occurred_at")
-                if selected_scope.entities == ("meeting",)
-                else "a.occurred_at"
-            )
-            conditions.append(f"{date_expression} <= ?")
-            parameters.append(_utc_iso(selected_scope.date_to))
 
         with self._connection() as connection:
             by_id: dict[str, sqlite3.Row] = {}
@@ -273,6 +310,257 @@ class ArtifactSearch:
                 )
             }
 
+    def build_excerpts(
+        self,
+        hits: list[ArtifactSearchHit],
+        scope: ArtifactScope | None = None,
+        *,
+        query: str = "",
+        self_echo_authors: tuple[str, ...] = constants.SELF_ECHO_AUTHORS,
+        max_chars: int = constants.RERANK_DOCUMENT_MAX_CHARS,
+    ) -> tuple[list[ArtifactSearchHit], dict[str, str]]:
+        """Expand ranked message/transcript-cue hits into chronological excerpts."""
+        if not hits:
+            return [], {}
+        selected_scope = scope or ArtifactScope()
+        scope_conditions, scope_params = _scope_where(selected_scope, "a")
+        base_where = " AND ".join(
+            [
+                "a.deleted_at IS NULL",
+                "a.redacted_at IS NULL",
+                active_ancestor_predicate("a"),
+                *scope_conditions,
+            ]
+        )
+        meeting_scoped = selected_scope.entities == ("meeting",)
+        select_cols = (
+            "a.*, o.order_group, o.order_value"
+            + (
+                f", {_meeting_ancestor_expression('a', 'artifact_id')} AS meeting_id"
+                if meeting_scoped
+                else ""
+            )
+        )
+
+        def _format_line(row: sqlite3.Row) -> str:
+            text = " ".join(str(row["text_content"] or "").split())
+            if not text:
+                return ""
+            speaker = str(row["author_name"] or "").strip()
+            return f"{speaker}: {text}" if speaker else text
+
+        def _fetch_rows(conn: sqlite3.Connection, ids: list[str]) -> dict[str, sqlite3.Row]:
+            found: dict[str, sqlite3.Row] = {}
+            for start in range(0, len(ids), 500):
+                batch = ids[start : start + 500]
+                ph = ", ".join("?" for _ in batch)
+                for row in conn.execute(
+                    f"SELECT {select_cols} "
+                    f"FROM artifacts AS a "
+                    f"JOIN artifact_source_order AS o ON o.artifact_id = a.artifact_id "
+                    f"WHERE a.artifact_id IN ({ph}) AND {base_where}",
+                    [*batch, *scope_params],
+                ):
+                    found[str(row["artifact_id"])] = row
+            return found
+
+        def _echo(row: sqlite3.Row) -> bool:
+            return is_self_echo(row["author_name"], row["text_content"], query, self_echo_authors)
+
+        anchor_ids = list(
+            dict.fromkeys(
+                hit.artifact_id
+                for hit in hits
+                if hit.entity in {"message", "transcript-cue"} and not hit.matched_identity
+            )
+        )
+        before_n = constants.EXCERPT_WINDOW_BEFORE
+        after_n = constants.EXCERPT_WINDOW_AFTER
+        anchor_rows: dict[str, sqlite3.Row] = {}
+        reply_targets: dict[str, list[str]] = {}
+        reply_children: dict[str, list[str]] = {}
+        neighbor_windows: dict[str, list[sqlite3.Row]] = {}
+        window_rows: dict[str, sqlite3.Row] = {}
+        if anchor_ids:
+            with self._connection() as connection:
+                anchor_rows = _fetch_rows(connection, anchor_ids)
+                window_rows = dict(anchor_rows)
+                rel_ph = ", ".join("?" for _ in _REPLY_RELATIONS)
+                for start in range(0, len(anchor_ids), 500):
+                    batch = anchor_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in batch)
+                    for row in connection.execute(
+                        f"SELECT source_artifact_id, target_artifact_id FROM artifact_links "
+                        f"WHERE relation IN ({rel_ph}) AND (source_artifact_id IN ({ph}) OR target_artifact_id IN ({ph}))",
+                        [*_REPLY_RELATIONS, *batch, *batch],
+                    ):
+                        reply_targets.setdefault(str(row[0]), []).append(str(row[1]))
+                        reply_children.setdefault(str(row[1]), []).append(str(row[0]))
+                for aid, anchor in anchor_rows.items():
+                    if not anchor["parent_artifact_id"] or _echo(anchor):
+                        continue
+                    pos = (anchor["order_group"], anchor["order_value"], aid)
+                    sides = []
+                    for op, direction, lim in (("<", "DESC", before_n), (">", "ASC", after_n)):
+                        rows = connection.execute(
+                            f"SELECT {select_cols} FROM artifacts AS a "
+                            f"JOIN artifact_source_order AS o ON o.artifact_id = a.artifact_id "
+                            f"WHERE o.parent_artifact_id = ? AND o.entity = ? AND o.active = 1 "
+                            f"AND (o.order_group, o.order_value, a.artifact_id) {op} (?, ?, ?) AND {base_where} "
+                            f"ORDER BY o.order_group {direction}, o.order_value {direction}, a.artifact_id {direction} LIMIT ?",
+                            [anchor["parent_artifact_id"], anchor["entity"], *pos, *scope_params, lim],
+                        ).fetchall()
+                        sides.append(rows)
+                        window_rows.update({str(r["artifact_id"]): r for r in rows})
+                    before_rows, after_rows = sides
+                    neighbor_windows[aid] = [
+                        r
+                        for step in range(max(len(before_rows), len(after_rows)))
+                        for r in (
+                            *((after_rows[step],) if step < len(after_rows) else ()),
+                            *((before_rows[step],) if step < len(before_rows) else ()),
+                        )
+                    ]
+                linked_ids = [
+                    rid
+                    for rid in {r for ids in (*reply_targets.values(), *reply_children.values()) for r in ids}
+                    if rid not in window_rows
+                ]
+                if linked_ids:
+                    window_rows.update(_fetch_rows(connection, linked_ids))
+
+        covered_to_anchor: dict[str, ArtifactSearchHit] = {}
+        emitted_classes: dict[str, set[str]] = {}
+        anchor_excerpts: dict[str, list[ArtifactSearchHit]] = {}
+        excerpts: list[ArtifactSearchHit] = []
+        excerpt_sources: dict[str, str] = {}
+
+        for hit in hits:
+            aid = hit.artifact_id
+            if hit.matched_identity:
+                excerpts.append(hit)
+                continue
+            if hit.entity not in {"message", "transcript-cue"}:
+                if hit.entity in {"meeting", "transcript", "conversation"} and not hit.text.strip():
+                    continue
+                excerpts.append(hit)
+                continue
+            anchor = anchor_rows.get(aid)
+            if anchor is None or _echo(anchor):
+                continue
+            if not anchor["parent_artifact_id"]:
+                excerpts.append(hit)
+                continue
+            if hit.evidence_class == "burst" and any(
+                is_self_echo(
+                    line.split(":", 1)[0] if ":" in line else "",
+                    line.split(":", 1)[1] if ":" in line else line,
+                    query,
+                    self_echo_authors,
+                )
+                for line in hit.text.splitlines()
+            ):
+                hit = hit.model_copy(update={"text": str(anchor["text_content"] or "")})
+            existing_hit = covered_to_anchor.get(aid)
+            if existing_hit is not None:
+                if aid != existing_hit.artifact_id and hit.artifact_uri != existing_hit.artifact_uri:
+                    for target in anchor_excerpts.get(existing_hit.artifact_id, ()):
+                        if hit.artifact_uri not in target.supporting_artifact_uris:
+                            target.supporting_artifact_uris.append(hit.artifact_uri)
+                classes = emitted_classes.setdefault(existing_hit.artifact_id, set())
+                if hit.evidence_class not in classes:
+                    classes.add(hit.evidence_class)
+                    collapsed = hit.model_copy(
+                        update={
+                            "artifact_id": existing_hit.artifact_id,
+                            "artifact_uri": existing_hit.artifact_uri,
+                            "anchor_artifact_uri": existing_hit.anchor_artifact_uri,
+                            "text": existing_hit.text,
+                            "segment_start": 0,
+                            "segment_end": len(existing_hit.text),
+                            "supporting_artifact_uris": list(existing_hit.supporting_artifact_uris),
+                        }
+                    )
+                    anchor_excerpts.setdefault(existing_hit.artifact_id, []).append(collapsed)
+                    excerpts.append(collapsed)
+                continue
+
+            anchor_dt = parse_utc(anchor["occurred_at"])
+            anchor_meeting = anchor["meeting_id"] if meeting_scoped else None
+            candidates: list[tuple[sqlite3.Row, bool]] = [
+                (anchor, False),
+                *(
+                    (window_rows[rid], False)
+                    for rid in (*reply_targets.get(aid, ()), *reply_children.get(aid, ()))
+                    if rid in window_rows
+                ),
+                *((r, True) for r in neighbor_windows.get(aid, ())),
+            ]
+            chosen: dict[str, sqlite3.Row] = {}
+            header = str(hit.title or anchor["title"] or "").strip()
+            used_chars = len(header) + 1 if header else 0
+            for row, check_gap in candidates:
+                rid = str(row["artifact_id"])
+                if rid in chosen or _echo(row):
+                    continue
+                if meeting_scoped and row["meeting_id"] != anchor_meeting:
+                    continue
+                if check_gap and anchor_dt is not None:
+                    row_dt = parse_utc(row["occurred_at"])
+                    if row_dt is not None and abs(row_dt - anchor_dt) > _EXCERPT_MAX_GAP:
+                        continue
+                line = _format_line(row)
+                if not line:
+                    continue
+                needed = len(line) + (1 if chosen else 0)
+                if chosen and used_chars + needed > max_chars:
+                    continue
+                chosen[rid] = row
+                used_chars += needed
+
+            if len(chosen) <= 1:
+                covered_to_anchor[aid] = hit
+                emitted_classes.setdefault(aid, set()).add(hit.evidence_class)
+                anchor_excerpts.setdefault(aid, []).append(hit)
+                excerpts.append(hit)
+                continue
+
+            ordered_chosen = sorted(
+                chosen.values(),
+                key=lambda r: (int(r["order_group"]), float(r["order_value"]), str(r["artifact_id"])),
+            )
+            visible_rows: list[sqlite3.Row] = []
+            visible_lines: list[str] = []
+            offset = len(header) + 1 if header else 0
+            for r in ordered_chosen:
+                if not (line := _format_line(r)):
+                    continue
+                sep = 1 if visible_lines else 0
+                if visible_lines and offset + sep + len(line) > max_chars:
+                    break
+                if not visible_lines and offset >= max_chars:
+                    break
+                visible_rows.append(r)
+                visible_lines.append(line)
+                offset += sep + len(line)
+            excerpt_text = (f"{header}\n" + "\n".join(visible_lines) if header else "\n".join(visible_lines))[:max_chars]
+            expanded = hit.model_copy(
+                update={
+                    "text": excerpt_text,
+                    "segment_start": 0,
+                    "segment_end": len(excerpt_text),
+                    "supporting_artifact_uris": list(hit.supporting_artifact_uris),
+                }
+            )
+            for r in visible_rows:
+                covered_to_anchor.setdefault(str(r["artifact_id"]), expanded)
+            covered_to_anchor.setdefault(aid, expanded)
+            emitted_classes.setdefault(aid, set()).add(hit.evidence_class)
+            anchor_excerpts.setdefault(aid, []).append(expanded)
+            excerpt_sources[aid] = "\n".join(str(r["text_content"] or "") for r in visible_rows) + f"\n{excerpt_text}"
+            excerpts.append(expanded)
+        return excerpts, excerpt_sources
+
     def find_identity(
         self,
         identity: str,
@@ -287,45 +575,18 @@ class ArtifactSearch:
             raise ValueError("The artifact identity limit must be positive.")
         limit = min(limit, 100)
         selected_scope = scope or ArtifactScope()
+        scope_conditions, scope_params = _scope_where(selected_scope, "a", meeting_lineage=False)
         conditions = [
             "a.deleted_at IS NULL",
             "a.redacted_at IS NULL",
             active_ancestor_predicate("a"),
+            *scope_conditions,
         ]
-        parameters: list[object] = [
-            identity,
-            identity,
-            identity,
-            identity,
-            identity,
-        ]
-        if selected_scope.source is not None:
-            conditions.append("a.source = ?")
-            parameters.append(selected_scope.source)
-        if selected_scope.source_instance is not None:
-            conditions.append("a.source_instance = ?")
-            parameters.append(selected_scope.source_instance)
-        if selected_scope.author_name is not None:
-            conditions.append("a.author_name = ? COLLATE NOCASE")
-            parameters.append(selected_scope.author_name)
-        if selected_scope.entities:
-            placeholders = ", ".join("?" for _ in selected_scope.entities)
-            conditions.append(f"a.entity IN ({placeholders})")
-            parameters.extend(selected_scope.entities)
-        if selected_scope.parent is not None:
-            conditions.append("a.parent_artifact_id = ?")
-            parameters.append(_parent_id(selected_scope.parent))
-        if selected_scope.date_from is not None:
-            conditions.append("a.occurred_at >= ?")
-            parameters.append(_utc_iso(selected_scope.date_from))
-        if selected_scope.date_to is not None:
-            conditions.append("a.occurred_at <= ?")
-            parameters.append(_utc_iso(selected_scope.date_to))
-        parameters.append(limit)
+        tail_params = [*scope_params, limit]
 
         # Provider aliases are normalized outside FTS. Query them before the
         # Fast indexed identity lookup first; fall back to suffix scan only on miss.
-        indexed_params = [identity, identity, identity, *parameters[5:]]
+        indexed_params = [identity, identity, identity, *tail_params]
         with self._connection() as connection:
             rows = connection.execute(
                 f"""
@@ -375,7 +636,7 @@ class ArtifactSearch:
                         a.artifact_id
                     LIMIT ?
                     """,
-                    [identity, identity, *parameters[5:]],
+                    [identity, identity, *tail_params],
                 ).fetchall()
         return [
             self._search_hit(
@@ -396,36 +657,16 @@ class ArtifactSearch:
         """Return one exact active artifact for internal identity routing."""
         entity, artifact_value = parse_artifact_uri(reference)
         selected_scope = scope or ArtifactScope()
+        scope_conditions, scope_params = _scope_where(selected_scope, "", meeting_lineage=False)
         conditions = [
             "artifact_id = ?",
             "entity = ?",
             "deleted_at IS NULL",
             "redacted_at IS NULL",
             active_ancestor_predicate("artifacts"),
+            *scope_conditions,
         ]
-        parameters: list[object] = [artifact_value, entity]
-        if selected_scope.source is not None:
-            conditions.append("source = ?")
-            parameters.append(selected_scope.source)
-        if selected_scope.source_instance is not None:
-            conditions.append("source_instance = ?")
-            parameters.append(selected_scope.source_instance)
-        if selected_scope.author_name is not None:
-            conditions.append("author_name = ? COLLATE NOCASE")
-            parameters.append(selected_scope.author_name)
-        if selected_scope.entities:
-            placeholders = ", ".join("?" for _ in selected_scope.entities)
-            conditions.append(f"entity IN ({placeholders})")
-            parameters.extend(selected_scope.entities)
-        if selected_scope.parent is not None:
-            conditions.append("parent_artifact_id = ?")
-            parameters.append(_parent_id(selected_scope.parent))
-        if selected_scope.date_from is not None:
-            conditions.append("occurred_at >= ?")
-            parameters.append(_utc_iso(selected_scope.date_from))
-        if selected_scope.date_to is not None:
-            conditions.append("occurred_at <= ?")
-            parameters.append(_utc_iso(selected_scope.date_to))
+        parameters: list[object] = [artifact_value, entity, *scope_params]
         with self._connection() as connection:
             row = connection.execute(
                 "SELECT * FROM artifacts WHERE " + " AND ".join(conditions),

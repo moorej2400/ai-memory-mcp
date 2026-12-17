@@ -17,7 +17,8 @@
    "relevant": [
     {
      "id": "hal-dec-idempotency",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "HAL-204"
     }
    ]
   },
@@ -41,7 +42,8 @@
    "relevant": [
     {
      "id": "mar-dec-conflicts",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "MAR-517"
     },
     {
      "artifact": "m-mar-05",
@@ -57,7 +59,8 @@
    "relevant": [
     {
      "id": "tes-dec-schema-v2",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "TES-61"
     }
    ]
   },
@@ -85,7 +88,8 @@
    "relevant": [
     {
      "id": "cor-plugins",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "COR-77"
     }
    ]
   },
@@ -109,7 +113,8 @@
    "relevant": [
     {
      "id": "hal-pg-failover",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "HAL-311"
     }
    ]
   },
@@ -121,7 +126,8 @@
    "relevant": [
     {
      "id": "qui-synonyms",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "QUI-205"
     }
    ]
   },
@@ -145,7 +151,8 @@
    "relevant": [
     {
      "id": "brm-contracts",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "BRM-902"
     }
    ]
   },
@@ -407,7 +414,8 @@
    "relevant": [
     {
      "id": "hal-runbook-skew",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "E_LEDGER_SKEW"
     },
     {
      "artifact": "m-hal-05",
@@ -439,7 +447,8 @@
    "relevant": [
     {
      "id": "mar-runbook-cursor",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "ERR_SYNC_CURSOR_EXPIRED"
     },
     {
      "id": "proj-marlin-readme",
@@ -455,7 +464,8 @@
    "relevant": [
     {
      "id": "tes-inc-mistarget",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "TARGETING_KEY_MISSING"
     },
     {
      "artifact": "m-inc-03",
@@ -511,7 +521,8 @@
    "relevant": [
     {
      "id": "cor-plugins",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "CORVID_E_PLUGIN_ABI"
     }
    ]
   },
@@ -523,7 +534,8 @@
    "relevant": [
     {
      "id": "hal-runbook-skew",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "LedgerSkewHigh"
     },
     {
      "id": "proj-halyard-readme",
@@ -634,7 +646,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Configuration"
+     "heading": "Configuration",
+     "expected_text": "services/halyard/config/ledger.toml"
     }
    ]
   },
@@ -658,7 +671,8 @@
    "relevant": [
     {
      "id": "proj-marlin-readme",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "scripts/marlin/seed-device.sh"
     }
    ]
   },
@@ -670,7 +684,8 @@
    "relevant": [
     {
      "id": "brm-contracts",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "pipelines/bramble/contracts/orders.avsc"
     }
    ]
   },
@@ -694,7 +709,8 @@
    "relevant": [
     {
      "id": "qui-synonyms",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "data/synonyms/en.txt"
     },
     {
      "artifact": "m-qui-07",
@@ -723,7 +739,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Reconciliation"
+     "heading": "Reconciliation",
+     "expected_text": "reports/reconciliation/<date>.csv"
     }
    ]
   },
@@ -804,7 +821,8 @@
    "relevant": [
     {
      "id": "hal-dec-idempotency",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "idempotency key"
     },
     {
      "id": "hal-inc-double-posting",
@@ -832,7 +850,8 @@
    "relevant": [
     {
      "id": "qui-dec-tokenizer",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "ICU word segmentation"
     }
    ]
   },
@@ -868,7 +887,8 @@
    "relevant": [
     {
      "id": "tes-killswitch",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "under five seconds"
     }
    ]
   },
@@ -897,7 +917,8 @@
    "relevant": [
     {
      "id": "brm-dec-late-data",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "48 hours"
     },
     {
      "artifact": "c-brm-02",
@@ -913,7 +934,8 @@
    "relevant": [
     {
      "id": "brm-backfill",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "bramble backfill"
     }
    ]
   },
@@ -937,7 +959,8 @@
    "relevant": [
     {
      "id": "dec-secrets-rotation",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "90 days"
     },
     {
      "id": "tool-keyring-sync",
@@ -965,7 +988,8 @@
    "relevant": [
     {
      "id": "hal-pg-failover",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "halyardctl db promote"
     }
    ]
   },
@@ -977,7 +1001,8 @@
    "relevant": [
     {
      "id": "qui-relevance",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "boost of 3"
     }
    ]
   },
@@ -1216,7 +1241,8 @@
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "TLS Certificates"
+     "heading": "TLS Certificates",
+     "expected_text": "30 days before expiry"
     }
    ]
   },
@@ -1229,7 +1255,8 @@
     {
      "id": "oncall-handbook",
      "grade": 2,
-     "heading": "Handover"
+     "heading": "Handover",
+     "expected_text": "handover note"
     }
    ]
   },
@@ -1254,7 +1281,8 @@
    "relevant": [
     {
      "id": "dec-backups-new",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "every quarter"
     }
    ]
   },
@@ -1266,7 +1294,8 @@
    "relevant": [
     {
      "id": "person-tomas-ibarra",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "@pager-bramble"
     },
     {
      "id": "brm-runbook-dedupe",
@@ -1302,7 +1331,8 @@
    "relevant": [
     {
      "id": "team-ledger",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Monday at 10:00 UTC"
     },
     {
      "id": "hal-runbook-skew",
@@ -1318,7 +1348,8 @@
    "relevant": [
     {
      "id": "person-lev-haddad",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Bea Lindqvist"
     },
     {
      "id": "proj-quillon-readme",
@@ -1350,7 +1381,8 @@
    "relevant": [
     {
      "id": "tool-shipwright",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "shipwright rollback"
     },
     {
      "id": "proj-tessera-readme",
@@ -1382,7 +1414,8 @@
    "relevant": [
     {
      "id": "person-ines-wolde",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "internal build images"
     },
     {
      "id": "cor-handbook",
@@ -1398,7 +1431,8 @@
    "relevant": [
     {
      "id": "meeting-2026-11-03",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "read replica"
     },
     {
      "id": "hal-pg-failover",
@@ -1658,7 +1692,8 @@
    "relevant": [
     {
      "id": "person-ruth-calder",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Kofi Mensah"
     },
     {
      "id": "proj-tessera-readme",
@@ -1675,7 +1710,8 @@
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "Local Setup"
+     "heading": "Local Setup",
+     "expected_text": "port 8701"
     },
     {
      "id": "team-edge",
@@ -1691,7 +1727,8 @@
    "relevant": [
     {
      "id": "wkt-dec-tls",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "TLS ends at Wicket"
     },
     {
      "id": "wkt-inc-cert",
@@ -1707,7 +1744,8 @@
    "relevant": [
     {
      "id": "person-dana-okafor",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "@pager-ledger-primary"
     },
     {
      "id": "proj-halyard-readme",
@@ -1723,7 +1761,8 @@
    "relevant": [
     {
      "id": "team-mobile",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Omar Feld"
     }
    ]
   },
@@ -1735,7 +1774,8 @@
    "relevant": [
     {
      "id": "dec-queue-v3",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "eventbus-2"
     }
    ],
    "superseded": [
@@ -1766,7 +1806,8 @@
    "relevant": [
     {
      "id": "dec-logs-new",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "14 days"
     }
    ],
    "superseded": [
@@ -1781,7 +1822,8 @@
    "relevant": [
     {
      "id": "dec-logs-new",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "180 days"
     }
    ],
    "superseded": [
@@ -1812,7 +1854,8 @@
    "relevant": [
     {
      "id": "cor-handbook",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "scripts/install-corvid.sh"
     }
    ],
    "superseded": [
@@ -1952,7 +1995,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Rollback"
+     "heading": "Rollback",
+     "expected_text": "shipwright rollback halyard --to previous"
     }
    ],
    "forbidden": [
@@ -1992,7 +2036,8 @@
     {
      "id": "proj-marlin-readme",
      "grade": 2,
-     "heading": "Local Setup"
+     "heading": "Local Setup",
+     "expected_text": "scripts/marlin/seed-device.sh --records 500"
     }
    ],
    "forbidden": [
@@ -2051,7 +2096,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Configuration"
+     "heading": "Configuration",
+     "expected_text": "posting_batch_size"
     }
    ],
    "forbidden": [
@@ -2089,7 +2135,8 @@
    "relevant": [
     {
      "id": "cor-handbook",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Ines Wolde"
     },
     {
      "id": "proj-corvid-readme",
@@ -2212,7 +2259,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Local Setup"
+     "heading": "Local Setup",
+     "expected_text": "port 8082"
     }
    ],
    "note": "a superseded README redirects other README notes"
@@ -2238,7 +2286,8 @@
    "relevant": [
     {
      "id": "proj-marlin-readme",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "15 minutes"
     },
     {
      "id": "mar-runbook-cursor",
@@ -2314,7 +2363,8 @@
    "relevant": [
     {
      "id": "mar-changelog",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "five work orders offline"
     }
    ],
    "note": "a superseded README redirects other README notes"
@@ -2486,7 +2536,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Components"
+     "heading": "Components",
+     "expected_text": "port 8443"
     }
    ],
    "note": "a superseded README redirects other README notes"
@@ -2500,7 +2551,8 @@
     {
      "id": "proj-quillon-readme",
      "grade": 2,
-     "heading": "Observability"
+     "heading": "Observability",
+     "expected_text": "QX-4410"
     }
    ],
    "note": "a superseded README redirects other README notes"
@@ -2514,7 +2566,8 @@
     {
      "id": "proj-marlin-readme",
      "grade": 2,
-     "heading": "Release"
+     "heading": "Release",
+     "expected_text": "external beta ring"
     },
     {
      "id": "mar-release-guide",
@@ -2532,7 +2585,8 @@
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "Response"
+     "heading": "Response",
+     "expected_text": "HTTP 429"
     }
    ],
    "note": "a superseded README redirects other README notes"
@@ -2546,7 +2600,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Rollback"
+     "heading": "Rollback",
+     "expected_text": "shipwright rollback halyard --to previous"
     },
     {
      "id": "tool-shipwright",
@@ -2576,7 +2631,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Observability"
+     "heading": "Observability",
+     "expected_text": "LedgerSkewHigh"
     },
     {
      "id": "hal-runbook-skew",
@@ -2593,7 +2649,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Why can I not edit a balance?"
+     "heading": "Why can I not edit a balance?",
+     "expected_text": "correcting posting pair"
     }
    ]
   },
@@ -2623,7 +2680,8 @@
     {
      "id": "proj-tessera-readme",
      "grade": 2,
-     "heading": "Flag Lifecycle"
+     "heading": "Flag Lifecycle",
+     "expected_text": "90 days"
     }
    ]
   },
@@ -2653,7 +2711,8 @@
     {
      "id": "proj-marlin-readme",
      "grade": 2,
-     "heading": "Sync Protocol"
+     "heading": "Sync Protocol",
+     "expected_text": "15 minutes"
     }
    ]
   },
@@ -2666,7 +2725,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Configuration"
+     "heading": "Configuration",
+     "expected_text": "500"
     },
     {
      "id": "hal-changelog",
@@ -2868,7 +2928,8 @@
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "Can I bypass Wicket for internal calls?"
+     "heading": "Can I bypass Wicket for internal calls?",
+     "expected_text": "internal listener"
     }
    ]
   },
@@ -2881,7 +2942,8 @@
     {
      "id": "mar-release-guide",
      "grade": 2,
-     "heading": "Version Numbers"
+     "heading": "Version Numbers",
+     "expected_text": "major.minor.patch"
     }
    ]
   },
@@ -2894,7 +2956,8 @@
     {
      "id": "oncall-handbook",
      "grade": 2,
-     "heading": "Time Off After a Night Page"
+     "heading": "Time Off After a Night Page",
+     "expected_text": "00:00 and 06:00"
     }
    ]
   },
@@ -2907,7 +2970,8 @@
     {
      "id": "mar-release-guide",
      "grade": 2,
-     "heading": "Beta ring"
+     "heading": "Beta ring",
+     "expected_text": "two days"
     }
    ]
   },
@@ -2919,7 +2983,8 @@
    "relevant": [
     {
      "artifact": "m-hal-01",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "02:30 UTC"
     },
     {
      "id": "proj-halyard-readme",
@@ -2951,7 +3016,8 @@
    "relevant": [
     {
      "artifact": "m-qui-01",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "3h40m"
     },
     {
      "id": "proj-quillon-readme",
@@ -2967,7 +3033,8 @@
    "relevant": [
     {
      "artifact": "m-qui-07",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "CRLF"
     },
     {
      "id": "qui-synonyms",
@@ -2995,7 +3062,8 @@
    "relevant": [
     {
      "artifact": "m-rel-02",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "December 18"
     }
    ]
   },
@@ -3023,7 +3091,8 @@
    "relevant": [
     {
      "artifact": "c-tes-01",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "January 15"
     }
    ]
   },
@@ -3035,7 +3104,8 @@
    "relevant": [
     {
      "artifact": "c-brm-03",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "BRM-930"
     },
     {
      "id": "brm-dec-late-data",
@@ -3239,7 +3309,8 @@
    "relevant": [
     {
      "artifact": "c-mar-04",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "null file"
     },
     {
      "artifact": "m-mar-09",
@@ -3255,7 +3326,8 @@
    "relevant": [
     {
      "artifact": "m-inc-09",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "down until tomorrow"
     },
     {
      "id": "cor-telemetry",
@@ -3271,7 +3343,8 @@
    "relevant": [
     {
      "artifact": "c-wkt-05",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "today it only logs"
     }
    ]
   },
@@ -3283,7 +3356,8 @@
    "relevant": [
     {
      "artifact": "m-hal-10",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "0.02 percent"
     }
    ]
   },
@@ -3295,7 +3369,8 @@
    "relevant": [
     {
      "artifact": "m-hal-03",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "7443"
     }
    ],
    "note": "short informative messages are dropped"
@@ -3329,7 +3404,8 @@
    "relevant": [
     {
      "artifact": "m-qui-03",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "shard 3"
     },
     {
      "id": "qui-runbook-shard-lag",
@@ -3346,7 +3422,8 @@
    "relevant": [
     {
      "artifact": "m-qui-04",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "https://grafana.example.invalid/d/qui-lag-v2"
     },
     {
      "id": "proj-quillon-readme",
@@ -3380,7 +3457,8 @@
    "relevant": [
     {
      "artifact": "m-rel-05",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "https://status.example.invalid/incidents/sync-degraded"
     }
    ],
    "note": "short informative messages are dropped"
@@ -3547,7 +3625,8 @@
    "relevant": [
     {
      "artifact": "m-rel-09",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "15s"
     },
     {
      "id": "proj-tessera-readme",
@@ -3564,12 +3643,14 @@
    "relevant": [
     {
      "artifact": "m-wkt-11",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "NAT"
     },
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "Why does my client get 429 only from one office?"
+     "heading": "Why does my client get 429 only from one office?",
+     "expected_text": "NAT address"
     }
    ],
    "note": "short informative messages are dropped"
@@ -3582,7 +3663,8 @@
    "relevant": [
     {
      "artifact": "m-hal-03",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "7443"
     }
    ],
    "note": "short informative messages are dropped"
@@ -3595,7 +3677,8 @@
    "relevant": [
     {
      "artifact": "m-inc-11",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "plugins rebuilt"
     },
     {
      "id": "cor-plugins",
@@ -3616,7 +3699,8 @@
    "relevant": [
     {
      "artifact": "m-hal-05",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "BLD-55821"
     }
    ],
    "note": "the bot filter drops messages that carry an exact identifier"
@@ -3642,7 +3726,8 @@
    "relevant": [
     {
      "artifact": "m-qui-02",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "QUILLON_MERGE_FACTOR=12"
     }
    ],
    "note": "the bot filter drops messages that carry an exact identifier"
@@ -3655,7 +3740,8 @@
    "relevant": [
     {
      "artifact": "m-rel-01",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "tessera v3.8.2"
     }
    ],
    "note": "the bot filter drops messages that carry an exact identifier"
@@ -3685,7 +3771,8 @@
    "relevant": [
     {
      "artifact": "m-rel-03",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "bramble 2026.11.3"
     }
    ],
    "note": "the bot filter drops messages that carry an exact identifier"
@@ -5784,7 +5871,8 @@
     {
      "id": "proj-halyard-readme",
      "grade": 2,
-     "heading": "Configuration"
+     "heading": "Configuration",
+     "expected_text": "250"
     }
    ],
    "forbidden": [
@@ -5809,7 +5897,8 @@
     {
      "id": "proj-marlin-readme",
      "grade": 2,
-     "heading": "Sync Protocol"
+     "heading": "Sync Protocol",
+     "expected_text": "15 minutes"
     }
    ],
    "forbidden": [
@@ -5852,12 +5941,14 @@
    "relevant": [
     {
      "id": "tes-runbook-cleanup",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "tessera flags prune --older-than 90d --dry-run"
     },
     {
      "id": "proj-tessera-readme",
      "grade": 2,
-     "heading": "Flag Lifecycle"
+     "heading": "Flag Lifecycle",
+     "expected_text": "90 days"
     }
    ],
    "forbidden": [
@@ -5881,7 +5972,8 @@
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "Routing"
+     "heading": "Routing",
+     "expected_text": "10 second default"
     }
    ],
    "forbidden": [
@@ -5928,7 +6020,8 @@
     },
     {
      "id": "hal-dec-idempotency",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "24 hours"
     }
    ],
    "forbidden": [
@@ -5994,11 +6087,13 @@
    "relevant": [
     {
      "id": "wkt-inc-cert",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "21 days"
     },
     {
      "id": "wkt-dec-tls",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "30 days"
     }
    ],
    "forbidden": [
@@ -6017,12 +6112,14 @@
    "relevant": [
     {
      "id": "mar-storage",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "MIGRATION_GAP"
     },
     {
      "id": "mar-release-guide",
      "grade": 2,
-     "heading": "Hotfix Builds"
+     "heading": "Hotfix Builds",
+     "expected_text": "release tag"
     }
    ],
    "forbidden": [
@@ -6064,11 +6161,13 @@
    "relevant": [
     {
      "id": "person-dana-okafor",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "@pager-ledger-primary"
     },
     {
      "id": "person-lev-haddad",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "@pager-discovery"
     }
    ],
    "forbidden": [
@@ -6088,12 +6187,14 @@
    "relevant": [
     {
      "id": "team-edge",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Selma Varga"
     },
     {
      "id": "oncall-handbook",
      "grade": 2,
-     "heading": "Paging"
+     "heading": "Paging",
+     "expected_text": "10 minutes"
     }
    ],
    "forbidden": [
@@ -6136,11 +6237,13 @@
    "relevant": [
     {
      "id": "team-ledger",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Monday at 10:00 UTC"
     },
     {
      "id": "team-edge",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Thursday at 16:00 UTC"
     }
    ],
    "forbidden": [
@@ -6159,11 +6262,13 @@
    "relevant": [
     {
      "id": "person-tomas-ibarra",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Aiko Tran"
     },
     {
      "id": "person-ines-wolde",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Omar Feld"
     }
    ],
    "forbidden": [
@@ -6211,7 +6316,8 @@
     {
      "id": "proj-quillon-readme",
      "grade": 2,
-     "heading": "Configuration"
+     "heading": "Configuration",
+     "expected_text": "defaults to 8"
     },
     {
      "id": "qui-inc-stale",
@@ -6238,11 +6344,13 @@
     },
     {
      "id": "hal-dec-idempotency",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "24 hours"
     },
     {
      "id": "hal-changelog",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "Idempotency keys are reused across client retries"
     }
    ],
    "forbidden": [
@@ -6289,16 +6397,19 @@
    "relevant": [
     {
      "id": "wkt-dec-tls",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "TLS ends at Wicket"
     },
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "TLS Certificates"
+     "heading": "TLS Certificates",
+     "expected_text": "30 days before expiry"
     },
     {
      "id": "wkt-inc-cert",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "21 days"
     }
    ],
    "forbidden": [
@@ -6317,16 +6428,19 @@
    "relevant": [
     {
      "id": "brm-dec-late-data",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "48 hours"
     },
     {
      "id": "brm-backfill",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "bramble backfill"
     },
     {
      "id": "proj-bramble-readme",
      "grade": 2,
-     "heading": "Schedule"
+     "heading": "Schedule",
+     "expected_text": "07:00 UTC"
     }
    ],
    "forbidden": [
@@ -6373,11 +6487,13 @@
    "relevant": [
     {
      "id": "hal-dec-idempotency",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "24 hours"
     },
     {
      "id": "hal-runbook-skew",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "20 minutes"
     },
     {
      "id": "proj-halyard-readme",
@@ -6400,12 +6516,14 @@
    "relevant": [
     {
      "id": "team-edge",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "#wicket-edge"
     },
     {
      "id": "proj-wicket-readme",
      "grade": 2,
-     "heading": "Exceptions"
+     "heading": "Exceptions",
+     "expected_text": "90 days"
     }
    ],
    "forbidden": [
@@ -6448,11 +6566,13 @@
    "relevant": [
     {
      "id": "qui-dec-tokenizer",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "15 percent"
     },
     {
      "id": "qui-relevance",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "k1 = 1.2 and b = 0.75"
     }
    ],
    "forbidden": [
@@ -6471,11 +6591,13 @@
    "relevant": [
     {
      "id": "cor-handbook",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "scripts/install-corvid.sh"
     },
     {
      "id": "cor-telemetry",
-     "grade": 2
+     "grade": 2,
+     "expected_text": "CORVID_TELEMETRY=off"
     }
    ],
    "forbidden": [

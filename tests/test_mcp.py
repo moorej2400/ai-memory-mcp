@@ -322,18 +322,20 @@ def test_the_response_holds_no_empty_optional_field(benchmark_settings: Settings
             assert all(citation.values())
             assert citation["memory_id"] == evidence["memory_id"]
             assert citation.get("slice_id") == evidence.get("slice_id")
-            assert {"source_id", "heading", "text", "score"} <= set(evidence)
-            zero = {"heading", "score", "segment_start"}
+            assert {"source_id", "heading", "text"} <= set(evidence)
+            assert "score" not in evidence
+            zero = {"heading", "segment_start"}
             assert all(value for name, value in evidence.items() if name not in zero)
         assert all(value for item in payload["relationships"] for value in item.values())
 
 
 def test_a_position_of_zero_stays_in_the_response() -> None:
     evidence = RecallEvidence(
-        memory_id="note", source_id="core", heading="", text="Text.", score=0.0, segment_start=0
+        memory_id="note", source_id="core", heading="", text="Text.", segment_start=0
     )
     payload = evidence.model_dump(mode="json")
-    assert (payload["segment_start"], payload["heading"], payload["score"]) == (0, "", 0.0)
+    assert (payload["segment_start"], payload["heading"]) == (0, "")
+    assert "score" not in payload
     assert "author_name" not in payload and "artifact_uri" not in payload
     # The omitted fields get their defaults when the server reads the worker result.
     assert RecallEvidence.model_validate(payload) == evidence

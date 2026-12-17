@@ -158,7 +158,7 @@ def test_cases_are_valid_graded_and_stratified() -> None:
 # ---------------------------------------------------------------------------
 # Grading and gate logic
 # ---------------------------------------------------------------------------
-def _item(memory_id: str, heading: str = "", text: str = "") -> E.RankedItem:
+def _item(memory_id: str, heading: str = "", text: str = "supporting fact") -> E.RankedItem:
     return E.RankedItem(
         key=E._slice_key(memory_id, heading), memory_id=memory_id, heading=heading, text=text
     )
@@ -185,12 +185,12 @@ def test_grading_uses_graded_relevance_and_credits_each_target_once() -> None:
     assert graded["recall_at_5"] == 1.0
     assert 0.0 < graded["ndcg_at_10"] < 1.0
 
-    # A repeated slice takes no new rank position and earns no new credit.
+    # A repeated slice keeps its real rank position and earns no new credit.
     repeated = E.grade_ranking(
         case, [_item("answer", heading="Deploy"), _item("answer", heading="Deploy"),
                _item("answer", heading="Rollback")]
     )
-    assert repeated["answer_rank"] == 2
+    assert repeated["answer_rank"] == 3
     # Credit for one target never exceeds the gain of its grade.
     both = E.grade_ranking(
         case, [_item("answer", heading="Rollback"), _item("related"),
@@ -497,7 +497,7 @@ def test_each_configuration_has_its_own_baseline_file(tmp_path: Path) -> None:
     assert any("recorded for reranker 'gte'" in f for f in gate["failures"])
 
 
-def test_a_reranker_run_without_its_baseline_only_warns(
+def test_a_reranker_run_without_its_baseline_fails_until_baseline_is_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     report = _report(0.8, 0.6, reranker="gte")
@@ -509,12 +509,12 @@ def test_a_reranker_run_without_its_baseline_only_warns(
     code = E.main(
         ["--reranker", "gte", "--skip-model2vec", "--output-dir", str(tmp_path / "runs")]
     )
-    assert code == 0
+    assert code == 1
     assert not (tmp_path / "baseline-gte.json").exists()
 
     code = E.main(
         [
-            "--reranker", "gte", "--skip-model2vec", "--write-baseline",
+            "--reranker", "gte", "--embedding-provider", "hashed", "--skip-model2vec", "--write-baseline",
             "--output-dir", str(tmp_path / "runs"),
         ]
     )
@@ -764,6 +764,8 @@ def test_private_mode_reads_a_copy_and_writes_only_to_the_output_dir(tmp_path: P
     output = tmp_path / "runs"
     code = E.main(
         [
+            "--embedding-provider", "hashed",
+            "--reranker", "none",
             "--cases", str(cases),
             "--vault", str(vault),
             "--artifact-db", str(settings.artifact_db),
@@ -819,4 +821,46 @@ def test_a_real_embedder_regression_fails_the_default_command(
     assert run(0.0)[0] == 0
     code, output = run(0.1)
     assert code == 1
-    assert "model2vec: regression" in output
+    assert "regression:" in output
+
+
+def test_release_gate_fails_on_crashed_model_missing_baseline_and_marks_quick_non_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_report(provider: str, reranker: str) -> dict[str, Any]:
+        base = _report(0.9, 0.7, reranker=reranker)
+        base.update(embedding_provider=provider, run_at="2026-01-01T00:00:00+00:00", label="test", cases=[])
+        return _fixture_shaped(base)
+
+    monkeypatch.setattr(E, "verify_contract", lambda root: "abc")
+    monkeypatch.setattr(E, "eval_root", lambda: tmp_path)
+    monkeypatch.setattr(E, "model2vec_available", lambda: True)
+    runs = ["--output-dir", str(tmp_path / "runs")]
+
+    def crashing_run(**kwargs: Any) -> dict[str, Any]:
+        if kwargs["embedding_provider"] == "model2vec":
+            raise RuntimeError("injected model crash")
+        return fake_report(kwargs["embedding_provider"], kwargs["reranker"])
+
+    E.write_baseline(tmp_path / "baseline-gte.json", fake_report("hashed", "gte"))
+    monkeypatch.setattr(E, "run_evaluation", crashing_run)
+    assert E.main(["--embedding-provider", "hashed", "--reranker", "gte", *runs]) == 1
+    assert "model2vec: run failed" in capsys.readouterr().out
+
+    monkeypatch.setattr(E, "run_evaluation", lambda **kw: fake_report(kw["embedding_provider"], kw["reranker"]))
+    assert E.main(runs) == 1
+    assert "no recorded baseline" in capsys.readouterr().out
+    assert E.main(["--embedding-provider", "auto", "--reranker", "gte", *runs]) == 1
+    assert "no recorded baseline" in capsys.readouterr().out
+
+    for provider in E.BASELINE_PROVIDERS:
+        E.write_baseline(tmp_path / "baseline.json", fake_report(provider, "none"))
+    assert E.main(["--embedding-provider", "model2vec", "--reranker", "none", *runs]) == 1
+    assert "release gate requires model2vec with gte" in capsys.readouterr().out
+
+    assert E.main(["--quick", *runs]) == 0
+    assert "NOT A RELEASE RESULT" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as exc_info:
+        E.main(["--quick", "--write-baseline", *runs])
+    assert exc_info.value.code == 2

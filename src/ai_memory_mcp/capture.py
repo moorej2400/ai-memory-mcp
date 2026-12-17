@@ -188,7 +188,7 @@ def _existing_identity_paths(
     primary_source_id: str = "core",
 ) -> list[str]:
     from .config import Settings
-    from .index import current_index_path
+    from .index import _eligible_markdown, current_index_path
 
     resolved_state = state_dir or (root / ".ai-memory" / "indexes")
     index_path: Path | None = None
@@ -238,17 +238,16 @@ def _existing_identity_paths(
             pass
 
     collisions = []
-    for path in root.rglob("*.md"):
-        relative_parts = path.relative_to(root).parts
-        # Use the indexer rule: dot-segments and `Restricted` segments (any
-        # letter case, any depth) are never read here.
-        if any(part.startswith(".") for part in relative_parts):
-            continue
-        if _is_restricted(path.relative_to(root).as_posix()):
-            continue
+    if not root.is_dir():
+        return collisions
+    for path in _eligible_markdown(root):
         if _same_file(path.resolve(), target):
             continue
-        metadata, _, error = parse_markdown(path.read_text(encoding="utf-8-sig"))
+        try:
+            raw = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        metadata, _, error = parse_markdown(raw)
         if error is None and str(metadata.get("memory_id") or "") == memory_id:
             collisions.append(path.relative_to(root).as_posix())
     return collisions

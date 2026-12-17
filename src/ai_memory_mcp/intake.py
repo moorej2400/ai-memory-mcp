@@ -128,22 +128,12 @@ def inspect_markdown(
     return InspectedNote(path, metadata, body, tuple(issues))
 
 
-def _markdown_paths(root: Path) -> list[Path]:
-    return sorted(
-        (
-            path
-            for path in root.rglob("*.md")
-            if not any(part.startswith(".") for part in path.relative_to(root).parts)
-            and not any(part.casefold() == "restricted" for part in path.relative_to(root).parts)
-        ),
-        key=lambda value: value.as_posix().casefold(),
-    )
-
-
 def inspect_vault(root: Path, *, require_current: bool = False) -> dict[str, Any]:
+    from .index import _eligible_markdown
+
     notes: list[InspectedNote] = []
     issues: list[IntakeIssue] = []
-    for note_path in _markdown_paths(root):
+    for note_path in _eligible_markdown(root, strict=True):
         relative = note_path.relative_to(root).as_posix()
         inspected = inspect_markdown(
             note_path.read_text(encoding="utf-8-sig"),

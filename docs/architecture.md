@@ -610,7 +610,7 @@ For 71 of these questions, the first result was the correct note.
 These tests have limits:
 
 - The score, the no-answer warning, and the tool description changed together with the label. The tests do not show the effect of the label alone.
-- The responses without the label had no score, but response version 3 keeps the score.
+- Public recall evidence omits `score` because first-stage scores do not match the order after the reranker runs. Recall keeps scores in internal diagnostics.
 - They used only the synthetic dev cases and the results of the `gte` reranker.
 - They used two calling models.
 - The prompts were strict. A caller without such a prompt can give a different result.
@@ -649,8 +649,13 @@ If the note has no other text, recall uses the search.
 
 ## Order of notes and raw messages
 
-Usually, the notes that match the query take the places up to the `limit` first.
-A maximum of two raw messages then follow as leads, but only in places that stay empty.
+Without a reranker, the notes that match the query take the first places.
+Raw excerpts fill the remaining free places up to `limit`.
+With a reranker, recall keeps the complete note window and appends bounded raw excerpts.
+Each raw excerpt combines the matching message, its reply links, and nearby thread messages in time order.
+Messages from one thread stretch collapse into one excerpt.
+Every included message obeys scope, status, and secret masking rules.
+The reranker scores the notes and raw excerpts together, and recall cuts the list to `limit`.
 
 A raw message can come before the notes in these conditions:
 
@@ -672,8 +677,9 @@ Protected notes that start outside the window enter at the end of the window in 
 
 With the `gte` reranker, the model scores each free result in its window and sorts these results.
 The score is a probability from 0 to 1.
-The model does not run when the window has fewer than two free results.
-A result with an exact identifier match or an exact phrase match keeps its position at the top, and the model does not score it.
+Results with an exact identifier match or an exact phrase match stay ahead of results without one.
+For a bare lookup of an identifier, name, or quoted phrase, those results keep their first-stage order.
+When a question adds words beyond an identifier or quoted phrase, the reranker orders multiple exact matches among themselves.
 A superseded-note redirect and a multi-hop bridge result keep their first-stage positions.
 
 When the reranker is not available or fails, recall keeps the first-stage order and adds a warning.

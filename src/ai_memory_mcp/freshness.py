@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import Settings
 from .generation import _publish_json
-from .index import MemoryIndex, current_index_path
+from .index import MemoryIndex, current_index_path, index_schema_matches
 
 RECONCILIATION_INTERVAL_SECONDS = 2.0
 
@@ -31,11 +31,14 @@ def publish_markdown_freshness(
 
 
 def reconcile_markdown(settings: Settings) -> dict[str, Any] | None:
-    snapshot = current_index_path(settings)
+    snapshot = current_index_path(settings, any_schema=True)
     if snapshot is None:
         return None
     try:
-        stale = MemoryIndex(settings, path=snapshot).canonical_stale()
+        stale = (
+            not index_schema_matches(snapshot)
+            or MemoryIndex(settings, path=snapshot).canonical_stale()
+        )
     except (OSError, ValueError, sqlite3.DatabaseError):
         stale = True
     return publish_markdown_freshness(settings, snapshot, stale)

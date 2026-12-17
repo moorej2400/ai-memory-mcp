@@ -94,7 +94,7 @@ def test_schema_v12_slices_table_populated_on_sync(tmp_path: Path) -> None:
         version = conn.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()["value"]
-        assert int(version) == SCHEMA_VERSION == 17
+        assert int(version) == SCHEMA_VERSION == 18
 
         rows = conn.execute(
             "SELECT * FROM slices WHERE memory_id = ? ORDER BY line_start",

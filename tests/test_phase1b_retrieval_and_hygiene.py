@@ -173,7 +173,7 @@ def test_tiered_two_band_recall_triggers_and_hygiene(
         if hit.evidence_class != "distilled"
     ]
     assert "raw-bot" not in raw_ids
-    assert len(raw_ids) == 2
+    assert len(raw_ids) == 3
 
     # Newer raw hit than distilled updated timestamp also triggers Band 2.
     newer_triggered = merge_artifact_evidence(
@@ -285,7 +285,7 @@ def test_parse_document_normalizes_status(
 def test_supersedes_redirect_forward_reverse_and_cycle_safe(
     tmp_path: Path,
 ) -> None:
-    assert SCHEMA_VERSION == 17
+    assert SCHEMA_VERSION == 18
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "OldPolicy.md").write_text(

@@ -221,6 +221,7 @@ class ArtifactSearchHit(StrictModel):
     parent_artifact_uri: str | None = None
     meeting_artifact_uri: str | None = None
     continuation: bool = False
+    supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 
 class ArtifactReadRecord(StrictModel):
