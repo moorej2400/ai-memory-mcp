@@ -64,7 +64,7 @@ def test_an_ineligible_identifier_does_not_use_the_exact_route(service: MemorySe
 @pytest.mark.parametrize(
     ("query", "memory_id"),
     (
-        ("HAL-100", "mem-relay"), ("HAL-555", "mem-berth"),
+        ("HAL-555", "mem-berth"),
         # The frontmatter declares it for the whole note.
         ("HAL-999", "mem-berth"),
         ("mem-relay", "mem-relay"), ("Relay notes", "mem-relay"),
@@ -73,12 +73,15 @@ def test_an_ineligible_identifier_does_not_use_the_exact_route(service: MemorySe
 def test_an_eligible_identity_uses_the_exact_route(
     service: MemoryService, query: str, memory_id: str
 ) -> None:
-    if query == "HAL-100":
-        # Three notes hold this ticket ID in active text.
-        memory_id = service.recall(query).evidence[0].memory_id
     response = service.recall(query)
     assert response._diagnostics["route"] == "exact"
     assert response.evidence[0].memory_id == memory_id
+
+
+def test_a_ticket_id_in_three_notes_returns_the_three_notes(service: MemoryService) -> None:
+    response = service.recall("HAL-100")
+    assert response._diagnostics["route"] != "exact"
+    assert {item.memory_id for item in response.evidence[:3]} == {"mem-relay", "mem-pilot", "mem-berth"}
 
 
 def test_an_earlier_index_is_rebuilt_and_gives_the_same_result(
@@ -288,3 +291,36 @@ def test_exact_identifier_matches_are_never_evicted_by_channel_leaders(
     expected = min(exact_count, limit)
     assert sum(hit.memory_id.startswith("mem-id") for hit in ranked) == expected
     assert all(hit.memory_id.startswith("mem-id") for hit in ranked[:expected])
+
+
+@pytest.mark.parametrize("query", ("ZQ-118", "get ZQ-118"))
+def test_an_identifier_that_several_notes_hold_returns_all_of_them(tmp_path: Path, query: str) -> None:
+    notes = [
+        (f"pump{index}", f"Team {index} checked the pump for ZQ-118.", "", "active")
+        for index in range(4)
+    ]
+    service = _make_service(tmp_path, [*notes, ("cache", "The cache keeps entries for ten minutes.", "", "active")])
+    response = service.recall(query)
+    assert response.intent != "exact"
+    assert {item.memory_id for item in response.evidence[:4]} == {f"mem-pump{index}" for index in range(4)}
+
+
+def test_an_identifier_that_one_note_holds_still_uses_the_exact_route(tmp_path: Path) -> None:
+    service = _make_service(tmp_path, [
+        ("pump", "Team 1 checked the pump for ZQ-118.", "", "active"),
+        ("cache", "The cache keeps entries for ten minutes.", "", "active"),
+    ])
+    response = service.recall("ZQ-118")
+    assert response.intent == "exact"
+    assert [item.memory_id for item in response.evidence] == ["mem-pump"]
+
+
+def test_a_title_match_wins_over_notes_that_only_mention_the_identifier(tmp_path: Path) -> None:
+    service = _make_service(tmp_path, [
+        ("zq-118", "The pump ticket.", "", "active"),
+        ("other1", "Team 1 mentioned ZQ-118.", "", "active"),
+        ("other2", "Team 2 mentioned ZQ-118.", "", "active"),
+    ])
+    response = service.recall("zq-118 notes")
+    assert response.intent == "exact"
+    assert response.evidence[0].memory_id == "mem-zq-118"

@@ -631,12 +631,13 @@ A query that is only an identity, such as `HAL-204` or a note title, can select 
 A query of more than 10 words or 160 characters, or a query that ends with `?`, uses the search.
 A query that starts with a command word, such as `show` or `open`, is an exception.
 A title, a file name, or an alias that more than one note has always uses the search.
+An identifier that more than one eligible note holds also uses the search, so recall returns each of these notes.
 In a recall of active notes, an identifier selects a note only when an eligible part of the note contains it.
 The eligible parts are the title, the path, the frontmatter, and the sections that are not superseded or archived.
 An identifier that the frontmatter declares always counts.
 A declared value with a space, such as `PR 42`, is one identifier.
 
-The index stores this information since schema version 17.
+The index stores this information since schema version 18.
 An index of an earlier version needs one `memory_sync`, which rebuilds the index automatically.
 Until then, recall reports `index_upgrade_required`, and Markdown recall is not available.
 If the rebuild fails or stops, the server ignores the incomplete index and keeps the published index.

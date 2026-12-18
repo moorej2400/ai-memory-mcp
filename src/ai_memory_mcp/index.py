@@ -1112,8 +1112,9 @@ class MemoryIndex:
         or an identifier that occurs in the note. With
         ``eligible_identifiers_only``, an identifier counts only when the
         frontmatter declares it or an active section holds it. With
-        ``unique_name_only``, a title, a file name, or an alias counts only
-        when no other note in the scope has the same name.
+        ``unique_name_only``, a title, a file name, an alias, or an
+        identifier counts only when no other note in the scope has it at the
+        same level. An identifier that several notes hold names none of them.
         """
         where, parameters = scope_sql(
             scope or ScopeFilter(status=""),
@@ -1145,7 +1146,10 @@ class MemoryIndex:
         if not rows or (
             unique_name_only
             and len(rows) == 2
-            and all(row["priority"] in NAME_PRIORITIES for row in rows)
+            and (
+                all(row["priority"] in NAME_PRIORITIES for row in rows)
+                or rows[0]["priority"] == rows[1]["priority"] >= IDENTIFIER_ALIAS_PRIORITY
+            )
         ):
             return None
         return decode_document(rows[0])
