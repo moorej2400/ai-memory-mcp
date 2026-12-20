@@ -42,13 +42,14 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 from unittest import mock
 
 import yaml
 
 from . import constants
 from .evidence_check import (
+    GRADER_VERSION,
     RawArtifactRecord,
     contains_whole_value,
     find_response_leaks,
@@ -68,6 +69,15 @@ from .frontmatter import split_frontmatter
 SCHEMA_VERSION = 1
 LOCK_NAME = "eval-lock.json"
 BASELINE_NAME = "baseline.json"
+SUITES: dict[str, str] = {
+    "eval": "eval",
+    "hard": "eval-hard",
+}
+SUITE_CHOICES = tuple(SUITES)
+VECTOR_LIFT_CATEGORIES: tuple[str, ...] = (
+    "paraphrase_zero_overlap",
+    "unidentified_entity",
+)
 RERANKERS = ("none", "gte")
 BASELINE_PROVIDERS = ("hashed", "model2vec")
 SHIPPING_PROVIDER = "model2vec"
@@ -150,8 +160,18 @@ def bm25_tier_gates(reranker: str | None) -> bool:
     return (reranker or "none") != "none"
 
 
-def eval_root() -> Path:
-    return Path(__file__).resolve().parents[2] / "benchmarks" / "eval"
+def normalize_suite(suite: str = "eval") -> str:
+    """Normalize a suite name or raise ValueError for an unknown suite."""
+    if suite not in SUITES:
+        choices = ", ".join(SUITE_CHOICES)
+        raise ValueError(f"Unknown evaluation suite {suite!r}. Use one of: {choices}.")
+    return suite
+
+
+def eval_root(suite: str = "eval") -> Path:
+    """Return the benchmark directory for the selected evaluation suite."""
+    key = normalize_suite(suite)
+    return Path(__file__).resolve().parents[2] / "benchmarks" / SUITES[key]
 
 
 # ---------------------------------------------------------------------------
@@ -1402,6 +1422,31 @@ def _case_kind(case: dict[str, Any]) -> str:
     return "answerable"
 
 
+@contextmanager
+def vectors_disabled() -> Iterator[None]:
+    """Disable both Markdown and artifact vector search channels for a control run."""
+    from .artifacts import vector_index
+    from .artifacts.models import ArtifactVectorSearchResult
+    from .retrieval import RetrievalEngine
+
+    def _empty_markdown_semantic(
+        self: Any,
+        query: str,
+        scope: Any,
+        limit: int,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> list[Any]:
+        return []
+
+    def _empty_artifact_semantic(*args: Any, **kwargs: Any) -> ArtifactVectorSearchResult:
+        return ArtifactVectorSearchResult(available=True)
+
+    with mock.patch.object(RetrievalEngine, "_semantic", _empty_markdown_semantic), \
+            mock.patch.object(vector_index, "search_artifact_vectors", _empty_artifact_semantic):
+        yield
+
+
 def run_evaluation(
     *,
     cases_path: Path,
@@ -1413,6 +1458,8 @@ def run_evaluation(
     contract_sha256: str | None = None,
     mode: str = "fixture",
     reranker: str = "none",
+    suite: str | None = None,
+    include_vectors_off: bool = False,
 ) -> dict[str, Any]:
     """Run production recall and the BM25 baseline over one corpus."""
     from .service import MemoryService
@@ -1480,7 +1527,11 @@ def run_evaluation(
                         "kind": _case_kind(case),
                         "query": case["query"],
                         "superseded": bool(case.get("superseded")),
-                        "group": primary_targets[0] if primary_targets else case.get("category", case["id"]),
+                        "group": (
+                            str(case["group"])
+                            if case.get("group")
+                            else (primary_targets[0] if primary_targets else case.get("category", case["id"]))
+                        ),
                         "production": {
                             **_system_case(world, case, prod_items, response=response),
                             "latency_ms": round(latency, 3),
@@ -1488,6 +1539,28 @@ def run_evaluation(
                         "bm25": _system_case(world, case, bm25_items),
                     }
                     rows.append(row)
+                if include_vectors_off:
+                    with vectors_disabled():
+                        for case, row in zip(cases, rows):
+                            reconcile_markdown(world.settings)
+                            scope = dict(case.get("scope") or {})
+                            voff_started = time.perf_counter()
+                            voff_response = service.recall(case["query"], limit=RESULT_DEPTH, **scope)
+                            voff_latency = (time.perf_counter() - voff_started) * 1000
+                            voff_state = voff_response._execution_state
+                            allow_partial = bool(case.get("allow_partial"))
+                            voff_ok, voff_reason = response_execution_ok(voff_response, allow_partial=allow_partial)
+                            if not voff_ok or (
+                                not allow_partial and "markdown_freshness_unknown" in (voff_state.reason_codes or ())
+                            ):
+                                raise RuntimeError(
+                                    f"Vectors-off control recall did not run as requested for case {case['id']}: "
+                                    f"{voff_reason or f'{voff_state.execution} {voff_state.reason_codes}'}"
+                                )
+                            row["vectors_off"] = {
+                                **_system_case(world, case, production_items(world, voff_response), response=voff_response),
+                                "latency_ms": round(voff_latency, 3),
+                            }
             finally:
                 baseline.close()
             # Briefings write nothing with write=False, so they run after recall.
@@ -1498,10 +1571,35 @@ def run_evaluation(
         corpus["index_chunks"] = sync.index.chunks if sync.index else 0
 
     systems = summarize_systems(rows)
-    return {
+    prod_vs_bm25 = paired_bootstrap(rows)
+    stats: dict[str, Any] = {"bootstrap": prod_vs_bm25}
+    if include_vectors_off and any("vectors_off" in row for row in rows):
+        stats["vectors_off_bootstrap"] = paired_bootstrap_systems(rows, "production", "vectors_off")
+        if any(
+            row["kind"] == "answerable" and row.get("category") in VECTOR_LIFT_CATEGORIES
+            for row in rows
+        ):
+            stats["vector_lift_bootstrap"] = paired_bootstrap_systems(
+                rows,
+                "production",
+                "vectors_off",
+                categories=VECTOR_LIFT_CATEGORIES,
+            )
+    suite_key = normalize_suite(suite) if suite is not None else None
+    report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
+        "benchmark": "eval-hard" if suite_key == "hard" else "eval",
+        "benchmark_version": (
+            f"{contract_sha256}+g{GRADER_VERSION}"
+            if contract_sha256
+            else f"private+g{GRADER_VERSION}"
+        ),
         "label": label,
         "mode": mode,
+    }
+    if suite_key is not None and mode != "private":
+        report["suite"] = suite_key
+    report.update({
         "run_at": datetime.now(timezone.utc).isoformat(),
         "embedding_provider": embedding_provider,
         "reranker": reranker,
@@ -1519,15 +1617,19 @@ def run_evaluation(
             "semantic_queries_with_hits": semantic_queries_with_hits,
             "semantic_candidates_total": semantic_candidates_total,
         },
-        "statistics": {"bootstrap": paired_bootstrap(rows)},
+        "statistics": stats,
         "cases": rows,
-    }
+    })
+    return report
 
 
 def summarize_systems(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Summarize each system per split, for all cases, and per category."""
     systems: dict[str, Any] = {}
-    for system in ("production", "bm25"):
+    system_names = ["production", "bm25"]
+    if any("vectors_off" in row for row in rows):
+        system_names.append("vectors_off")
+    for system in system_names:
         groups: dict[str, Any] = {"all": summarize(rows, system)}
         for split in SPLITS:
             groups[split] = summarize([r for r in rows if r["split"] == split], system)
@@ -1546,23 +1648,39 @@ def summarize_systems(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return systems
 
 
-def paired_bootstrap(
+def paired_bootstrap_systems(
     rows: list[dict[str, Any]],
+    system_a: str = "production",
+    system_b: str = "bm25",
     *,
+    categories: Sequence[str] | None = None,
     resamples: int = BOOTSTRAP_RESAMPLES,
     seed: int = BOOTSTRAP_SEED,
 ) -> dict[str, Any]:
-    """Paired bootstrap of production minus BM25 on answerable cases.
+    """Paired grouped bootstrap of ``system_a`` minus ``system_b`` on answerable cases.
 
     Resamples whole groups (by primary target source / topic when ``group`` is
     present on rows) so repeated questions on the same note do not inflate
     effective sample size. Each split uses a new ``random.Random(seed)``.
     """
-    result: dict[str, Any] = {"resamples": resamples, "seed": seed, "splits": {}}
+    allowed_categories = tuple(categories) if categories is not None else None
+    allowed_set = set(allowed_categories) if allowed_categories is not None else None
+    result: dict[str, Any] = {
+        "resamples": resamples,
+        "seed": seed,
+        "systems": [system_a, system_b],
+        "splits": {},
+    }
+    if allowed_categories is not None:
+        result["categories"] = list(allowed_categories)
     for split in (*SPLITS, "all"):
         members = [
             r for r in rows
-            if r["kind"] == "answerable" and (split == "all" or r["split"] == split)
+            if r["kind"] == "answerable"
+            and system_a in r
+            and system_b in r
+            and (allowed_set is None or r.get("category") in allowed_set)
+            and (split == "all" or r["split"] == split)
         ]
         n = len(members)
         entry: dict[str, Any] = {"n": n}
@@ -1573,7 +1691,7 @@ def paired_bootstrap(
         groups = [str(r.get("group") or r.get("id") or idx) for idx, r in enumerate(members)] if has_groups else None
         diffs = {
             metric: [
-                float(r["production"].get(key) or 0.0) - float(r["bm25"].get(key) or 0.0)
+                float(r[system_a].get(key) or 0.0) - float(r[system_b].get(key) or 0.0)
                 for r in members
             ]
             for metric, key in BOOTSTRAP_METRICS
@@ -1595,6 +1713,92 @@ def paired_bootstrap(
                 entry["n_groups"] = ci["n_groups"]
         result["splits"][split] = entry
     return result
+
+
+def paired_bootstrap(
+    rows: list[dict[str, Any]],
+    *,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """Paired bootstrap of production minus BM25 on answerable cases."""
+    return paired_bootstrap_systems(
+        rows,
+        "production",
+        "bm25",
+        resamples=resamples,
+        seed=seed,
+    )
+
+
+def check_vector_lift(
+    report: dict[str, Any],
+    *,
+    split: str = "dev",
+    metric: str = "recall_at_5",
+    categories: Sequence[str] | None = VECTOR_LIFT_CATEGORIES,
+) -> dict[str, Any]:
+    """Check that the grouped 95% CI of production minus vectors-off is above 0."""
+    cat_tuple = tuple(categories) if categories is not None else None
+    stats = report.get("statistics") or {}
+    bootstrap: dict[str, Any] | None = None
+    if cat_tuple is None:
+        bootstrap = stats.get("vectors_off_bootstrap")
+    elif cat_tuple == VECTOR_LIFT_CATEGORIES:
+        cached = stats.get("vector_lift_bootstrap")
+        if isinstance(cached, dict) and tuple(cached.get("categories") or ()) == cat_tuple:
+            bootstrap = cached
+    if (
+        bootstrap is None
+        and report.get("cases")
+        and any("vectors_off" in r for r in report["cases"])
+    ):
+        bootstrap = paired_bootstrap_systems(
+            report["cases"],
+            "production",
+            "vectors_off",
+            categories=cat_tuple,
+        )
+    entry = ((bootstrap or {}).get("splits") or {}).get(split) or {}
+    n = int(entry.get("n") or 0)
+    metric_ci = entry.get(metric)
+    cat_list = list(cat_tuple) if cat_tuple is not None else None
+    if n <= 0 or not isinstance(metric_ci, dict):
+        scope_desc = f" categories={','.join(cat_tuple)}" if cat_tuple else ""
+        return {
+            "passed": False,
+            "split": split,
+            "metric": metric,
+            "categories": cat_list,
+            "n": n,
+            "n_groups": entry.get("n_groups"),
+            "delta": None,
+            "ci_low": None,
+            "ci_high": None,
+            "reason": (
+                f"Missing vectors-off grouped bootstrap for split {split!r}, "
+                f"metric {metric!r}{scope_desc}."
+            ),
+        }
+    ci_low = float(metric_ci["ci_low"])
+    ci_high = float(metric_ci["ci_high"])
+    delta = float(metric_ci["delta"])
+    passed = ci_low > 0.0
+    return {
+        "passed": passed,
+        "split": split,
+        "metric": metric,
+        "categories": cat_list,
+        "n": n,
+        "n_groups": entry.get("n_groups"),
+        "delta": delta,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "reason": "" if passed else (
+            f"Vector lift 95% CI [{ci_low:+.4f}, {ci_high:+.4f}] on {split} {metric} "
+            f"(n={n}, groups={entry.get('n_groups')}) is not above 0."
+        ),
+    }
 
 
 def generalization_gap_interval(
@@ -1663,6 +1867,7 @@ def evaluate_gate(
     tolerance: float = DEFAULT_TOLERANCE,
     require_baseline: bool = False,
     bm25_gating: bool | None = None,
+    vector_lift_gating: bool | None = None,
 ) -> dict[str, Any]:
     """Apply the three gate tiers to ``report``.
 
@@ -1702,6 +1907,15 @@ def evaluate_gate(
                 f"semantic-channel-empty: recall semantic channel returned 0 candidates "
                 f"across {sem_checked} ranked query/queries"
             )
+    if vector_lift_gating is None:
+        vector_lift_gating = report.get("suite") == "hard"
+    vector_lift: dict[str, Any] | None = None
+    if vector_lift_gating:
+        vector_lift = check_vector_lift(report, split="dev", metric="recall_at_5")
+        if not vector_lift["passed"]:
+            failures.append(f"vector-lift: {vector_lift['reason']}")
+    elif "vectors_off" in report.get("systems", {}):
+        vector_lift = check_vector_lift(report, split="dev", metric="recall_at_5")
 
     # Tier B: the fair BM25 baseline. It gates a reranker configuration and
     # is reported, without a failure, for the configuration without one.
@@ -1719,15 +1933,21 @@ def evaluate_gate(
                     f"is below BM25 {bm25_value:.4f}"
                 )
     n_holdout = int(production["holdout"].get("answerable") or 0)
-    for metric in BM25_FLOOR_METRICS:
-        margin = non_inferiority_margin(n_holdout, metric)
-        prod_value = production["holdout"][metric] or 0.0
-        bm25_value = bm25["holdout"][metric] or 0.0
-        if prod_value + 1e-9 < bm25_value - margin:
-            tier_b.append(
-                f"bm25-non-inferiority: production holdout {metric} {prod_value:.4f} "
-                f"is below BM25 {bm25_value:.4f} minus margin {margin:.4f} (n={n_holdout})"
-            )
+    has_holdout = (
+        n_holdout > 0
+        or production["holdout"].get("mrr_at_10") is not None
+        or bm25["holdout"].get("mrr_at_10") is not None
+    )
+    if has_holdout:
+        for metric in BM25_FLOOR_METRICS:
+            margin = non_inferiority_margin(n_holdout, metric)
+            prod_value = production["holdout"][metric] or 0.0
+            bm25_value = bm25["holdout"][metric] or 0.0
+            if prod_value + 1e-9 < bm25_value - margin:
+                tier_b.append(
+                    f"bm25-non-inferiority: production holdout {metric} {prod_value:.4f} "
+                    f"is below BM25 {bm25_value:.4f} minus margin {margin:.4f} (n={n_holdout})"
+                )
     bootstrap = (report.get("statistics") or {}).get("bootstrap")
     if bootstrap is None and report.get("cases"):
         bootstrap = paired_bootstrap(report["cases"])
@@ -1767,8 +1987,8 @@ def evaluate_gate(
 
     # Tier C: the generalization gap and the regression guard.
     dev_gap = (production["dev"]["mrr_at_10"] or 0.0) - (bm25["dev"]["mrr_at_10"] or 0.0)
-    holdout_gap = (production["holdout"]["mrr_at_10"] or 0.0) - (bm25["holdout"]["mrr_at_10"] or 0.0)
-    gap = dev_gap - holdout_gap
+    holdout_gap = ((production["holdout"]["mrr_at_10"] or 0.0) - (bm25["holdout"]["mrr_at_10"] or 0.0)) if has_holdout else 0.0
+    gap = (dev_gap - holdout_gap) if has_holdout else 0.0
     gap_ci = generalization_gap_interval(report.get("cases") or [])
     significant = gap_ci is not None and gap_ci[0] > 0.0
     if (
@@ -1869,27 +2089,34 @@ def evaluate_gate(
             else "failed"
         )
     )
+    tiers: dict[str, str] = {
+        "invariants": "gating",
+        "bm25": "gating" if bm25_gating else "reported",
+        "regression": "gating",
+    }
+    gate_stats: dict[str, Any] = {
+        "n_holdout": n_holdout,
+        "non_inferiority_margin": {
+            metric: non_inferiority_margin(n_holdout, metric)
+            for metric in BM25_FLOOR_METRICS
+        },
+        "non_inferiority_verdict": ni_verdicts,
+        "generalization_gap": round(gap, 4),
+        "generalization_gap_ci": list(gap_ci) if gap_ci is not None else None,
+    }
+    if vector_lift_gating:
+        tiers["vector_lift"] = "gating"
+        gate_stats["vector_lift"] = vector_lift
+    elif vector_lift is not None:
+        gate_stats["vector_lift"] = vector_lift
     return {
         "passed": not failures,
         "status": status,
         "failures": failures,
         "warnings": warnings,
         "reported": reported,
-        "tiers": {
-            "invariants": "gating",
-            "bm25": "gating" if bm25_gating else "reported",
-            "regression": "gating",
-        },
-        "statistics": {
-            "n_holdout": n_holdout,
-            "non_inferiority_margin": {
-                metric: non_inferiority_margin(n_holdout, metric)
-                for metric in BM25_FLOOR_METRICS
-            },
-            "non_inferiority_verdict": ni_verdicts,
-            "generalization_gap": round(gap, 4),
-            "generalization_gap_ci": list(gap_ci) if gap_ci is not None else None,
-        },
+        "tiers": tiers,
+        "statistics": gate_stats,
     }
 
 
@@ -2012,20 +2239,31 @@ def _fmt(value: Any) -> str:
 
 def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -> str:
     release_note = " [NON-RELEASE CHECK]" if report.get("release_result") is False else ""
+    suite_name = report.get("suite")
+    suite_label = (
+        f", suite={suite_name}"
+        if suite_name and suite_name != "eval" and report.get("mode") != "private"
+        else ""
+    )
+    has_vectors_off = "vectors_off" in report.get("systems", {})
+    col_w = 12 if has_vectors_off else 11
     lines = [
-        f"Retrieval evaluation ({report['mode']}, provider={report['embedding_provider']}, "
+        f"Retrieval evaluation ({report['mode']}{suite_label}, provider={report['embedding_provider']}, "
         f"reranker={report.get('reranker', 'none')}, "
         f"{len(report['cases'])} cases, {report['elapsed_seconds']} s){release_note}",
         "",
-        f"{'system':<11}{'split':<9}{'MRR@10':>8}{'R@1':>8}{'R@5':>8}{'nDCG@10':>9}"
+        f"{'system':<{col_w}}{'split':<9}{'MRR@10':>8}{'R@1':>8}{'R@5':>8}{'nDCG@10':>9}"
         f"{'all-tgt':>9}{'leaks':>7}"
         f"{'p50 ms':>9}{'p95 ms':>9}",
     ]
-    for system in ("production", "bm25"):
+    system_names = ["production", "bm25"]
+    if has_vectors_off:
+        system_names.append("vectors_off")
+    for system in system_names:
         for split in (*SPLITS, "all"):
             values = report["systems"][system][split]
             lines.append(
-                f"{system:<11}{split:<9}{_fmt(values['mrr_at_10']):>8}"
+                f"{system:<{col_w}}{split:<9}{_fmt(values['mrr_at_10']):>8}"
                 f"{_fmt(values.get('rank_1_rate')):>8}"
                 f"{_fmt(values['recall_at_5']):>8}{_fmt(values['ndcg_at_10']):>9}"
                 f"{_fmt(values['all_targets_rate']):>9}{values['restricted_leaks']:>7}"
@@ -2079,6 +2317,41 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
                 for metric, _ in BOOTSTRAP_METRICS
             )
             lines.append(f"{split:<9}{entry['n']:>4}  {cells}")
+    voff_bootstrap = (report.get("statistics") or {}).get("vectors_off_bootstrap") or {}
+    if voff_bootstrap.get("splits"):
+        lines.extend([
+            "",
+            f"Paired bootstrap, production minus vectors_off (B={voff_bootstrap['resamples']}, "
+            f"seed={voff_bootstrap['seed']}, 95% CI)",
+            f"{'split':<9}{'n':>4}  {'MRR@10':<26}{'R@5':<26}{'nDCG@10':<26}",
+        ])
+        for split in (*SPLITS, "all"):
+            entry = voff_bootstrap["splits"].get(split) or {}
+            if not entry.get("n"):
+                continue
+            cells = "".join(
+                f"{entry[metric]['delta']:+.3f} [{entry[metric]['ci_low']:+.3f}, "
+                f"{entry[metric]['ci_high']:+.3f}]".ljust(26)
+                for metric, _ in BOOTSTRAP_METRICS
+            )
+            lines.append(f"{split:<9}{entry['n']:>4}  {cells}")
+    lift_info = ((gate or {}).get("statistics") or {}).get("vector_lift")
+    if lift_info is None and (report.get("statistics") or {}).get("vector_lift_bootstrap"):
+        lift_info = check_vector_lift(report, split="dev", metric="recall_at_5")
+    if isinstance(lift_info, dict):
+        lift_cats = ",".join(lift_info.get("categories") or []) or "all"
+        verdict = "PASS" if lift_info.get("passed") else "FAIL"
+        if lift_info.get("delta") is not None:
+            lines.append(
+                f"Vector lift ({lift_info['split']} {lift_info['metric']}, categories={lift_cats}, "
+                f"n={lift_info['n']}, groups={lift_info.get('n_groups')}): "
+                f"{lift_info['delta']:+.3f} [{lift_info['ci_low']:+.3f}, {lift_info['ci_high']:+.3f}] {verdict}"
+            )
+        else:
+            lines.append(
+                f"Vector lift ({lift_info['split']} {lift_info['metric']}, categories={lift_cats}, "
+                f"n={lift_info['n']}): {verdict} ({lift_info.get('reason')})"
+            )
     failed = failing_cases(report)
     holdout_failed = len(failing_cases(report, split="holdout"))
     lines.extend([
@@ -2176,6 +2449,12 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--label", default="manual", help="Label for the report file.")
+    parser.add_argument(
+        "--suite",
+        choices=SUITE_CHOICES,
+        default="eval",
+        help="Select the benchmark suite. Use eval or hard. The default is eval.",
+    )
     parser.add_argument("--embedding-provider", default=None, help="Embedding provider. The default is model2vec.")
     parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE, help="Allowed drop of a headline metric below the baseline.")
     parser.add_argument("--baseline", type=Path, default=None, help="Baseline file. Defaults to baseline.json or baseline-<reranker>.json.")
@@ -2191,7 +2470,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--artifact-db", type=Path, help="Private mode: artifact SQLite database. The command reads a copy.")
     args = parser.parse_args(argv)
 
-    root = eval_root()
+    root = eval_root() if args.suite == "eval" else eval_root(args.suite)
     if args.refresh_lock:
         print(f"Wrote {root / LOCK_NAME} sha256={write_lock(root)}")
         return 0
@@ -2219,6 +2498,7 @@ def main(argv: list[str] | None = None) -> int:
         cases_path=root / "cases.json", vault=root / "fixtures" / "vault",
         artifacts_json=root / "fixtures" / "artifacts.json", embedding_provider=provider,
         label=args.label, contract_sha256=digest, reranker=args.reranker,
+        suite=args.suite, include_vectors_off=(args.suite == "hard"),
     )
     try:
         if private:
@@ -2285,7 +2565,8 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = args.output_dir or _runs_dir()
     output_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    output = output_dir / f"retrieval-eval-{stamp}-{report['mode']}-{args.label}.json"
+    suite_suffix = "" if args.suite == "eval" or private else f"-{args.suite}"
+    output = output_dir / f"retrieval-eval-{stamp}-{report['mode']}{suite_suffix}-{args.label}.json"
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(report, indent=2))

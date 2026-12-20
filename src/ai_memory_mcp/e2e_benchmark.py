@@ -52,6 +52,8 @@ from .server import create_server
 from .service import MemoryService
 from .sync_worker import enqueue_sync, sync_job_status
 
+BENCHMARK_VERSION = "3"
+
 SHIPPING_PROVIDER = "model2vec"
 SHIPPING_RERANKER = constants.DEFAULT_RERANKER
 MAX_TOOL_OUTPUT_SCHEMA_BYTES = 15_000
@@ -2441,6 +2443,8 @@ def run_e2e_benchmark(
     }
     report: dict[str, Any] = {
         "schema_version": 1,
+        "benchmark": "e2e_benchmark",
+        "benchmark_version": f"v{BENCHMARK_VERSION}-s{len(active_scenarios)}",
         "run_at": datetime.now(timezone.utc).isoformat(),
         "config": {
             "embedding_provider": embedding_provider,

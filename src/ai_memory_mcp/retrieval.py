@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from .artifacts.models import ArtifactSearchHit
 from .artifacts.search import is_self_echo as _is_self_echo_row, parse_utc as _parse_utc
@@ -362,13 +362,24 @@ def _has_exact_raw_reason(hit: SearchHit) -> bool:
     )
 
 
+def _note_time(updated: str) -> datetime | None:
+    """Parse a note `updated` value. A 10-char date is a local date (date.today())."""
+    raw = (updated or "").strip()
+    if len(raw) == 10:
+        try:
+            return datetime.fromisoformat(raw).astimezone()
+        except ValueError:
+            return None
+    return _parse_utc(raw)
+
+
 def _recent_top_raw_hits(
     distilled_hits: list[SearchHit],
     raw_hits: list[SearchHit],
 ) -> list[SearchHit]:
     if not distilled_hits or not raw_hits:
         return []
-    top_distilled_updated = _parse_utc(distilled_hits[0].updated)
+    top_distilled_updated = _note_time(distilled_hits[0].updated)
     if top_distilled_updated is None:
         return []
     recent: list[SearchHit] = []
@@ -377,6 +388,46 @@ def _recent_top_raw_hits(
         if raw_time is not None and raw_time > top_distilled_updated:
             recent.append(raw_hit)
     return recent
+
+
+def mark_newer_message_notes(
+    query: str,
+    hits: list[SearchHit],
+    supporting_by_memory: Mapping[str, Sequence[str]] | None = None,
+) -> None:
+    """Flag returned notes when a returned message covers the query and is newer."""
+    query_terms = _coverage_terms(query)
+    if not query_terms or not hits:
+        return
+    messages: list[tuple[datetime, str | None]] = []
+    for hit in hits:
+        if hit.evidence_class not in {"raw", "burst"}:
+            continue
+        raw_time = _parse_utc(hit.occurred_at or "")
+        if raw_time is None:
+            continue
+        if _query_coverage(query_terms, hit) < RAW_LEAD_MIN_COVERAGE:
+            continue
+        messages.append((raw_time, hit.artifact_uri))
+    if not messages:
+        return
+    for hit in hits:
+        if hit.evidence_class != "distilled":
+            continue
+        note_time = _note_time(hit.updated)
+        if note_time is None or _query_coverage(query_terms, hit) < RAW_LEAD_MIN_COVERAGE:
+            continue
+        cited = (
+            set(supporting_by_memory.get(hit.memory_id, ()))
+            if supporting_by_memory is not None
+            else set()
+        )
+        if any(
+            raw_time > note_time
+            and (not message_uri or message_uri not in cited)
+            for raw_time, message_uri in messages
+        ):
+            hit.reasons.append("newer message")
 
 
 def _raw_band_trigger_reason(

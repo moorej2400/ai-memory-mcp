@@ -2990,7 +2990,84 @@ def _cases() -> dict[str, Any]:
     }
 
 
+def lint_grade2_superseded_overlap(
+    notes: list[dict[str, Any]] | None = None,
+    cases_doc: dict[str, Any] | None = None,
+) -> list[str]:
+    """Check that no grade-2 expected_text appears in a superseded slice or superseded note of its target."""
+    import yaml
+
+    from ai_memory_mcp.evidence_check import contains_whole_value, strip_headings
+    from ai_memory_mcp.frontmatter import split_frontmatter
+    from ai_memory_mcp.slices import parse_markdown_slices
+
+    note_list = NOTES if notes is None else notes
+    cases_payload = _cases() if cases_doc is None else cases_doc
+
+    notes_by_id: dict[str, dict[str, Any]] = {}
+    superseded_by_target: dict[str, set[str]] = {}
+    for item in note_list:
+        mid = str(item["memory_id"])
+        raw_fm, body = split_frontmatter(str(item["text"]))
+        loaded = yaml.safe_load(raw_fm) if raw_fm else None
+        meta = loaded if isinstance(loaded, dict) else {}
+        notes_by_id[mid] = {"meta": meta, "body": body}
+        if meta.get("status") == "superseded" and meta.get("superseded_by"):
+            superseded_by_target.setdefault(str(meta["superseded_by"]), set()).add(mid)
+
+    def _transitive_superseded(target_id: str) -> set[str]:
+        found: set[str] = set()
+        stack = [target_id]
+        while stack:
+            cur = stack.pop()
+            for prev in superseded_by_target.get(cur, ()):
+                if prev not in found:
+                    found.add(prev)
+                    stack.append(prev)
+        return found
+
+    violations: list[str] = []
+    for case in cases_payload.get("cases") or ():
+        case_superseded = {str(s) for s in (case.get("superseded") or ())}
+        for target in case.get("relevant") or ():
+            if int(target.get("grade", 0)) < 2:
+                continue
+            expected_text = str(target.get("expected_text") or "").strip()
+            if not expected_text:
+                continue
+            target_id = str(target.get("id") or "")
+            if not target_id:
+                continue
+            if target_id in notes_by_id:
+                target_body = notes_by_id[target_id]["body"]
+                for doc_slice in parse_markdown_slices(target_id, "", target_body):
+                    if doc_slice.status == "superseded" and contains_whole_value(
+                        strip_headings(doc_slice.body), expected_text
+                    ):
+                        violations.append(
+                            f"{case['id']} target={target_id}: expected_text {expected_text!r} "
+                            f"occurs in superseded slice {doc_slice.slice_id}"
+                        )
+            for sup_id in sorted(case_superseded | _transitive_superseded(target_id)):
+                sup_entry = notes_by_id.get(sup_id)
+                if sup_entry is None:
+                    continue
+                if contains_whole_value(strip_headings(sup_entry["body"]), expected_text):
+                    violations.append(
+                        f"{case['id']} target={target_id}: expected_text {expected_text!r} "
+                        f"occurs in superseded note {sup_id}"
+                    )
+    return violations
+
+
 def main() -> None:
+    cases_payload = _cases()
+    lint_errors = lint_grade2_superseded_overlap(NOTES, cases_payload)
+    if lint_errors:
+        raise SystemExit(
+            "Fixture lint failed (grade-2 expected_text overlaps superseded content):\n"
+            + "\n".join(f"  - {err}" for err in lint_errors)
+        )
     expected = {VAULT / item["path"] for item in NOTES}
     stale = sorted(
         path for path in VAULT.rglob("*.md") if path not in expected
@@ -3009,7 +3086,7 @@ def main() -> None:
         encoding="utf-8",
         newline="\n",
     )
-    CASES_PATH.write_text(json.dumps(_cases(), indent=1) + "\n", encoding="utf-8", newline="\n")
+    CASES_PATH.write_text(json.dumps(cases_payload, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"notes={len(NOTES)} messages={len(MESSAGES)} cases={sum(len(v) for v in CASES.values())}")
 
 

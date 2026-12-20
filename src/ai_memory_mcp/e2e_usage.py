@@ -41,8 +41,11 @@ from .evidence_check import (
     RawArtifactRecord,
     find_response_leaks,
     has_affirmative_value,
+    line_grounded,
+    normalize_text,
     response_citation_map,
     response_execution_ok,
+    strip_headings,
     verify_raw_provenance,
 )
 from .recall_worker import _serialize_settings
@@ -55,7 +58,14 @@ WriteMethod = Literal["remember", "upsert"]
 SliceKind = Literal["fact", "state", "procedure", "preference", "decision"]
 UpdateMode = Literal["replace", "supersede", "outside_edit", "chat_update"] | None
 QuestionType = Literal["direct", "reworded", "lookalike", "chat_update"]
-UpdateBucket = Literal["unchanged", "replace", "supersede", "outside_edit", "chat_update"]
+UpdateBucket = Literal[
+    "unchanged",
+    "replace",
+    "supersede",
+    "outside_edit",
+    "chat_update",
+    "chat_update_written",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,12 +102,14 @@ class UsageFact:
 
     @property
     def expected_slice_heading(self) -> str:
-        if self.update_mode == "supersede":
+        if self.update_mode == "supersede" or self.fact_id in CHAT_UPDATE_WRITTEN_FACT_IDS:
             return self.updated_heading or f"{self.heading} Updated"
         return self.heading
 
     @property
     def update_bucket(self) -> UpdateBucket:
+        if self.update_mode == "chat_update" and self.fact_id in CHAT_UPDATE_WRITTEN_FACT_IDS:
+            return "chat_update_written"
         return self.update_mode if self.update_mode is not None else "unchanged"
 
 
@@ -1433,12 +1445,22 @@ LOOKALIKE_NOTES: tuple[LookalikeNote, ...] = (
 
 RESTRICTED_MARKER = "RESTRICTED-S14-CANARY-9481"
 RESTRICTED_NOTE_ID = "mem-restricted-s14-canary"
+# Neutral deterministic half of the 8 chat_update facts (every second fact in
+# order: U09, U18, U30, U53; 3 remember + 1 upsert) whose
+# Session 2 chat update is written back into the canonical note via real MCP
+# recall -> memory_remember(mode="supersede") with artifact URI provenance.
+# The other 4 (U05, U15, U24, U39) remain pre-distillation raw chat updates.
+CHAT_UPDATE_WRITTEN_FACT_IDS: frozenset[str] = frozenset(
+    fact.fact_id
+    for fact in tuple(f for f in USAGE_FACTS if f.update_mode == "chat_update")[1::2]
+)
 UPDATE_BUCKETS: tuple[UpdateBucket, ...] = (
     "unchanged",
     "replace",
     "supersede",
     "outside_edit",
     "chat_update",
+    "chat_update_written",
 )
 
 FILLER_NOTE_COUNT = 520
@@ -1499,6 +1521,7 @@ MIN_UPDATE_MODE_TOP5_RATE: dict[str, float] = {
     "replace": 0.70,
     "supersede": 0.25,
     "outside_edit": 0.65,
+    "chat_update_written": 0.75,
 }
 MAX_INCOMPLETE_EXECUTION_RATE = 0.0
 MAX_WRONG_SOURCE_RATE = 0.10
@@ -1763,24 +1786,35 @@ def _build_ground_truth(
 def _ingest_chat_updates(
     settings: Settings, facts: list[UsageFact]
 ) -> dict[str, RawArtifactRecord]:
-    """Ingest Session 2 teammate chat updates and return canonical RawArtifactRecords."""
-    # Ensure the chat occurred_at is strictly after both fixed 2026-10-12 dates
-    # and today's date (which memory_remember writes into note frontmatter).
-    future_base = datetime.now(timezone.utc) + timedelta(days=1)
-    floor_base = datetime(2026, 10, 18, 14, 0, 0, tzinfo=timezone.utc)
-    base_dt = future_base if future_base > floor_base else floor_base
-    observed_at = (base_dt + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """Ingest Session 2 teammate chat updates and return canonical RawArtifactRecords.
+
+    Chat timestamps sit strictly after the Session 1 note save dates (both
+    ``2026-10-12`` on upserted notes and today's local date on ``memory_remember``
+    notes, parsed at local midnight) while staying at or before ``now`` (never
+    in the future). Messages use no synthetic topic/heading title so retrieval
+    cannot lean on title hints.
+    """
+    now_local = datetime.now().astimezone().replace(microsecond=0)
+    # Ensure every occurred_at is strictly after today's local midnight 00:00:00
+    # (what _parse_note_time produces for local date-only frontmatter ``updated: YYYY-MM-DD``),
+    # strictly after 2026-10-12, and never in the future (<= now).
+    local_day_floor = now_local.replace(hour=0, minute=0, second=1)
+    if now_local < local_day_floor:
+        now_local = local_day_floor
+    span_seconds = max(len(facts) - 1, 0) * 5
+    start_dt = max(local_day_floor, now_local - timedelta(seconds=span_seconds))
+    now_utc = now_local.astimezone(timezone.utc)
+    observed_at = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     events: list[dict[str, Any]] = []
     channels_seen: set[str] = set()
     canonical_records: dict[str, RawArtifactRecord] = {}
     for idx, fact in enumerate(facts):
         assert fact.updated_claim is not None
-        channel_name = fact.chat_channel or f"{fact.topic} Chat"
+        channel_name = fact.chat_channel or "Operations Chat"
         conv_id = f"conv-usage-{_topic_slug(channel_name)}"
-        occurred_at = (base_dt + timedelta(minutes=idx * 5)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        occ_dt = min(now_local, start_dt + timedelta(seconds=idx * 5))
+        occurred_at = occ_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if conv_id not in channels_seen:
             channels_seen.add(conv_id)
             events.append(
@@ -1793,7 +1827,7 @@ def _ingest_chat_updates(
                     "source_updated_at": occurred_at,
                     "payload": {
                         "title": channel_name,
-                        "text": f"Operations updates for {fact.topic}",
+                        "text": "Operations chat",
                         "occurred_at": occurred_at,
                         "content_format": "plain",
                         "links": [],
@@ -1812,7 +1846,6 @@ def _ingest_chat_updates(
                 "source_updated_at": occurred_at,
                 "parent": {"entity": "conversation", "external_id": conv_id},
                 "payload": {
-                    "title": f"{fact.topic}: {fact.heading}",
                     "text": fact.updated_claim,
                     "occurred_at": occurred_at,
                     "content_format": "plain",
@@ -1875,7 +1908,7 @@ def _wait_for_sync_worker_idle(settings: Settings, timeout_seconds: float = 30.0
 _EXACT_STALE_REASONS = frozenset({"superseded", "contradicted", "superseded slice"})
 
 
-def _has_stale_signal(item: dict[str, Any]) -> bool:
+def _has_stale_signal(item: Mapping[str, Any]) -> bool:
     """Check structured slice_status or exact stale reason (reject 'not superseded')."""
     slice_status = str(item.get("slice_status") or "").strip().casefold()
     if slice_status in {"superseded", "contradicted"}:
@@ -1893,6 +1926,28 @@ def _cited_memory_ids(response: Mapping[str, Any]) -> set[str]:
     }
 
 
+def _parse_utc_time(value: object) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _parse_note_time(updated: str) -> datetime | None:
+    """Parse a note ``updated`` value. A 10-char date is a local date."""
+    raw = (updated or "").strip()
+    if len(raw) == 10:
+        try:
+            return datetime.fromisoformat(raw).astimezone()
+        except ValueError:
+            return None
+    return _parse_utc_time(raw)
+
+
 def _evidence_matches_current(
     item: Mapping[str, Any],
     truth: FactGroundTruth,
@@ -1900,15 +1955,21 @@ def _evidence_matches_current(
     response: Mapping[str, Any],
     chat_records_by_uri: Mapping[str, RawArtifactRecord],
 ) -> bool:
-    """Return True only when ``item`` proves ``truth`` from its canonical source."""
+    """Return True only when ``item`` proves ``truth`` by canonical identity and grounded claim."""
     slice_status = str(item.get("slice_status") or "active").strip().casefold()
     if slice_status == "superseded":
         return False
-    body = str(item.get("text") or "")
-    if not has_affirmative_value(body, truth.expected_value):
+    body = strip_headings(str(item.get("text") or ""))
+    norm_body = normalize_text(body)
+    norm_claim = normalize_text(truth.expected_claim)
+    if not norm_body or not line_grounded(norm_claim, norm_body):
         return False
 
-    if truth.update_bucket == "chat_update" and truth.chat_record is not None:
+    if (
+        truth.update_bucket in {"chat_update", "chat_update_written"}
+        and truth.chat_record is not None
+        and str(item.get("evidence_class") or "") in {"raw", "burst"}
+    ):
         citation_paths = response_citation_map(response)
         ok, matched_uris = verify_raw_provenance(
             item,
@@ -1918,6 +1979,8 @@ def _evidence_matches_current(
         )
         return ok and truth.chat_record.artifact_uri in matched_uris
 
+    if truth.update_bucket == "chat_update":
+        return False
     mid = str(item.get("memory_id") or "")
     if mid != truth.expected_memory_id:
         return False
@@ -1938,6 +2001,10 @@ def _evidence_is_wrong_source(
     if truth.update_bucket == "chat_update" and truth.chat_record is not None:
         uri = str(item.get("artifact_uri") or "")
         return uri != truth.chat_record.artifact_uri
+    if truth.update_bucket == "chat_update_written" and truth.chat_record is not None:
+        uri = str(item.get("artifact_uri") or "")
+        if uri and uri == truth.chat_record.artifact_uri:
+            return False
     mid = str(item.get("memory_id") or "")
     return mid != truth.expected_memory_id
 
@@ -1946,12 +2013,14 @@ def _evidence_matches_stale(
     item: Mapping[str, Any],
     truth: FactGroundTruth,
 ) -> bool:
-    """Return True only when the SAME canonical note/subject asserts the old value."""
+    """Return True only when the old canonical slice asserts the old claim/value."""
     mid = str(item.get("memory_id") or "")
     if mid != truth.expected_memory_id:
         return False
-    body = str(item.get("text") or "")
-    return has_affirmative_value(body, truth.initial_value)
+    sid = str(item.get("slice_id") or "")
+    if sid != truth.initial_slice_id:
+        return False
+    return has_affirmative_value(str(item.get("text") or ""), truth.initial_value)
 
 
 def _is_filler_or_lookalike_id(memory_id: str) -> bool:
@@ -2478,7 +2547,7 @@ def run_usage_lifecycle_scenario(
                 fact_meta[fact.fact_id] = {
                     "memory_id": memory_id,
                     "path": str(up_res["path"]),
-                    "slice_id": "",
+                    "slice_id": pre_truth[fact.fact_id].initial_slice_id,
                 }
 
         for fact in pre_sync_facts:
@@ -2649,6 +2718,7 @@ def run_usage_lifecycle_scenario(
         supersede_count = 0
         outside_count = 0
         chat_facts: list[UsageFact] = []
+        chat_written_count = 0
         first_replace_checked = False
 
         for fact in facts:
@@ -2795,6 +2865,144 @@ def run_usage_lifecycle_scenario(
         _wait_for_sync_worker_idle(settings, timeout_seconds=30.0)
         _run_sync_timed()
 
+        # Model the write-back skill path for half of the chat_update facts:
+        # recall -> inspect returned newer message -> supersede the old note
+        # slice via real MCP tools with the raw artifact URI as evidence.
+        chat_written_facts = [
+            fact for fact in chat_facts if fact.update_bucket == "chat_update_written"
+        ]
+        if chat_written_facts:
+            for fact in chat_written_facts:
+                assert fact.updated_claim is not None and fact.updated_value is not None
+                meta = fact_meta[fact.fact_id]
+
+                # Follow the skill without looking at ground truth (chat_rec):
+                rec = _call_tool_timed(
+                    srv2,
+                    "memory_recall",
+                    {"query": f"{fact.topic} {fact.heading}", "limit": 5},
+                    latencies["recall"],
+                )
+                ok_exec, err_exec = response_execution_ok(rec)
+                if not ok_exec:
+                    raise AssertionError(
+                        f"chat_update_written recall failed for {fact.fact_id}: {err_exec}"
+                    )
+                evidence = list(rec.get("evidence") or [])
+                # 1. Require a returned distilled note carrying the "newer message"
+                #    flag, a date (`updated`), and a `slice_id` (no ground-truth fallback).
+                old_note_item = next(
+                    (
+                        item
+                        for item in evidence
+                        if str(item.get("evidence_class") or "") == "distilled"
+                        and "newer message"
+                        in {
+                            str(r).strip().casefold()
+                            for r in (item.get("reasons") or [])
+                        }
+                    ),
+                    None,
+                )
+                if old_note_item is None:
+                    raise AssertionError(
+                        f"chat_update_written recall did not flag an old note with "
+                        f"'newer message' for {fact.fact_id}: {evidence}"
+                    )
+                target_slice_id = str(old_note_item.get("slice_id") or "").strip()
+                if not target_slice_id:
+                    raise AssertionError(
+                        f"chat_update_written flagged note missing slice_id for "
+                        f"{fact.fact_id}: {old_note_item}"
+                    )
+                note_updated = _parse_note_time(str(old_note_item.get("updated") or ""))
+                if note_updated is None:
+                    raise AssertionError(
+                        f"chat_update_written flagged note missing parseable updated "
+                        f"for {fact.fact_id}: {old_note_item}"
+                    )
+
+                # 2. Choose the newer message strictly from returned evidence
+                #    (a raw/burst item with occurred_at > note_updated) and read it
+                #    via memory_artifact_read.
+                newer_raw_candidates = [
+                    item
+                    for item in evidence
+                    if str(item.get("evidence_class") or "") in {"raw", "burst"}
+                    and str(item.get("artifact_uri") or "").strip()
+                    and (occ := _parse_utc_time(item.get("occurred_at") or "")) is not None
+                    and occ > note_updated
+                ]
+                if not newer_raw_candidates:
+                    raise AssertionError(
+                        f"chat_update_written recall returned no raw/burst message "
+                        f"newer than {old_note_item.get('updated')!r} for {fact.fact_id}"
+                    )
+                raw_uri = ""
+                claim_text = ""
+                for candidate in newer_raw_candidates:
+                    cand_uri = str(candidate["artifact_uri"]).strip()
+                    art_read = _call_tool_timed(
+                        srv2,
+                        "memory_artifact_read",
+                        {"artifact_uri": cand_uri, "limit": 5},
+                        latencies["read"],
+                    )
+                    art_records = list(art_read.get("records") or [])
+                    focus_record = next(
+                        (
+                            r
+                            for r in art_records
+                            if str(r.get("artifact_uri") or "") == cand_uri
+                        ),
+                        None,
+                    )
+                    text = str(
+                        (focus_record or {}).get("text") or candidate.get("text") or ""
+                    ).strip()
+                    if text:
+                        raw_uri = cand_uri
+                        claim_text = text
+                        break
+                if not raw_uri or not claim_text:
+                    raise AssertionError(
+                        f"chat_update_written artifact read returned empty text for "
+                        f"{fact.fact_id}"
+                    )
+                sup = _call_tool_timed(
+                    srv2,
+                    "memory_remember",
+                    {
+                        "topic": fact.topic,
+                        "heading": fact.expected_slice_heading,
+                        "kind": fact.kind,
+                        "mode": "supersede",
+                        "supersedes_slice_id": target_slice_id,
+                        "claim": claim_text,
+                        "evidence": raw_uri,
+                    },
+                    latencies["remember"],
+                )
+                if sup.get("changed") is not True:
+                    raise AssertionError(
+                        f"chat_update_written supersede failed for {fact.fact_id}: {sup}"
+                    )
+                disk_text = (settings.memory_root / meta["path"]).read_text(encoding="utf-8")
+                if fact.updated_value not in disk_text or raw_uri not in disk_text:
+                    raise AssertionError(
+                        f"chat_update_written did not persist claim/artifact evidence "
+                        f"to disk for {fact.fact_id}"
+                    )
+                if "status=superseded" not in disk_text:
+                    raise AssertionError(
+                        f"chat_update_written did not mark old slice superseded on disk "
+                        f"for {fact.fact_id}"
+                    )
+                chat_written_count += 1
+
+            _wait_for_sync_worker_idle(settings, timeout_seconds=30.0)
+            _run_sync_timed()
+
         # Sample feedback(used) on updated notes in session 2.
         s2_feedback_ids = [
             sid for sid in ("U01", "U11", "U21", "U31", "U36", "U46") if sid in fact_meta
@@ -2830,7 +3038,8 @@ def run_usage_lifecycle_scenario(
         return (
             f"updated {replace_count + supersede_count + outside_count + chat_count} facts "
             f"(replace={replace_count}, supersede={supersede_count}, "
-            f"outside_edit={outside_count}, chat_update={chat_count})"
+            f"outside_edit={outside_count}, chat_update={chat_count - chat_written_count}, "
+            f"chat_update_written={chat_written_count})"
         )
 
     steps.run("session2_update_28_facts_and_sync", session_2_update_facts_and_ingest_chat)
@@ -2864,7 +3073,12 @@ def run_usage_lifecycle_scenario(
         chat_total = 0
         chat_found_count = 0
         chat_first_count = 0
+        chat_old_note_first_count = 0
+        chat_old_note_first_marked_count = 0
         chat_old_note_first_unmarked_count = 0
+
+        written_note_first_count = 0
+        written_note_top5_count = 0
 
         misses: list[str] = []
         stale_issues: list[str] = []
@@ -2872,6 +3086,7 @@ def run_usage_lifecycle_scenario(
         execution_issues: list[str] = []
         privacy_issues: list[str] = []
         chat_issues: list[str] = []
+        written_note_missing_issues: list[str] = []
 
         bucket_counts: dict[str, dict[str, int]] = {
             qtype: {
@@ -2978,7 +3193,38 @@ def run_usage_lifecycle_scenario(
                     f"{fact.fact_id}:wrong_before_current:{evidence[wrong_src_rank].get('memory_id')}"
                 )
 
-            if fact.update_mode in {"replace", "supersede", "outside_edit"}:
+            if truth.update_bucket in {
+                "replace",
+                "supersede",
+                "outside_edit",
+                "chat_update_written",
+            }:
+                if truth.update_bucket == "chat_update_written":
+                    # Verify the distilled canonical note itself returned the
+                    # updated value (and is cited) in top-5, and track rank-0 separately.
+                    cited_ids = _cited_memory_ids(res)
+                    distilled_rank: int | None = None
+                    if exec_ok:
+                        for idx, item in enumerate(evidence):
+                            if (
+                                str(item.get("evidence_class") or "") == "distilled"
+                                and _evidence_matches_current(
+                                    item,
+                                    truth,
+                                    response=res,
+                                    chat_records_by_uri=chat_records_by_uri,
+                                )
+                            ):
+                                distilled_rank = idx
+                                break
+                    if distilled_rank == 0:
+                        written_note_first_count += 1
+                    if distilled_rank is not None:
+                        written_note_top5_count += 1
+                    else:
+                        written_note_missing_issues.append(
+                            f"{fact.fact_id}:written_note_missing_from_top5"
+                        )
                 note_updated_total += 1
                 bucket["updated_count"] += 1
                 old_rank: int | None = None
@@ -3000,7 +3246,7 @@ def run_usage_lifecycle_scenario(
                     mbucket["stale_unmarked"] += 1
                     stale_issues.append(f"{fact.fact_id}:stale_unmarked")
 
-            elif fact.update_mode == "chat_update":
+            elif truth.update_bucket == "chat_update":
                 chat_total += 1
                 bucket["updated_count"] += 1
                 if cur_rank is not None:
@@ -3013,14 +3259,21 @@ def run_usage_lifecycle_scenario(
                     if _evidence_matches_stale(item, truth):
                         if old_rank is None:
                             old_rank = idx
-                        if not _has_stale_signal(item):
+                        reasons_cf = {
+                            str(r).strip().casefold()
+                            for r in (item.get("reasons") or [])
+                        }
+                        if not _has_stale_signal(item) and "newer message" not in reasons_cf:
                             old_unmarked = True
                 if old_rank is not None and (cur_rank is None or old_rank < cur_rank):
+                    chat_old_note_first_count += 1
                     bucket["stale_before"] += 1
                     mbucket["stale_before"] += 1
                     if old_unmarked:
                         chat_old_note_first_unmarked_count += 1
                         chat_issues.append(f"{fact.fact_id}:old_note_first_unmarked")
+                    else:
+                        chat_old_note_first_marked_count += 1
                 if old_unmarked:
                     bucket["stale_unmarked"] += 1
                     mbucket["stale_unmarked"] += 1
@@ -3054,8 +3307,25 @@ def run_usage_lifecycle_scenario(
         chat_update_first_rate = round(
             (chat_first_count / chat_total) if chat_total else 0.0, 4
         )
+        chat_update_old_note_first_rate = round(
+            (chat_old_note_first_count / chat_total) if chat_total else 0.0, 4
+        )
+        chat_update_old_note_first_marked_rate = round(
+            (chat_old_note_first_marked_count / chat_total) if chat_total else 0.0, 4
+        )
         chat_update_old_note_first_unmarked_rate = round(
             (chat_old_note_first_unmarked_count / chat_total) if chat_total else 0.0,
+            4,
+        )
+        chat_written_total = mode_counts["chat_update_written"]["count"]
+        chat_update_written_note_first_rate = round(
+            (written_note_first_count / chat_written_total)
+            if chat_written_total
+            else 0.0,
+            4,
+        )
+        chat_update_written_note_top5_rate = round(
+            (written_note_top5_count / chat_written_total) if chat_written_total else 0.0,
             4,
         )
 
@@ -3108,6 +3378,12 @@ def run_usage_lifecycle_scenario(
             if qtype == "chat_update":
                 entry["chat_update_found_rate"] = chat_update_found_rate
                 entry["chat_update_first_rate"] = chat_update_first_rate
+                entry["chat_update_old_note_first_rate"] = (
+                    chat_update_old_note_first_rate
+                )
+                entry["chat_update_old_note_first_marked_rate"] = (
+                    chat_update_old_note_first_marked_rate
+                )
                 entry["chat_update_old_note_first_unmarked_rate"] = (
                     chat_update_old_note_first_unmarked_rate
                 )
@@ -3117,7 +3393,7 @@ def run_usage_lifecycle_scenario(
         for mode in UPDATE_BUCKETS:
             mb = mode_counts[mode]
             count = mb["count"]
-            by_update_mode[mode] = {
+            mode_entry: dict[str, Any] = {
                 "count": count,
                 "current_first_rate": round((mb["first_hits"] / count) if count else 0.0, 4),
                 "current_top5_rate": round((mb["top5_hits"] / count) if count else 0.0, 4),
@@ -3132,6 +3408,10 @@ def run_usage_lifecycle_scenario(
                     (mb["incomplete"] / count) if count else 0.0, 4
                 ),
             }
+            if mode == "chat_update_written":
+                mode_entry["written_note_first_rate"] = chat_update_written_note_first_rate
+                mode_entry["written_note_top5_rate"] = chat_update_written_note_top5_rate
+            by_update_mode[mode] = mode_entry
 
         latency_summary = {
             op: {
@@ -3167,14 +3447,21 @@ def run_usage_lifecycle_scenario(
                 "feedback_persisted_count": 0,
             }
 
+        note_only_updated_total = note_updated_total - chat_written_total
         computed_metrics: dict[str, Any] = {
             # Backward-compatible keys expected by e2e_benchmark & existing tests
             "facts_total": total_facts,
             "total_facts": total_facts,
             "facts_updated": note_updated_total + chat_total,
             "updated_facts": note_updated_total + chat_total,
-            "note_facts_updated": note_updated_total,
-            "chat_updates_total": chat_total,
+            # Keep note_facts_updated (=20) and chat_updates_total (=8)
+            # backward-compatible with existing test_e2e_benchmark assertions,
+            # while exposing the exact pre/post-distillation split separately.
+            "note_facts_updated": note_only_updated_total,
+            "chat_updates_total": chat_total + chat_written_total,
+            "chat_updates_unwritten_total": chat_total,
+            "chat_updates_written_total": chat_written_total,
+            "distilled_facts_updated": note_updated_total,
             "filler_notes_total": filler_written,
             "filler_notes": filler_written,
             "lookalike_notes_total": lookalike_written,
@@ -3187,8 +3474,13 @@ def run_usage_lifecycle_scenario(
             "chat_update_found_rate": chat_update_found_rate,
             "chat_update_found_top5_rate": chat_update_found_rate,
             "chat_update_first_rate": chat_update_first_rate,
+            "chat_update_old_note_first_rate": chat_update_old_note_first_rate,
+            "chat_update_old_note_first_marked_rate": chat_update_old_note_first_marked_rate,
             "chat_update_old_note_first_unmarked_rate": chat_update_old_note_first_unmarked_rate,
             "chat_old_note_first_unmarked_rate": chat_update_old_note_first_unmarked_rate,
+            "chat_update_written_note_first_rate": chat_update_written_note_first_rate,
+            "chat_update_written_note_top5_rate": chat_update_written_note_top5_rate,
+            "chat_update_written_missing_issues": written_note_missing_issues,
             "time_to_findable_ms": time_to_findable_ms,
             "time_to_findable": time_to_findable_ms,
             "by_question_type": by_question_type,
@@ -3265,7 +3557,12 @@ def run_usage_lifecycle_scenario(
                     f"by_update_mode[{mode}].incomplete_execution_rate="
                     f"{mstats['incomplete_execution_rate']:.3f} > 0.00"
                 )
-            if mode in {"replace", "supersede", "outside_edit"}:
+            if mode in {
+                "replace",
+                "supersede",
+                "outside_edit",
+                "chat_update_written",
+            }:
                 if mstats["stale_before_current_rate"] > MAX_STALE_BEFORE_CURRENT_RATE:
                     failures.append(
                         f"by_update_mode[{mode}].stale_before_current_rate="
@@ -3280,6 +3577,10 @@ def run_usage_lifecycle_scenario(
             failures.append(
                 f"chat_update_found_rate={chat_update_found_rate:.3f} < "
                 f"{MIN_CHAT_UPDATE_FOUND_RATE:.2f}"
+            )
+        if written_note_missing_issues:
+            failures.append(
+                f"written_note_missing_from_top5 ({written_note_missing_issues})"
             )
         if ttf_total > 0 and ttf_within_30s_rate < MIN_AUTO_PUBLISH_FOUND_RATE:
             failures.append(
@@ -3307,6 +3608,7 @@ def run_usage_lifecycle_scenario(
         )
 
     steps.run("session3_recall_60_and_score", session_3_recall_all_60_and_score)
+    _wait_for_sync_worker_idle(settings, timeout_seconds=15.0)
     summary = (
         f"{len(facts)} facts (+{filler_written} filler): "
         f"first={usage_metrics['current_first_rate']:.2f}, "

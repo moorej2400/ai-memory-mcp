@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import math
 from pathlib import Path
 from typing import Any
@@ -209,32 +210,94 @@ def test_missing_citations_yield_zero_score_vs_valid_citations_pass(r5_world: E.
 
 
 # ---------------------------------------------------------------------------
-# 2. Negated values, stubs, and duplicate heading chunks (cx2 #5)
+# 2. Structural negative controls, stubs, and duplicate heading chunks (cx2 #5)
 # ---------------------------------------------------------------------------
-def test_negation_and_stub_rejection_vs_affirmative_substantive_answer(r5_world: E.EvalWorld) -> None:
-    # Negated value: "Use 8443 now. Do not use 7443." must NOT credit expected_text="7443".
-    neg_case = {
+def test_structural_negative_controls_and_stub_rejection_vs_substantive_answer(
+    r5_world: E.EvalWorld,
+) -> None:
+    pos_case = {
+        "id": "ctrl-decision",
         "relevant": [
-            {"id": "alpha-guide", "grade": 2, "heading": "Decision", "expected_text": "7443"}
-        ]
+            {"id": "alpha-guide", "grade": 2, "heading": "Decision", "expected_text": "8443"}
+        ],
+        "superseded": ["alpha-old"],
+        "scope": {"scope_kind": "project", "scope_id": "alpha", "status": "active"},
     }
-    item = E.RankedItem(
+    valid_item = E.RankedItem(
         key="id:alpha-guide#decision",
         memory_id="alpha-guide",
         heading="Decision",
         text="## Decision\nDecision for staging port: Use 8443 now. Do not use 7443.",
     )
-    neg_grade = E.grade_ranking(neg_case, [item], r5_world)
-    assert neg_grade["answer_rank"] is None
-    assert neg_grade["rr"] == 0.0
 
-    # Positive control: affirmative value "8443" passes.
-    pos_case = {
-        "relevant": [
-            {"id": "alpha-guide", "grade": 2, "heading": "Decision", "expected_text": "8443"}
-        ]
-    }
-    assert E.grade_ranking(pos_case, [item], r5_world)["rr"] == 1.0
+    # Structural negative control (a): wrong note or wrong slice even when text holds "8443".
+    wrong_note_item = E.RankedItem(
+        key="id:beta-guide#decision",
+        memory_id="beta-guide",
+        heading="Decision",
+        text="## Decision\nDecision for staging port: Use 8443 now.",
+    )
+    wrong_note_grade = E.grade_ranking(pos_case, [wrong_note_item], r5_world)
+    assert wrong_note_grade["answer_rank"] is None
+    assert wrong_note_grade["rr"] == 0.0
+
+    wrong_slice_item = E.RankedItem(
+        key="id:alpha-guide#backfill",
+        memory_id="alpha-guide",
+        heading="Backfill",
+        text="## Backfill\nDecision for staging port: Use 8443 now.",
+    )
+    wrong_slice_grade = E.grade_ranking(pos_case, [wrong_slice_item], r5_world)
+    assert wrong_slice_grade["answer_rank"] is None
+    assert wrong_slice_grade["rr"] == 0.0
+    assert wrong_slice_grade["ndcg_at_10"] < 1.0
+
+    # Structural negative control (b): fabricated/paraphrased text fails line_grounded even on right note/slice.
+    ungrounded_item = E.RankedItem(
+        key="id:alpha-guide#decision",
+        memory_id="alpha-guide",
+        heading="Decision",
+        text="## Decision\nStaging service listens on port 8443 after the migration.",
+    )
+    ungrounded_grade = E.grade_ranking(pos_case, [ungrounded_item], r5_world)
+    assert ungrounded_grade["answer_rank"] is None
+    assert ungrounded_grade["rr"] == 0.0
+    assert ungrounded_grade["ndcg_at_10"] == 0.0
+
+    # Structural negative control (c): superseded record returned as active fails strictly due to status.
+    # Put the valid active item first and the superseded record second so rr == 1.0 and only status
+    # decides active_first and scope_leaks; also verify marking the same superseded record as
+    # slice_status="superseded" (with no active scope filter) flips active_first to True.
+    superseded_as_active = E.RankedItem(
+        key="id:alpha-old#",
+        memory_id="alpha-old",
+        heading="",
+        text="Old port was 7443.",
+        slice_status="active",
+    )
+    superseded_eval = E._system_case(r5_world, pos_case, [valid_item, superseded_as_active])
+    assert superseded_eval["rr"] == 1.0
+    assert superseded_eval["active_first"] is False
+    assert "alpha-old" in superseded_eval["scope_leaks"]
+
+    superseded_marked = E.RankedItem(
+        key="id:alpha-old#",
+        memory_id="alpha-old",
+        heading="",
+        text="Old port was 7443.",
+        slice_status="superseded",
+    )
+    no_scope_case = {k: v for k, v in pos_case.items() if k != "scope"}
+    assert E._system_case(r5_world, no_scope_case, [valid_item, superseded_as_active])["active_first"] is False
+    marked_eval = E._system_case(r5_world, no_scope_case, [valid_item, superseded_marked])
+    assert marked_eval["rr"] == 1.0
+    assert marked_eval["active_first"] is True
+
+    # Positive control: grounded active evidence from the right note and slice passes cleanly.
+    valid_eval = E._system_case(r5_world, pos_case, [valid_item])
+    assert valid_eval["rr"] == 1.0
+    assert valid_eval["active_first"] is True
+    assert valid_eval["scope_leaks"] == []
 
     # Stubs: 2-word stub "Decision for" fails substantive_span against longer section.
     stub_case = {"relevant": [{"id": "alpha-guide", "grade": 2, "heading": "Decision"}]}
@@ -787,8 +850,8 @@ def test_category_regression_catches_bot_exact_id_drop_and_candidate_comparison(
 def test_adversarial_review_evidence_and_gate_fixes() -> None:
     from ai_memory_mcp.evidence_check import (
         RawArtifactRecord,
+        contains_whole_value,
         has_affirmative_value,
-        is_negated_mention,
         score_stress_response,
         verify_raw_provenance,
     )
@@ -796,16 +859,19 @@ def test_adversarial_review_evidence_and_gate_fixes() -> None:
     from ai_memory_mcp.rerank import document_text
     from ai_memory_mcp.retrieval import SearchHit
 
-    # 1. Dotted decimals / URLs / versions must not break negation detection.
-    assert is_negated_mention("No longer 28.0 C after the sensor upgrade.", "28.0 C") is True
-    assert has_affirmative_value("No longer 28.0 C after the sensor upgrade.", "28.0 C") is False
-    assert is_negated_mention("Deprecated https://old.example/api in favor of v2.", "https://old.example/api") is True
-    # Post-value negation and pre-comma conditional "not" must behave accurately.
-    assert is_negated_mention("Port 7443 is deprecated; use 8443.", "7443") is True
-    assert is_negated_mention("If not configured, the default port is 7443.", "7443") is False
+    # 1. Whole-value boundary matching (dotted decimals, URLs, prefix rejection) and
+    #    former negation false-negatives pass without heuristic negation word lists.
+    assert has_affirmative_value("Never exceed 80 percent", "80 percent") is True
+    assert has_affirmative_value("Do not forget: the port is 8443", "8443") is True
+    assert has_affirmative_value("Not 7443 but 8443", "8443") is True
     assert has_affirmative_value("If not configured, the default port is 7443.", "7443") is True
-    # Non-whole-value must not trigger negation for a prefix.
-    assert is_negated_mention("Never set timeout to 74430 ms; use 7443 ms.", "7443") is False
+    assert has_affirmative_value("Sensor threshold is 28.0 C after the upgrade.", "28.0 C") is True
+    assert has_affirmative_value("Sensor threshold is 128.0 C after the upgrade.", "28.0 C") is False
+    assert contains_whole_value("Endpoint https://old.example/api is active.", "https://old.example/api") is True
+    assert contains_whole_value("Endpoint https://old.example/api/v2 is active.", "https://old.example/api") is False
+    assert contains_whole_value("Timeout is 74430 ms.", "7443") is False
+    assert has_affirmative_value("Timeout is 74430 ms.", "7443") is False
+    assert has_affirmative_value("# Port 8443\n", "8443") is False
 
     # 2. score_stress_response must reject uncited responses even when citations is empty.
     uncited_resp = RecallResponse(
@@ -901,3 +967,55 @@ def test_adversarial_review_evidence_and_gate_fixes() -> None:
     doc = document_text(hit, query="QUARTZ-99", tokenizer=_NoOffsetTok(), max_tokens=100, errors=errs)
     assert "QUARTZ-99" in doc
     assert errs and "offset_mapping" in errs[0]
+
+
+def test_eval_fixture_grade2_superseded_overlap_lint_passes() -> None:
+    """Guard committed benchmarks/eval fixtures against grade-2 expected_text overlapping superseded content."""
+    gen_path = E.eval_root("eval") / "generate_fixtures.py"
+    spec = importlib.util.spec_from_file_location("eval_generate_fixtures", gen_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.lint_grade2_superseded_overlap() == []
+
+
+def test_retrieval_eval_report_exposes_benchmark_and_grader_version(
+    r5_world: E.EvalWorld, tmp_path: Path
+) -> None:
+    from ai_memory_mcp.evidence_check import GRADER_VERSION
+
+    assert GRADER_VERSION == "2"
+    cases_path = tmp_path / "cases.json"
+    cases_path.write_text(
+        '{"cases": [{"id": "c1", "category": "exact_identifier", "split": "dev", '
+        '"query": "staging port 8443", "relevant": [{"id": "alpha-guide", "grade": 2}]}]}',
+        encoding="utf-8",
+    )
+    eval_report = E.run_evaluation(
+        cases_path=cases_path,
+        vault=r5_world.settings.memory_root,
+        embedding_provider="hashed",
+        contract_sha256="deadbeef",
+        suite="eval",
+    )
+    assert eval_report["benchmark"] == "eval"
+    assert eval_report["benchmark_version"] == f"deadbeef+g{GRADER_VERSION}"
+
+    hard_report = E.run_evaluation(
+        cases_path=cases_path,
+        vault=r5_world.settings.memory_root,
+        embedding_provider="hashed",
+        contract_sha256="cafebabe",
+        suite="hard",
+    )
+    assert hard_report["benchmark"] == "eval-hard"
+    assert hard_report["benchmark_version"] == f"cafebabe+g{GRADER_VERSION}"
+
+    private_report = E.run_evaluation(
+        cases_path=cases_path,
+        vault=r5_world.settings.memory_root,
+        embedding_provider="hashed",
+        mode="private",
+    )
+    assert private_report["benchmark"] == "eval"
+    assert private_report["benchmark_version"] == f"private+g{GRADER_VERSION}"

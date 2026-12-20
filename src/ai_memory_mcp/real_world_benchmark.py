@@ -46,7 +46,6 @@ from . import constants
 from .config import Settings
 from .evidence_check import (
     RawArtifactRecord,
-    contains_whole_value,
     find_response_leaks,
     has_affirmative_value,
     response_citation_map,
@@ -59,6 +58,7 @@ from .rerank import _selected_device_and_kwargs
 from .service import MemoryService
 from .models import RecallToolResponse, ScopeFilter, SyncJobResponse
 
+BENCHMARK_VERSION = "2"
 SOURCE = "synthetic-chat"
 SOURCE_INSTANCE = "real-world"
 ANN_SMALL_CORPUS_THRESHOLD = 2_000
@@ -872,41 +872,6 @@ def scope_leaks_for_response(
     return sorted(dict.fromkeys(leaks))
 
 
-def _allows_historical_status(case: Mapping[str, Any] | None) -> bool:
-    if not case:
-        return False
-    scope = case.get("scope") or {}
-    return str(scope.get("status", "active")) in {"superseded", "archived"}
-
-
-def _item_has_answer(
-    text: str,
-    expected_text: str = "",
-    *,
-    allow_historical_status: bool = False,
-) -> bool:
-    body = strip_headings(text)
-    if not body:
-        return False
-    if not expected_text:
-        return True
-    if has_affirmative_value(body, expected_text):
-        return True
-    if allow_historical_status:
-        # Superseded/retired status queries explicitly ask for the retired value
-        # (e.g. "The retired archive retention period was 30 days."). Still reject
-        # explicit negative directives such as "do not use" / "never".
-        for line in body.splitlines():
-            if not contains_whole_value(line, expected_text):
-                continue
-            if not any(
-                neg in line.casefold()
-                for neg in ("do not", "don't", "never", "avoid", " not ")
-            ):
-                return True
-    return False
-
-
 def _item_named_ids(item: Any) -> set[str]:
     ids: set[str] = set()
     if getattr(item, "memory_id", None):
@@ -948,7 +913,7 @@ def _case_requirements_met(
             first_id, second_id = pair
             returned_ids = {ident for item in items for ident in _item_named_ids(item)}
             has_both_docs = first_id in returned_ids and second_id in returned_ids
-            non_negated_bodies = [
+            pair_bodies = [
                 strip_headings(item.text)
                 for item in items
                 if _item_named_ids(item) & {first_id, second_id}
@@ -956,7 +921,7 @@ def _case_requirements_met(
             has_substantive_link = any(
                 ("runbook" in body.casefold() and "lease" in body.casefold())
                 or ("incident" in body.casefold() and "runbook" in body.casefold())
-                for body in non_negated_bodies
+                for body in pair_bodies
             )
             has_rel = any(
                 (
@@ -1052,10 +1017,9 @@ def _shows_the_answer(
             return False
     expected = _expected_ids(case)
     answer = case.get("expected_text", "")
-    allow_historical = _allows_historical_status(case)
     if not any(
         bool(_item_named_ids(item) & expected)
-        and _item_has_answer(item.text, answer, allow_historical_status=allow_historical)
+        and has_affirmative_value(item.text, answer)
         for item in items
     ):
         return False
@@ -1163,13 +1127,8 @@ def _validate_mcp_packet(
         if not any(strip_headings(item.text) for item in expected_items):
             raise RuntimeError(f"MCP returned empty evidence text for {case['id']}.")
         expected_text = case.get("expected_text", "")
-        allow_historical = _allows_historical_status(case)
         if expected_text and not any(
-            _item_has_answer(
-                item.text,
-                expected_text,
-                allow_historical_status=allow_historical,
-            )
+            has_affirmative_value(item.text, expected_text)
             for item in expected_items
         ):
             raise RuntimeError(f"MCP omitted the expected answer text for {case['id']}.")
@@ -1502,7 +1461,7 @@ def _mcp_latencies(
                         or packet.execution == "failed"
                         or not any(
                             (_item_named_ids(e) & _expected_ids(cases[0]))
-                            and _item_has_answer(e.text, cases[0].get("expected_text", ""))
+                            and has_affirmative_value(e.text, cases[0].get("expected_text", ""))
                             for e in packet.evidence
                         )
                     ):
@@ -1520,7 +1479,7 @@ def _mcp_latencies(
                 expected_intake = _expected_ids(intake_case)
                 lagged_hit = any(
                     (_item_named_ids(e) & expected_intake)
-                    and _item_has_answer(e.text, "HL-733")
+                    and has_affirmative_value(e.text, "HL-733")
                     for e in packet.evidence
                 )
                 lagged_prov_ok = _raw_evidence_verified(
@@ -1797,16 +1756,11 @@ def run_benchmark(
                 passed, rank = exec_ok, None
             else:
                 expected_text = case.get("expected_text", "")
-                allow_historical = _allows_historical_status(case)
                 ranks = [
                     index
                     for index, item in enumerate(packet.evidence, start=1)
                     if (_item_named_ids(item) & expected)
-                    and _item_has_answer(
-                        item.text,
-                        expected_text,
-                        allow_historical_status=allow_historical,
-                    )
+                    and has_affirmative_value(item.text, expected_text)
                 ]
                 rank = min(ranks) if ranks else None
                 extra_ok = _case_requirements_met(
@@ -2116,6 +2070,8 @@ def run_benchmark(
         performance_failures.append("peak_resident_bytes")
     report: dict[str, Any] = {
         "schema_version": 1,
+        "benchmark": "real_world_benchmark",
+        "benchmark_version": f"v{BENCHMARK_VERSION}-{profile_name}",
         "completed": True,
         "run_at": datetime.now(timezone.utc).isoformat(),
         "fixture": {"vault": vault_metrics, "artifacts": artifact_metrics},
@@ -2187,6 +2143,8 @@ def main() -> None:
             raise
         report = {
             "schema_version": 1,
+            "benchmark": "real_world_benchmark",
+            "benchmark_version": f"v{BENCHMARK_VERSION}-{args.profile}",
             "completed": False,
             "run_at": datetime.now(timezone.utc).isoformat(),
             "profile": args.profile,

@@ -1,0 +1,1736 @@
+{
+  "schema_version": 1,
+  "batches": [
+    {
+      "batch_id": "eval-hard-chat",
+      "source": "synthetic-chat",
+      "source_instance": "eval-hard",
+      "observed_at": "2026-12-10T00:00:00Z",
+      "events": [
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-alder-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Alder Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-burlap-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Burlap Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-cairn-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Cairn Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-cobaltine-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Cobaltine Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-flintlock-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Flintlock Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-juniper-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Juniper Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-linden-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Linden Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-marigold-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Marigold Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-saffron-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Saffron Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-sandstone-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Sandstone Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-solstice-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Solstice Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-tarmac-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Tarmac Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-terracotta-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Terracotta Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-vellum-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Vellum Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "conversation",
+          "operation": "upsert",
+          "external_id": "conv-verbena-ops",
+          "source_updated_at": "2025-01-05T00:00:00Z",
+          "payload": {
+            "title": "Verbena Operations Channel"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-01",
+          "source_updated_at": "2026-02-08T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-08T09:15:00Z",
+            "text": "Solstice update: Morning check-in complete, all gauges look steady across the site.",
+            "author": {
+              "name": "Iman Veldhuisen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-solstice-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-03",
+          "source_updated_at": "2026-02-09T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-09T09:15:00Z",
+            "text": "Verbena update: Reminder to upload signed monthly calibration sheets before Friday afternoon.",
+            "author": {
+              "name": "Vedant Kumar"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-verbena-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-05",
+          "source_updated_at": "2026-02-10T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-10T09:15:00Z",
+            "text": "Cairn update: Coffee machine in the north breakroom got descaled this morning.",
+            "author": {
+              "name": "Niva Shah"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cairn-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-07",
+          "source_updated_at": "2026-02-11T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-11T09:15:00Z",
+            "text": "Burlap update: Parking lot repaving starts Saturday morning, please use the east entrance.",
+            "author": {
+              "name": "Micheline Gautier"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-burlap-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-09",
+          "source_updated_at": "2026-02-12T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-12T09:15:00Z",
+            "text": "Saffron update: Weekly safety toolbox talk slides are posted in the shared folder.",
+            "author": {
+              "name": "Anupama Gatty"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-saffron-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-11",
+          "source_updated_at": "2026-02-13T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-13T09:15:00Z",
+            "text": "Tarmac update: Morning check-in complete, all gauges look steady across the site.",
+            "author": {
+              "name": "Cecilie Pedersen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-tarmac-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-13",
+          "source_updated_at": "2026-02-14T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-14T09:15:00Z",
+            "text": "Vellum update: Reminder to upload signed monthly calibration sheets before Friday afternoon.",
+            "author": {
+              "name": "Olivia Ranta"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-vellum-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-15",
+          "source_updated_at": "2026-02-15T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-15T09:15:00Z",
+            "text": "Terracotta update: Coffee machine in the north breakroom got descaled this morning.",
+            "author": {
+              "name": "Florencia Cedillo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-terracotta-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-17",
+          "source_updated_at": "2026-02-16T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-16T09:15:00Z",
+            "text": "Alder update: Parking lot repaving starts Saturday morning, please use the east entrance.",
+            "author": {
+              "name": "Fernandino Goncalves"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-alder-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-19",
+          "source_updated_at": "2026-02-17T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-17T09:15:00Z",
+            "text": "Linden update: Weekly safety toolbox talk slides are posted in the shared folder.",
+            "author": {
+              "name": "Ramon Gil"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-linden-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-21",
+          "source_updated_at": "2026-02-18T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-18T09:15:00Z",
+            "text": "Cobaltine update: Morning check-in complete, all gauges look steady across the site.",
+            "author": {
+              "name": "Simone Garcia"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cobaltine-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-23",
+          "source_updated_at": "2026-02-19T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-19T09:15:00Z",
+            "text": "Juniper update: Reminder to upload signed monthly calibration sheets before Friday afternoon.",
+            "author": {
+              "name": "Champak Thampy"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-juniper-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-25",
+          "source_updated_at": "2026-02-20T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-20T09:15:00Z",
+            "text": "Flintlock update: Coffee machine in the north breakroom got descaled this morning.",
+            "author": {
+              "name": "Ladolyub Baranovich"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-flintlock-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-27",
+          "source_updated_at": "2026-02-21T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-21T09:15:00Z",
+            "text": "Marigold update: Parking lot repaving starts Saturday morning, please use the east entrance.",
+            "author": {
+              "name": "Melinda Clark"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-marigold-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-29",
+          "source_updated_at": "2026-02-22T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-02-22T09:15:00Z",
+            "text": "Sandstone update: Weekly safety toolbox talk slides are posted in the shared folder.",
+            "author": {
+              "name": "Eva Hidalgo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-sandstone-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-01",
+          "source_updated_at": "2026-03-05T11:05:00Z",
+          "payload": {
+            "occurred_at": "2026-03-05T11:05:00Z",
+            "text": "Courier shifted flu vial drop-offs to Thursday 06:30 starting November.",
+            "author": {
+              "name": "Sharron Gregory"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-solstice-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-02",
+          "source_updated_at": "2026-03-06T11:08:00Z",
+          "payload": {
+            "occurred_at": "2026-03-06T11:08:00Z",
+            "text": "Melinda Clark is tending isolated orchids on bench C3 all week.",
+            "author": {
+              "name": "Teresa Schmidt"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-verbena-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-03",
+          "source_updated_at": "2026-03-07T11:11:00Z",
+          "payload": {
+            "occurred_at": "2026-03-07T11:11:00Z",
+            "text": "Spoils hopper Heron casts off Saturday at 05:15 on the outgoing tide.",
+            "author": {
+              "name": "Ashley Nguyen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cairn-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-02",
+          "source_updated_at": "2026-03-08T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-08T09:15:00Z",
+            "text": "Solstice update: Reminder to upload signed monthly calibration sheets before Friday afternoon.",
+            "author": {
+              "name": "Vedant Kumar"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-solstice-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-04",
+          "source_updated_at": "2026-03-08T11:14:00Z",
+          "payload": {
+            "occurred_at": "2026-03-08T11:14:00Z",
+            "text": "Fourteen solvent drums are staged inside Bay 11 for Tuesday pickup.",
+            "author": {
+              "name": "Iman Veldhuisen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-burlap-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-04",
+          "source_updated_at": "2026-03-09T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-09T09:15:00Z",
+            "text": "Verbena update: Coffee machine in the north breakroom got descaled this morning.",
+            "author": {
+              "name": "Niva Shah"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-verbena-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-05",
+          "source_updated_at": "2026-03-09T11:17:00Z",
+          "payload": {
+            "occurred_at": "2026-03-09T11:17:00Z",
+            "text": "Milled oat sacks from lot OF-882 passed gluten screening with clean lab papers.",
+            "author": {
+              "name": "Vedant Kumar"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-saffron-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-06",
+          "source_updated_at": "2026-03-10T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-10T09:15:00Z",
+            "text": "Cairn update: Parking lot repaving starts Saturday morning, please use the east entrance.",
+            "author": {
+              "name": "Micheline Gautier"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cairn-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-06",
+          "source_updated_at": "2026-03-10T11:20:00Z",
+          "payload": {
+            "occurred_at": "2026-03-10T11:20:00Z",
+            "text": "Teresa Schmidt reserved the overnight runway lighting shutdown for 01:30.",
+            "author": {
+              "name": "Niva Shah"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-tarmac-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-08",
+          "source_updated_at": "2026-03-11T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-11T09:15:00Z",
+            "text": "Burlap update: Weekly safety toolbox talk slides are posted in the shared folder.",
+            "author": {
+              "name": "Anupama Gatty"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-burlap-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-07",
+          "source_updated_at": "2026-03-11T11:23:00Z",
+          "payload": {
+            "occurred_at": "2026-03-11T11:23:00Z",
+            "text": "Bindery courier brings Folio Atlas 1894 back to archives on December 4.",
+            "author": {
+              "name": "Micheline Gautier"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-vellum-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-10",
+          "source_updated_at": "2026-03-12T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-12T09:15:00Z",
+            "text": "Saffron update: Morning check-in complete, all gauges look steady across the site.",
+            "author": {
+              "name": "Cecilie Pedersen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-saffron-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-08",
+          "source_updated_at": "2026-03-12T11:26:00Z",
+          "payload": {
+            "occurred_at": "2026-03-12T11:26:00Z",
+            "text": "Cooper workshop swapped two weeping barrel heads from lot CP-309.",
+            "author": {
+              "name": "Anupama Gatty"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-terracotta-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-12",
+          "source_updated_at": "2026-03-13T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-13T09:15:00Z",
+            "text": "Tarmac update: Reminder to upload signed monthly calibration sheets before Friday afternoon.",
+            "author": {
+              "name": "Olivia Ranta"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-tarmac-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-09",
+          "source_updated_at": "2026-03-13T11:29:00Z",
+          "payload": {
+            "occurred_at": "2026-03-13T11:29:00Z",
+            "text": "Contractors begin repacking anthracite media in Filter Bed 4 on Monday at 07:00.",
+            "author": {
+              "name": "Cecilie Pedersen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-alder-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-14",
+          "source_updated_at": "2026-03-14T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-14T09:15:00Z",
+            "text": "Vellum update: Coffee machine in the north breakroom got descaled this morning.",
+            "author": {
+              "name": "Florencia Cedillo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-vellum-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-10",
+          "source_updated_at": "2026-03-14T11:32:00Z",
+          "payload": {
+            "occurred_at": "2026-03-14T11:32:00Z",
+            "text": "Morning lab vial BRK-19 passed dielectric testing at 41 kV.",
+            "author": {
+              "name": "Olivia Ranta"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-linden-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-16",
+          "source_updated_at": "2026-03-15T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-15T09:15:00Z",
+            "text": "Terracotta update: Parking lot repaving starts Saturday morning, please use the east entrance.",
+            "author": {
+              "name": "Fernandino Goncalves"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-terracotta-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-11",
+          "source_updated_at": "2026-03-15T11:35:00Z",
+          "payload": {
+            "occurred_at": "2026-03-15T11:35:00Z",
+            "text": "Pharmacist sealed pulled lot VAX-514 inside red tote 3 at 10:20.",
+            "author": {
+              "name": "Florencia Cedillo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cobaltine-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-18",
+          "source_updated_at": "2026-03-16T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-16T09:15:00Z",
+            "text": "Alder update: Weekly safety toolbox talk slides are posted in the shared folder.",
+            "author": {
+              "name": "Ramon Gil"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-alder-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-12",
+          "source_updated_at": "2026-03-16T11:38:00Z",
+          "payload": {
+            "occurred_at": "2026-03-16T11:38:00Z",
+            "text": "Vendor substituted sunflower seed butter SKU-714 in place of almond paste.",
+            "author": {
+              "name": "Fernandino Goncalves"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-juniper-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-20",
+          "source_updated_at": "2026-03-17T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-17T09:15:00Z",
+            "text": "Linden update: Morning check-in complete, all gauges look steady across the site.",
+            "author": {
+              "name": "Simone Garcia"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-linden-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-13",
+          "source_updated_at": "2026-03-17T11:41:00Z",
+          "payload": {
+            "occurred_at": "2026-03-17T11:41:00Z",
+            "text": "Iman Veldhuisen topped off traction cells on lift FL-07 at 16:10.",
+            "author": {
+              "name": "Ramon Gil"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-flintlock-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-22",
+          "source_updated_at": "2026-03-18T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-18T09:15:00Z",
+            "text": "Cobaltine update: Reminder to upload signed monthly calibration sheets before Friday afternoon.",
+            "author": {
+              "name": "Champak Thampy"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cobaltine-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-14",
+          "source_updated_at": "2026-03-18T11:44:00Z",
+          "payload": {
+            "occurred_at": "2026-03-18T11:44:00Z",
+            "text": "Moving payout REL-208 cleared bank batching for Friday disbursement.",
+            "author": {
+              "name": "Simone Garcia"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-marigold-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-24",
+          "source_updated_at": "2026-03-19T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-19T09:15:00Z",
+            "text": "Juniper update: Coffee machine in the north breakroom got descaled this morning.",
+            "author": {
+              "name": "Ladolyub Baranovich"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-juniper-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-15",
+          "source_updated_at": "2026-03-19T11:47:00Z",
+          "payload": {
+            "occurred_at": "2026-03-19T11:47:00Z",
+            "text": "Transit neighbor AS-64519 tripped route suppression twice around 11:05.",
+            "author": {
+              "name": "Champak Thampy"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-sandstone-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-26",
+          "source_updated_at": "2026-03-20T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-20T09:15:00Z",
+            "text": "Flintlock update: Parking lot repaving starts Saturday morning, please use the east entrance.",
+            "author": {
+              "name": "Melinda Clark"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-flintlock-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-28",
+          "source_updated_at": "2026-03-21T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-21T09:15:00Z",
+            "text": "Marigold update: Weekly safety toolbox talk slides are posted in the shared folder.",
+            "author": {
+              "name": "Eva Hidalgo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-marigold-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-noise-30",
+          "source_updated_at": "2026-03-22T09:15:00Z",
+          "payload": {
+            "occurred_at": "2026-03-22T09:15:00Z",
+            "text": "Sandstone update: Morning check-in complete, all gauges look steady across the site.",
+            "author": {
+              "name": "Sharron Gregory"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-sandstone-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-21",
+          "source_updated_at": "2026-10-05T10:15:00Z",
+          "payload": {
+            "occurred_at": "2026-10-05T10:15:00Z",
+            "text": "Ladolyub Baranovich filed the morning goose strike near Runway 27.",
+            "author": {
+              "name": "Ashley Nguyen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-tarmac-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-22",
+          "source_updated_at": "2026-10-06T10:18:00Z",
+          "payload": {
+            "occurred_at": "2026-10-06T10:18:00Z",
+            "text": "Front desk printed today's guest slips beginning with VLM-884.",
+            "author": {
+              "name": "Iman Veldhuisen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-vellum-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-23",
+          "source_updated_at": "2026-10-07T10:21:00Z",
+          "payload": {
+            "occurred_at": "2026-10-07T10:21:00Z",
+            "text": "Cellar stewards uncorked six cases of Reserve Syrah 2023 for weekend flights.",
+            "author": {
+              "name": "Vedant Kumar"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-terracotta-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-24",
+          "source_updated_at": "2026-10-08T10:24:00Z",
+          "payload": {
+            "occurred_at": "2026-10-08T10:24:00Z",
+            "text": "Tap sample DP-12 came back zero CFU on Tuesday's bench sheet.",
+            "author": {
+              "name": "Niva Shah"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-alder-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-25",
+          "source_updated_at": "2026-10-09T10:27:00Z",
+          "payload": {
+            "occurred_at": "2026-10-09T10:27:00Z",
+            "text": "Olivia Ranta finished scanning Corridor North towers with no thermal faults.",
+            "author": {
+              "name": "Micheline Gautier"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-linden-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-26",
+          "source_updated_at": "2026-10-10T10:30:00Z",
+          "payload": {
+            "occurred_at": "2026-10-10T10:30:00Z",
+            "text": "Standby diesel GenSet-2 carried 640 kW steadily throughout Wednesday testing.",
+            "author": {
+              "name": "Anupama Gatty"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-flintlock-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-16",
+          "source_updated_at": "2026-10-20T10:50:00Z",
+          "payload": {
+            "occurred_at": "2026-10-20T10:50:00Z",
+            "text": "Medical gas vendor swapped six fresh oxygen H-cylinders onto Bank B at 08:40.",
+            "author": {
+              "name": "Ladolyub Baranovich"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-solstice-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-17",
+          "source_updated_at": "2026-10-21T10:53:00Z",
+          "payload": {
+            "occurred_at": "2026-10-21T10:53:00Z",
+            "text": "Sharron Gregory scattered beneficial insect parcel BIO-611 across Palm Wing.",
+            "author": {
+              "name": "Melinda Clark"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-verbena-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-18",
+          "source_updated_at": "2026-10-22T10:06:00Z",
+          "payload": {
+            "occurred_at": "2026-10-22T10:06:00Z",
+            "text": "Cargo ship MV-Nordic tied into the Berth 2 shore electrical vault at 14:05.",
+            "author": {
+              "name": "Eva Hidalgo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cairn-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-19",
+          "source_updated_at": "2026-10-23T10:09:00Z",
+          "payload": {
+            "occurred_at": "2026-10-23T10:09:00Z",
+            "text": "Chilled box TR-408 checked in intact carrying bolt tag SB-9921.",
+            "author": {
+              "name": "Sharron Gregory"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-burlap-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-xsc-20",
+          "source_updated_at": "2026-10-24T10:12:00Z",
+          "payload": {
+            "occurred_at": "2026-10-24T10:12:00Z",
+            "text": "Bakers thawed archive puck SD-2026-10 cleanly ahead of Saturday fermentation.",
+            "author": {
+              "name": "Teresa Schmidt"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-saffron-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-01",
+          "source_updated_at": "2026-11-10T14:10:00Z",
+          "payload": {
+            "occurred_at": "2026-11-10T14:10:00Z",
+            "text": "Night nurse routing now rings ext. 4915 on the clinic switchboard.",
+            "author": {
+              "name": "Melinda Clark"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-solstice-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-02",
+          "source_updated_at": "2026-11-11T14:17:00Z",
+          "payload": {
+            "occurred_at": "2026-11-11T14:17:00Z",
+            "text": "Dialed the fern house gas injectors up to 840 ppm before morning misting.",
+            "author": {
+              "name": "Eva Hidalgo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-verbena-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-03",
+          "source_updated_at": "2026-11-12T14:24:00Z",
+          "payload": {
+            "occurred_at": "2026-11-12T14:24:00Z",
+            "text": "Harbormaster bulletin: bulk vessels entering the main channel need 4 tugs on station.",
+            "author": {
+              "name": "Sharron Gregory"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cairn-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-16",
+          "source_updated_at": "2026-11-12T16:40:00Z",
+          "payload": {
+            "occurred_at": "2026-11-12T16:40:00Z",
+            "text": "Billing desk can waive up to 525 dollars on clinic hardship applications.",
+            "author": {
+              "name": "Simone Garcia"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-solstice-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-04",
+          "source_updated_at": "2026-11-13T14:31:00Z",
+          "payload": {
+            "occurred_at": "2026-11-13T14:31:00Z",
+            "text": "Fleet telematics pushed an 84 km/h road limit to every night tractor ECU.",
+            "author": {
+              "name": "Teresa Schmidt"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-burlap-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-17",
+          "source_updated_at": "2026-11-13T16:45:00Z",
+          "payload": {
+            "occurred_at": "2026-11-13T16:45:00Z",
+            "text": "Roof shade cloth now deploys automatically once sunlight hits 485 W/m2.",
+            "author": {
+              "name": "Champak Thampy"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-verbena-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-05",
+          "source_updated_at": "2026-11-14T14:38:00Z",
+          "payload": {
+            "occurred_at": "2026-11-14T14:38:00Z",
+            "text": "First wholesale delivery van rolls out of the bakery bay at 03:50 starting this week.",
+            "author": {
+              "name": "Ashley Nguyen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-saffron-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-18",
+          "source_updated_at": "2026-11-14T16:50:00Z",
+          "payload": {
+            "occurred_at": "2026-11-14T16:50:00Z",
+            "text": "Yard demurrage clock starts after 72 hours for unloaded import boxes.",
+            "author": {
+              "name": "Ladolyub Baranovich"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cairn-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-06",
+          "source_updated_at": "2026-11-15T14:45:00Z",
+          "payload": {
+            "occurred_at": "2026-11-15T14:45:00Z",
+            "text": "Pit manifold regulators are set to 370 kPa across stands one through eight.",
+            "author": {
+              "name": "Iman Veldhuisen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-tarmac-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-19",
+          "source_updated_at": "2026-11-15T16:10:00Z",
+          "payload": {
+            "occurred_at": "2026-11-15T16:10:00Z",
+            "text": "Inbound dock gauges reject any shrink-wrapped pallet stack taller than 182 cm.",
+            "author": {
+              "name": "Melinda Clark"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-burlap-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-07",
+          "source_updated_at": "2026-11-16T14:52:00Z",
+          "payload": {
+            "occurred_at": "2026-11-16T14:52:00Z",
+            "text": "Branch book crates are picked up every weekday morning by the regional shuttle.",
+            "author": {
+              "name": "Vedant Kumar"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-vellum-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-20",
+          "source_updated_at": "2026-11-16T16:15:00Z",
+          "payload": {
+            "occurred_at": "2026-11-16T16:15:00Z",
+            "text": "Hearth dough batch sheets now call for 54 percent rye across the morning mix.",
+            "author": {
+              "name": "Eva Hidalgo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-saffron-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-08",
+          "source_updated_at": "2026-11-17T14:59:00Z",
+          "payload": {
+            "occurred_at": "2026-11-17T14:59:00Z",
+            "text": "Lab signoff from the barrel hall: hold free sulfur at 35 mg/L across stainless lots.",
+            "author": {
+              "name": "Niva Shah"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-terracotta-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-21",
+          "source_updated_at": "2026-11-17T16:20:00Z",
+          "payload": {
+            "occurred_at": "2026-11-17T16:20:00Z",
+            "text": "Carousel photo-eyes trip a conveyor stall alert after 19 seconds of blockage.",
+            "author": {
+              "name": "Sharron Gregory"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-tarmac-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-09",
+          "source_updated_at": "2026-11-18T14:16:00Z",
+          "payload": {
+            "occurred_at": "2026-11-18T14:16:00Z",
+            "text": "Treatment plant skids are feeding 2.3 mg/L ozone into the main contact chamber.",
+            "author": {
+              "name": "Micheline Gautier"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-alder-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-22",
+          "source_updated_at": "2026-11-18T16:25:00Z",
+          "payload": {
+            "occurred_at": "2026-11-18T16:25:00Z",
+            "text": "Circulation desk gives patrons 10 days past due date before late fees accrue.",
+            "author": {
+              "name": "Teresa Schmidt"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-vellum-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-10",
+          "source_updated_at": "2026-11-19T14:23:00Z",
+          "payload": {
+            "occurred_at": "2026-11-19T14:23:00Z",
+            "text": "Protection relays on distribution feeders were set to 1 attempt before lockout.",
+            "author": {
+              "name": "Anupama Gatty"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-linden-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-23",
+          "source_updated_at": "2026-11-19T16:30:00Z",
+          "payload": {
+            "occurred_at": "2026-11-19T16:30:00Z",
+            "text": "Filler spargers are dosing 25 mL of inert gas into every bottle neck.",
+            "author": {
+              "name": "Ashley Nguyen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-terracotta-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-11",
+          "source_updated_at": "2026-11-20T14:30:00Z",
+          "payload": {
+            "occurred_at": "2026-11-20T14:30:00Z",
+            "text": "Pharmacy techs sign the cold-cabinet thermometer clipboard every 4 hours on shift.",
+            "author": {
+              "name": "Cecilie Pedersen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-cobaltine-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-24",
+          "source_updated_at": "2026-11-20T16:35:00Z",
+          "payload": {
+            "occurred_at": "2026-11-20T16:35:00Z",
+            "text": "Raw-water intake drums were fitted with 3 millimeters stainless mesh panels.",
+            "author": {
+              "name": "Iman Veldhuisen"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-alder-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-12",
+          "source_updated_at": "2026-11-21T14:37:00Z",
+          "payload": {
+            "occurred_at": "2026-11-21T14:37:00Z",
+            "text": "Vacuum truck contractor is booked every 28 days for all commissary interceptors.",
+            "author": {
+              "name": "Olivia Ranta"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-juniper-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-25",
+          "source_updated_at": "2026-11-21T16:40:00Z",
+          "payload": {
+            "occurred_at": "2026-11-21T16:40:00Z",
+            "text": "Battery inverters dispatch load support whenever transformer load crosses 71 percent capacity.",
+            "author": {
+              "name": "Vedant Kumar"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-linden-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-13",
+          "source_updated_at": "2026-11-22T14:44:00Z",
+          "payload": {
+            "occurred_at": "2026-11-22T14:44:00Z",
+            "text": "Blower drives over the frozen-bay doors are running at 17 m/s today.",
+            "author": {
+              "name": "Florencia Cedillo"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-flintlock-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-26",
+          "source_updated_at": "2026-11-22T16:45:00Z",
+          "payload": {
+            "occurred_at": "2026-11-22T16:45:00Z",
+            "text": "Jump-host CA mints ephemeral operator credentials valid for 2 hours.",
+            "author": {
+              "name": "Niva Shah"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-sandstone-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-14",
+          "source_updated_at": "2026-11-23T14:51:00Z",
+          "payload": {
+            "occurred_at": "2026-11-23T14:51:00Z",
+            "text": "Finance updated field travel food reimbursement to 76 dollars per day.",
+            "author": {
+              "name": "Fernandino Goncalves"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-marigold-ops"
+          }
+        },
+        {
+          "schema": "ai-memory/artifact-event@1",
+          "record": "event",
+          "entity": "message",
+          "operation": "upsert",
+          "external_id": "msg-tmp-15",
+          "source_updated_at": "2026-11-24T14:58:00Z",
+          "payload": {
+            "occurred_at": "2026-11-24T14:58:00Z",
+            "text": "Remote tunnel gateways drop inactive employee sessions after 90 minutes.",
+            "author": {
+              "name": "Ramon Gil"
+            }
+          },
+          "parent": {
+            "entity": "conversation",
+            "external_id": "conv-sandstone-ops"
+          }
+        }
+      ]
+    }
+  ]
+}

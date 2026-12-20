@@ -26,6 +26,11 @@ Read [artifact-distillation.md](references/artifact-distillation.md) before you 
    - Verify each requested fact against the cited text. If the evidence does not state it, say so.
    - An exact match identifies a record, not an answer.
    - `continuation: true` means that the source has more text. Read it before you say that a fact is missing.
+   - Recall shows `updated` on a returned note only when that note has the `newer message` reason.
+   - If a note has the `newer message` reason, read each returned message whose `occurred_at` is later than `updated`.
+   - When `updated` has only a date, any message on that local date counts as newer. Compare the text to decide whether the message corrects the note.
+   - Recall does not reorder results for recency alone because a newer message can mention the note and not correct it.
+   - If the message corrects the note, call `memory_remember` with `mode="supersede"` and `evidence` set to the message URI.
    - Only an empty result from a complete recall means that nothing was found within the filters.
 6. Before you act on a ranked lead, read its full source. The `evidence_class` field selects the tool:
    - For `distilled` evidence, call `memory_read` to read the Markdown note or slice.

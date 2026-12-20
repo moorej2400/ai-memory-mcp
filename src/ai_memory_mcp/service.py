@@ -90,6 +90,7 @@ from .models import (
 from .retrieval import (
     RAW_ARTIFACT_WARNING,
     RetrievalEngine,
+    mark_newer_message_notes,
     merge_artifact_evidence,
 )
 from .recall_masking import RecallMasker, Sources, note_masker
@@ -1341,6 +1342,14 @@ class MemoryService:
                 artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
         else:
             packet.results = packet.results[:requested_limit]
+        supporting_refs: tuple[dict[str, list[str]], list[str]] | None = None
+        if packet.results:
+            supporting_refs = self._supporting_artifact_references(packet.results)
+            mark_newer_message_notes(
+                query,
+                packet.results,
+                supporting_by_memory=supporting_refs[0],
+            )
         if markdown_packet is not None and packet.results:
             self.engine.expand_context(packet.results, scope)
         response, diagnostics = self._packet_response(
@@ -1350,6 +1359,7 @@ class MemoryService:
             intent="search",
             markdown_used=markdown_packet is not None,
             path_filter=_is_markdown_path_eligible,
+            supporting_refs=supporting_refs,
         )
         if markdown_packet is not None:
             truncation_warning = self._bare_identifier_truncation_warning(
@@ -1406,9 +1416,12 @@ class MemoryService:
         intent: str,
         markdown_used: bool,
         path_filter: Callable[[str], bool] | None = None,
+        supporting_refs: tuple[dict[str, list[str]], list[str]] | None = None,
     ) -> tuple[RecallResponse, dict[str, Any]]:
-        supporting, source_warnings = self._supporting_artifact_references(
-            packet.results
+        supporting, source_warnings = (
+            supporting_refs
+            if supporting_refs is not None
+            else self._supporting_artifact_references(packet.results)
         )
         evidence = [
             RecallEvidence(
@@ -1423,6 +1436,12 @@ class MemoryService:
                 source_instance=hit.source_instance,
                 author_name=hit.author_name,
                 parent_artifact_uri=hit.parent_artifact_uri,
+                updated=(
+                    hit.updated or None
+                    if hit.evidence_class == "distilled"
+                    and "newer message" in hit.reasons
+                    else None
+                ),
                 occurred_at=hit.occurred_at,
                 segment_id=hit.segment_id,
                 segment_start=hit.segment_start,

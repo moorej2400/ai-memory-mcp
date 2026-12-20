@@ -162,6 +162,7 @@ class RecallEvidence(CompactOutput):
     source_instance: str | None = None
     author_name: str = ""
     parent_artifact_uri: str | None = None
+    updated: str | None = None
     occurred_at: str | None = None
     segment_id: str | None = None
     segment_start: int | None = Field(default=None, ge=0)

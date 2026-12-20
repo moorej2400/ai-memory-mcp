@@ -21,6 +21,18 @@ Markdown is the authority for the durable summary.
 Do not mark an artifact before the Markdown note and source digest pass validation.
 If the source digest changes, read the new source context and update the note.
 
+## Newer message corrections
+
+Recall adds the `newer message` reason to a returned note when a newer returned message covers the query and is not in `supporting_artifact_uris`.
+Recall keeps the result order unchanged because a newer message can mention the note and not correct it.
+Recall shows `updated` on a returned note only when that note has the `newer message` reason.
+When `updated` has only a date, any message on that local date counts as newer.
+
+1. If a note has the `newer message` reason, read each returned message whose `occurred_at` is later than `updated`.
+   Use `memory_artifact_read` for each message.
+2. Compare the text to decide whether the message corrects the note.
+3. If the message corrects the note, call `memory_remember` with `mode="supersede"` and `evidence` set to the message URI.
+
 ## Managed region
 
 Use these markers once in each distilled note:

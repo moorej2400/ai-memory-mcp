@@ -2,7 +2,7 @@
 
 Replicates the exact cx3 broken-product experiments so S14 cannot regress into
 accepting wrong-source lookalikes, missing write modes, broken automatic
-synchronization, unpersisted feedback, negated evidence, or substring status
+synchronization, unpersisted feedback, ungrounded claims, or substring status
 tricks.
 """
 
@@ -102,7 +102,27 @@ def test_s14_positive_control_full_60_passes_with_distinct_restart_pids(
         "supersede",
         "outside_edit",
         "chat_update",
+        "chat_update_written",
     }
+    assert usage["chat_updates_total"] == 8
+    assert usage["chat_updates_unwritten_total"] == 4
+    assert usage["chat_updates_written_total"] == 4
+    assert usage["by_update_mode"]["chat_update"]["count"] == 4
+    assert usage["by_update_mode"]["chat_update_written"]["count"] == 4
+    assert usage["by_update_mode"]["chat_update_written"]["current_first_rate"] == 1.0
+    assert usage["by_update_mode"]["chat_update_written"]["current_top5_rate"] == 1.0
+    assert usage["by_update_mode"]["chat_update_written"]["written_note_first_rate"] == 1.0
+    assert usage["by_update_mode"]["chat_update_written"]["written_note_top5_rate"] == 1.0
+    assert usage["chat_update_written_note_first_rate"] == 1.0
+    assert usage["chat_update_written_note_top5_rate"] == 1.0
+    assert usage["chat_update_written_missing_issues"] == []
+    assert usage["by_update_mode"]["chat_update_written"]["stale_before_current_rate"] == 0.0
+    assert usage["by_update_mode"]["chat_update_written"]["stale_unmarked_rate"] == 0.0
+    assert usage["chat_update_old_note_first_unmarked_rate"] == 0.0
+    assert (
+        usage["chat_update_first_rate"] + usage["chat_update_old_note_first_rate"]
+        <= 1.0
+    )
 
 
 def test_s14_negative_control_twins_new_must_fail_and_preserve_metrics(
@@ -256,20 +276,86 @@ def test_s14_negative_control_usage_lost_supersede_must_fail(
     assert "by_update_mode[supersede]" in detail
 
 
-def test_s14_negative_control_usage_stale_negation_and_not_superseded_must_fail(
+def test_s14_negative_control_structural_identity_grounding_and_status_must_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """cx3 usage stale: 'Use OLD, not NEW' with reason 'not superseded' MUST fail."""
+    """Structural controls: wrong note, ungrounded text, superseded status, and active old slice MUST fail; neighbor-expanded slice MUST pass."""
+    truth_map = e2e_usage._build_ground_truth(_SUBSET_FACTS)
+    u02_truth = truth_map["U02"]  # supersede
+    citation_resp = {
+        "citations": [
+            {
+                "memory_id": u02_truth.expected_memory_id,
+                "path": "core/Notes/Harbor Tug Dispatch.md",
+                "title": "Harbor Tug Dispatch",
+            }
+        ]
+    }
+
+    # Positive structural check: exact memory_id + slice_id + active + grounded claim passes.
+    good_item = {
+        "memory_id": u02_truth.expected_memory_id,
+        "slice_id": u02_truth.expected_slice_id,
+        "slice_status": "active",
+        "evidence_class": "distilled",
+        "text": u02_truth.expected_claim,
+    }
+    assert e2e_usage._evidence_matches_current(
+        good_item, u02_truth, response=citation_resp, chat_records_by_uri={}
+    ) is True
+
+    # Positive structural check: right memory_id, cited, active, expanded neighbor slice
+    # whose text includes the heading and written expected claim MUST be credited.
+    expanded_neighbor = dict(
+        good_item,
+        slice_id=f"{u02_truth.expected_memory_id}#other-slice",
+        text=f"## {u02_truth.expected_slice_heading}\n{u02_truth.expected_claim}",
+    )
+    assert e2e_usage._evidence_matches_current(
+        expanded_neighbor, u02_truth, response=citation_resp, chat_records_by_uri={}
+    ) is True
+
+    # (a) Wrong memory_id (wrong note), even with grounded claim text, MUST fail.
+    wrong_note = dict(good_item, memory_id="mem-other-note")
+    assert e2e_usage._evidence_matches_current(
+        wrong_note, u02_truth, response=citation_resp, chat_records_by_uri={}
+    ) is False
+
+    # (b) Ungrounded text (same memory_id, value present without written claim) MUST fail.
+    ungrounded = dict(good_item, text=f"The value is {u02_truth.expected_value}.")
+    assert e2e_usage._evidence_matches_current(
+        ungrounded, u02_truth, response=citation_resp, chat_records_by_uri={}
+    ) is False
+    ungrounded_other_slice = dict(
+        good_item,
+        slice_id=f"{u02_truth.expected_memory_id}#other-slice",
+        text=f"The value is {u02_truth.expected_value}.",
+    )
+    assert e2e_usage._evidence_matches_current(
+        ungrounded_other_slice, u02_truth, response=citation_resp, chat_records_by_uri={}
+    ) is False
+
+    # (c) Superseded status (right memory_id, slice_id, grounded claim) MUST fail.
+    superseded = dict(good_item, slice_status="superseded")
+    assert e2e_usage._evidence_matches_current(
+        superseded, u02_truth, response=citation_resp, chat_records_by_uri={}
+    ) is False
+
+    # (d) End-to-end negative control: returning the old slice as active with its initial claim
+    #     and a misleading 'not superseded' reason MUST fail stale checks and earn zero credit.
     orig_call = e2e_usage._call_tool_timed
     by_question = {f.question: f for f in _SUBSET_FACTS}
-    truth_map = e2e_usage._build_ground_truth(_SUBSET_FACTS)
 
-    def _inject_negated_stale(
+    def _inject_stale_active_old_slice(
         srv: Any, name: str, arguments: dict[str, Any], samples: list[float]
     ) -> dict[str, Any]:
         if name == "memory_recall":
             fact = by_question.get(arguments.get("query", ""))
-            if fact is not None and fact.update_mode in {"replace", "supersede", "outside_edit"}:
+            if fact is not None and fact.update_bucket in {
+                "replace",
+                "supersede",
+                "outside_edit",
+            }:
                 truth = truth_map[fact.fact_id]
                 samples.append(0.1)
                 return {
@@ -278,8 +364,9 @@ def test_s14_negative_control_usage_stale_negation_and_not_superseded_must_fail(
                     "evidence": [
                         {
                             "memory_id": truth.expected_memory_id,
+                            "slice_id": truth.initial_slice_id,
                             "heading": fact.heading,
-                            "text": f"Use {fact.initial_value}, not {fact.current_value}.",
+                            "text": fact.initial_claim,
                             "slice_status": "active",
                             "reasons": ["not superseded"],
                         }
@@ -294,12 +381,167 @@ def test_s14_negative_control_usage_stale_negation_and_not_superseded_must_fail(
                 }
         return orig_call(srv, name, arguments, samples)
 
-    monkeypatch.setattr(e2e_usage, "_call_tool_timed", _inject_negated_stale)
+    monkeypatch.setattr(e2e_usage, "_call_tool_timed", _inject_stale_active_old_slice)
     passed, detail, metrics = _run_s14_subset(tmp_path / "usage-stale")
 
-    assert passed is False, f"usage-stale MUST fail negation & status checks, got PASS: {detail}"
+    assert passed is False, f"stale active old slice MUST fail, got PASS: {detail}"
     assert isinstance(metrics, dict)
-    # Negated NEW value must earn zero credit; unmarked OLD value must be flagged stale.
     assert metrics["by_update_mode"]["replace"]["current_top5_rate"] == 0.0
+    assert metrics["by_update_mode"]["supersede"]["current_top5_rate"] == 0.0
+    assert metrics["by_update_mode"]["outside_edit"]["current_top5_rate"] == 0.0
     assert metrics["note_stale_before_current_rate"] >= 0.80
-    assert metrics["note_stale_unmarked_rate"] == 1.0
+    assert metrics["by_update_mode"]["replace"]["stale_unmarked_rate"] == 1.0
+    assert metrics["by_update_mode"]["supersede"]["stale_unmarked_rate"] == 1.0
+    assert metrics["by_update_mode"]["outside_edit"]["stale_unmarked_rate"] == 1.0
+    assert metrics["note_stale_unmarked_rate"] >= 0.80
+
+
+def test_s14_chat_update_newer_message_mark_is_scoped_only_to_chat_update() -> None:
+    """'newer message' never counts as a stale signal in note-update branches."""
+    newer_msg_item = {"slice_status": "active", "reasons": ["newer message"]}
+    assert e2e_usage._has_stale_signal(newer_msg_item) is False
+
+    not_superseded_item = {"slice_status": "active", "reasons": ["not superseded"]}
+    assert e2e_usage._has_stale_signal(not_superseded_item) is False
+
+    superseded_item = {"slice_status": "superseded", "reasons": []}
+    assert e2e_usage._has_stale_signal(superseded_item) is True
+
+
+def test_s14_chat_update_ingest_uses_neutral_titles_and_non_future_timestamps(
+    tmp_path: Path,
+) -> None:
+    """Ingested chat updates must not hint topic/heading titles or use future timestamps."""
+    from datetime import datetime, timezone
+
+    settings = e2e_benchmark._make_settings(
+        tmp_path,
+        embedding_provider="hashed",
+        reranker="none",
+        model_host="off",
+    )
+    chat_facts = [f for f in e2e_usage.USAGE_FACTS if f.update_mode == "chat_update"]
+    records = e2e_usage._ingest_chat_updates(settings, chat_facts)
+    now_local = datetime.now().astimezone()
+    local_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    now_utc = now_local.astimezone(timezone.utc)
+    assert len(records) == 8
+
+    from ai_memory_mcp.artifacts.schema import connect_artifact_db
+
+    with connect_artifact_db(settings.artifact_db) as conn:
+        rows = conn.execute(
+            "SELECT entity, external_id, title, occurred_at FROM artifacts"
+        ).fetchall()
+    by_ext = {str(r["external_id"]): r for r in rows}
+    for fact in chat_facts:
+        rec = records[fact.fact_id]
+        msg_row = by_ext[rec.external_id]
+        assert str(msg_row["title"] or "") == ""
+        occ = datetime.fromisoformat(str(msg_row["occurred_at"]).replace("Z", "+00:00"))
+        assert occ > local_midnight, (
+            f"{fact.fact_id} occurred_at {occ} not after local midnight {local_midnight}"
+        )
+        assert occ <= now_utc, (
+            f"{fact.fact_id} occurred_at {occ} is in the future (> {now_utc})"
+        )
+
+
+def test_s14_chat_update_written_subset_is_neutral_every_second_fact() -> None:
+    """Written chat_update half must be chat_facts[1::2] (U09, U18, U30, U53)."""
+    chat_facts = [f for f in e2e_usage.USAGE_FACTS if f.update_mode == "chat_update"]
+    expected = frozenset(f.fact_id for f in chat_facts[1::2])
+    assert expected == frozenset({"U09", "U18", "U30", "U53"})
+    assert e2e_usage.CHAT_UPDATE_WRITTEN_FACT_IDS == expected
+
+
+def test_s14_negative_control_writeback_requires_newer_message_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Session 2 write-back MUST fail when 'newer message' is absent from recall evidence."""
+    written_subset = tuple(
+        f
+        for f in e2e_usage.USAGE_FACTS
+        if f.fact_id in (_SUBSET_IDS | {"U09"})
+    )
+    u09 = next(f for f in written_subset if f.fact_id == "U09")
+    u09_s2_query = f"{u09.topic} {u09.heading}"
+    orig_call = e2e_usage._call_tool_timed
+
+    def _strip_newer_message(
+        srv: Any, name: str, arguments: dict[str, Any], samples: list[float]
+    ) -> dict[str, Any]:
+        res = orig_call(srv, name, arguments, samples)
+        if name == "memory_recall" and arguments.get("query") == u09_s2_query:
+            for item in res.get("evidence") or []:
+                item["reasons"] = [
+                    r for r in (item.get("reasons") or []) if r != "newer message"
+                ]
+        return res
+
+    monkeypatch.setattr(e2e_usage, "_call_tool_timed", _strip_newer_message)
+    settings = e2e_benchmark._make_settings(
+        tmp_path / "no-flag",
+        embedding_provider="hashed",
+        reranker="none",
+        model_host="off",
+    )
+    recorder = e2e_benchmark._StepRecorder()
+    with pytest.raises(AssertionError, match="newer message"):
+        e2e_usage.run_usage_lifecycle_scenario(
+            settings,
+            recorder,
+            facts=written_subset,
+            filler_count=20,
+            ttf_timeout_seconds=5.0,
+        )
+
+
+def test_s14_negative_control_written_note_missing_from_top5_must_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Session 3 MUST fail if only the raw chat message is in top-5 and the written note is missing."""
+    written_subset = tuple(
+        f
+        for f in e2e_usage.USAGE_FACTS
+        if f.fact_id in (_SUBSET_IDS | {"U09"})
+    )
+    u09 = next(f for f in written_subset if f.fact_id == "U09")
+    orig_call = e2e_usage._call_tool_timed
+
+    def _hide_distilled_note_in_s3(
+        srv: Any, name: str, arguments: dict[str, Any], samples: list[float]
+    ) -> dict[str, Any]:
+        res = orig_call(srv, name, arguments, samples)
+        if name == "memory_recall" and arguments.get("query") == u09.question:
+            # Drop the distilled note from Session 3 evidence while leaving the
+            # cited raw message so current_first_rate still passes but the written
+            # note itself is absent from top-5.
+            res["evidence"] = [
+                item
+                for item in (res.get("evidence") or [])
+                if item.get("evidence_class") != "distilled"
+            ]
+        return res
+
+    monkeypatch.setattr(e2e_usage, "_call_tool_timed", _hide_distilled_note_in_s3)
+    settings = e2e_benchmark._make_settings(
+        tmp_path / "missing-written-note",
+        embedding_provider="hashed",
+        reranker="none",
+        model_host="off",
+    )
+    recorder = e2e_benchmark._StepRecorder()
+    with pytest.raises(AssertionError, match="written_note_missing_from_top5"):
+        e2e_usage.run_usage_lifecycle_scenario(
+            settings,
+            recorder,
+            facts=written_subset,
+            filler_count=20,
+            ttf_timeout_seconds=5.0,
+        )
+    assert isinstance(recorder.metrics, dict)
+    assert recorder.metrics["chat_update_written_note_top5_rate"] == 0.0
+    assert recorder.metrics["chat_update_written_missing_issues"] == [
+        "U09:written_note_missing_from_top5"
+    ]

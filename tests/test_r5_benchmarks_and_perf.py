@@ -188,8 +188,8 @@ def test_rwb_raw_provenance_rejects_bad_citation_author_time_parent(tmp_path: Pa
             rwb._validate_mcp_packet(mutated.model_dump(), case, truth=truth)
 
     # Missing marker in lag probe text (id present, HL-733 stripped)
-    assert rwb._item_has_answer("The durable horizon marker is HL-733.", "HL-733") is True
-    assert rwb._item_has_answer("The durable horizon marker is missing.", "HL-733") is False
+    assert rwb.has_affirmative_value("The durable horizon marker is HL-733.", "HL-733") is True
+    assert rwb.has_affirmative_value("The durable horizon marker is missing.", "HL-733") is False
 
 
 def test_rwb_linked_note_requires_site_bridge_when_enforced() -> None:

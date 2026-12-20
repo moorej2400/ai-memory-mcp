@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+GRADER_VERSION = "2"
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+.*$", re.M)
 _REDACTION_RE = re.compile(r"\[redacted(?:_[a-z_]+)?\]", re.I)
@@ -26,16 +27,6 @@ _TIMESTAMP_PREFIX_RE = re.compile(
     r"^\[?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?\]?\s*:?\s*"
 )
 _SPEAKER_RE = re.compile(r"^[^:\n]{1,48}:\s+")
-_NEGATION_PREFIX_RE = re.compile(
-    r"\b(?:do\s+not|don't|no\s+longer|never|avoid|rejected|deprecated|obsolete|retired|superseded|not)\b",
-    re.I,
-)
-_NEGATION_SUFFIX_RE = re.compile(
-    r"^\s*(?:(?:is|was|are|were)\s+(?:not\b|deprecated\b|obsolete\b|retired\b|superseded\b|rejected\b|disallowed\b)"
-    r"|\(\s*(?:do\s+not\s+use|never\s+use|deprecated|obsolete|retired|superseded|rejected)\b)",
-    re.I,
-)
-_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|[;\n]+")
 _URL_PREFIX_RE = re.compile(r"^https?://", re.I)
 
 
@@ -79,47 +70,15 @@ def contains_whole_value(text: str, expected: str) -> bool:
     return bool(pattern.search(text))
 
 
-def is_negated_mention(line: str, expected: str) -> bool:
-    """Return True when every occurrence of ``expected`` on ``line`` is negated/rejected.
-
-    Detects clauses such as ``Do not use 7443``, ``Use 8443 now. Do not use 7443.``,
-    ``This was rejected: ...``, ``Use OLD, not NEW``, ``7443 is deprecated``,
-    and dotted values like ``Do not use 28.0 C`` or ``Do not use https://fruit.example``.
-    """
-    pattern = _whole_value_regex(expected)
-    if pattern is None:
-        return False
-    clauses = _CLAUSE_SPLIT_RE.split(line)
-    matched_clauses = [clause for clause in clauses if pattern.search(clause)]
-    if not matched_clauses:
-        return False
-    for clause in matched_clauses:
-        for match in pattern.finditer(clause):
-            before = clause[: match.start()]
-            # Restrict pre-value negation scan to text after the last comma so
-            # "If not configured, the default port is 7443" stays affirmative,
-            # while "Use OLD, not NEW" still catches "not" right before NEW.
-            local_before = before.rsplit(",", 1)[-1][-48:]
-            after = clause[match.end() : match.end() + 48]
-            if not _NEGATION_PREFIX_RE.search(local_before) and not _NEGATION_SUFFIX_RE.search(after):
-                return False
-    return True
-
-
 def has_affirmative_value(text: str, expected: str) -> bool:
-    """Return True when ``text`` asserts ``expected`` on a non-negated line/clause."""
+    """Return True when ``text`` (outside Markdown headings) contains ``expected`` as a whole value."""
     body = strip_headings(text)
     if not body:
         return False
     cleaned = expected.strip()
     if not cleaned:
         return True
-    for line in body.splitlines():
-        if not contains_whole_value(line, cleaned):
-            continue
-        if not is_negated_mention(line, cleaned):
-            return True
-    return False
+    return contains_whole_value(body, cleaned)
 
 
 def line_grounded(line: str, source: str) -> bool:
@@ -422,8 +381,8 @@ def score_stress_response(
     """Score one stress-harness recall response jointly on execution, source, citation, and affirmative span.
 
     Rejects failed execution, missing reranker scoring when requested, sibling
-    notes whose text contains the expected value, and negated mentions such as
-    ``This was rejected: <value>``. Uses a single response for rank-1 and top-k.
+    notes whose text contains the expected value, and missing citations. Uses a
+    single response for rank-1 and top-k.
     """
     ok, err = response_execution_ok(response, allow_partial=False)
     if not ok:

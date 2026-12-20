@@ -668,6 +668,16 @@ In all these conditions, a message can take the place of a lower note.
 When the notes match only weakly, a raw message that shares no word with the query does not reduce the number of notes.
 That message follows the notes only when places stay empty.
 
+Recall adds the `newer message` reason to a returned note when a newer returned message covers the query and is not in `supporting_artifact_uris`.
+This check runs after ranking and before context expansion, so the `none` and `gte` reranker paths apply the same rule.
+Recall keeps result order and scores unchanged for recency alone.
+Recall cannot determine whether a newer message corrects the note or only mentions the subject.
+A returned note includes `updated` only when that note has the `newer message` reason.
+The caller then reads each returned message whose `occurred_at` is later than `updated`.
+
+When `updated` has only a date, any message on that local date counts as newer.
+The caller compares the text to decide whether the message corrects the note.
+
 ## Second-stage reranker
 
 Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`CHANNEL_QUOTA_SHARE = 0.4` of the window).
