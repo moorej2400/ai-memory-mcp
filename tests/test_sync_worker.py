@@ -40,11 +40,12 @@ def test_worker_completes_synthetic_sync_and_reports_result(benchmark_settings, 
         def sync(self):
             return SyncResponse(ok=True, generation_id="synthetic")
     monkeypatch.setattr(sync_worker, "MemoryService", Service)
-    sync_worker._run(settings.state_dir / f"sync-job-{job.job_id}.json", job.job_id)
+    sync_worker._run(settings, job.job_id)
     final = sync_worker.sync_job_status(settings)
     assert final.state == "completed"
     assert final.result.ok and final.result.generation_id == "synthetic"
     assert final.started_at and final.finished_at
+    assert list(settings.state_dir.glob("sync-job-*.json")) == []
 
 
 def test_request_during_running_build_schedules_followup(benchmark_settings, monkeypatch, tmp_path):
@@ -70,7 +71,7 @@ def test_request_during_running_build_schedules_followup(benchmark_settings, mon
             return SyncResponse(ok=True, generation_id=f"synthetic-{len(passes)}")
 
     monkeypatch.setattr(sync_worker, "MemoryService", Service)
-    sync_worker._run(settings.state_dir / f"sync-job-{first.job_id}.json", first.job_id)
+    sync_worker._run(settings, first.job_id)
     assert observed[0].job_id == first.job_id and observed[0].pending_refresh
     followup = sync_worker.sync_job_status(settings, first.job_id)
     assert followup.job_id == first.job_id
@@ -101,8 +102,9 @@ def test_exited_worker_is_failed_before_new_admission(benchmark_settings, monkey
 def test_corrupt_journal_fails_closed(benchmark_settings, tmp_path):
     settings = replace(benchmark_settings, state_dir=tmp_path / "jobs")
     settings.state_dir.mkdir(parents=True)
-    (settings.state_dir / "sync-jobs.jsonl").write_bytes(b"partial")
-    with pytest.raises(RuntimeError, match="incomplete"):
+    # A complete line with an unknown schema or invalid structure still fails closed.
+    (settings.state_dir / "sync-jobs.jsonl").write_bytes(b'{"schema":"ai-memory/sync-job@99","job":{}}\n')
+    with pytest.raises(RuntimeError, match="invalid"):
         sync_worker.enqueue_sync(settings)
 
 

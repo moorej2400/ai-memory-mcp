@@ -471,13 +471,13 @@ def test_excerpt_names_collapsed_matching_messages_only_and_preserves_note_suppo
     assert other_match in ev.supporting_artifact_uris
     assert ev.artifact_uri not in ev.supporting_artifact_uris
     assert len(ev.supporting_artifact_uris) == len(set(ev.supporting_artifact_uris))
-    # Non-matching neighbor is NOT listed when build_excerpts runs on the FTS hits alone.
+    # Every visible non-anchor row displayed in the excerpt keeps its own URI in supporting_artifact_uris.
     search = ArtifactSearch(settings)
     fts_hits = [h for h in search.search("Where can I buy orchard pears?", limit=10)]
     fts_excerpts, _ = search.build_excerpts(fts_hits, query="Where can I buy orchard pears?")
     assert len(fts_excerpts) == 1
     assert fts_excerpts[0].artifact_uri in {ask_uri, reply_uri}
-    assert neighbor_uri not in fts_excerpts[0].supporting_artifact_uris
+    assert neighbor_uri in fts_excerpts[0].supporting_artifact_uris
     assert other_match in fts_excerpts[0].supporting_artifact_uris
     assert "Unrelated coffee chat" in fts_excerpts[0].text
 

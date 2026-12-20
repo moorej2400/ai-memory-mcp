@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .artifacts.schema import ClosingSQLiteConnection
+from .artifacts.schema import ClosingSQLiteConnection, connect_artifact_db
 from .audit import append_event, file_lock
 from . import constants, platform_paths
 from .config import Settings
@@ -530,6 +530,21 @@ def _generation_manifests(directory: Path) -> list[tuple[str, Path, dict[str, An
     return manifests
 
 
+def _latest_redaction_revision(settings: Settings) -> int:
+    """Return the highest artifact change_counter containing a redact operation."""
+    if not settings.artifact_db.is_file():
+        return 0
+    try:
+        with connect_artifact_db(settings.artifact_db, read_only=True) as connection:
+            row = connection.execute(
+                "SELECT max(revision) FROM artifact_change_journal "
+                "WHERE operation = 'redact'"
+            ).fetchone()
+            return int(row[0]) if row is not None and row[0] is not None else 0
+    except (OSError, sqlite3.DatabaseError, TypeError, ValueError):
+        return 0
+
+
 def _protected_state_files(
     settings: Settings,
     *,
@@ -560,9 +575,17 @@ def _protected_state_files(
     ):
         raise RuntimeError("The active generation failed retention validation.")
     retained = [current_entry]
+    redaction_floor = _latest_redaction_revision(settings)
     for item in manifests:
         if item[1] == current_entry[1]:
             continue
+        # Never keep a pre-redaction generation active in state_dir: its
+        # immutable artifact segments may still contain redacted text.
+        if redaction_floor > 0:
+            raw_counter = item[2].get("artifact_change_counter")
+            item_counter = int(raw_counter) if raw_counter is not None else -1
+            if item_counter < redaction_floor:
+                continue
         if _valid_generation_components(settings, item[2]):
             retained.append(item)
         if len(retained) >= settings.generation_retention_count:
@@ -790,11 +813,14 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
             for path in settings.state_dir.glob(pattern)
             if path.is_file()
         }
+        prior_artifact = current_artifact_index_path(settings)
+        if prior_artifact is not None and _latest_redaction_revision(settings) > 0:
+            prior_artifact = None
         legacy_keep = {
             path
             for path in (
                 current_index_path(settings),
-                current_artifact_index_path(settings),
+                prior_artifact,
             )
             if path is not None
         }
@@ -812,7 +838,8 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
             markdown_path = Path(str(markdown["snapshot"]))
             if markdown_path != current_index_path(settings):
                 owned_paths.add(markdown_path)
-            if errors := markdown.get("parse_errors"):
+            if markdown.get("_blocking_errors"):
+                errors = markdown.get("parse_errors") or markdown["_blocking_errors"]
                 named = [f"{e['source_id']}/{e['path']}: {e['error']}" for e in errors[:5]]
                 more = [f"{len(errors) - 5} more files"] if len(errors) > 5 else []
                 raise RuntimeError(
@@ -820,6 +847,7 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
                     "Correct or move each file, then sync again. "
                     + "; ".join(named + more)
                 )
+            markdown.pop("_blocking_errors", None)
             markdown_metrics = _sqlite_metrics(
                 markdown_path,
                 "SELECT count(*) FROM chunks",

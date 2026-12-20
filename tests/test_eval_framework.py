@@ -84,8 +84,8 @@ def test_dead_pid_generation_lease_is_evicted_immediately(tmp_path: Path) -> Non
     assert not lease_file.exists()
 
 
-def test_exact_and_relationship_routes_survive_artifact_hits(tmp_path: Path) -> None:
-    """Markdown exact and relationship routes must not be blocked when artifacts also match."""
+def test_exact_route_preserved_for_memory_id_without_raw_lexical_match(tmp_path: Path) -> None:
+    """An exact memory_id with no lexically matching raw artifact stays on the exact route."""
     settings = build_realistic_eval_world(tmp_path, embedding_provider="hashed")
     service = MemoryService(settings)
     assert service.sync().ok is True
@@ -95,18 +95,18 @@ def test_exact_and_relationship_routes_survive_artifact_hits(tmp_path: Path) -> 
     assert exact.evidence[0].memory_id == "eval-gateway-deploy"
 
 
-def test_meta_eval_catches_disabled_feedback_relevance_gate(
+def test_meta_eval_catches_missing_contradiction_visibility(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Meta-test: disabling RELEVANCE_GATE_MIN (keeping real <=0.05 cap) MUST fail the evaluator."""
+    """Meta-test: suppressing contradiction visibility MUST fail the evaluator."""
     settings = build_realistic_eval_world(tmp_path, embedding_provider="hashed")
-    monkeypatch.setattr("ai_memory_mcp.feedback.RELEVANCE_GATE_MIN", 0.0)
+    monkeypatch.setattr("ai_memory_mcp.retrieval.contradiction_reason", lambda *a, **kw: None)
 
     report = run_realistic_evaluation(settings)
 
     assert report.passed is False
-    assert any("feedback-relevance-gate" in f for f in report.failures)
+    assert any("feedback-slice-level" in f for f in report.failures)
 
 
 def test_meta_eval_catches_corrupted_artifacts_fts_docsize(tmp_path: Path) -> None:

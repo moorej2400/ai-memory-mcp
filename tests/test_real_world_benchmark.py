@@ -75,7 +75,7 @@ def test_real_world_smoke_profile_uses_memory_recall(tmp_path: Path) -> None:
     assert metrics["recall_p95_ms"] >= metrics["recall_p50_ms"] > 0
     assert metrics["mcp_recall_p95_ms"] >= metrics["mcp_recall_p50_ms"] > 0
     assert metrics["mcp_transport_queries"] == 17 + len(probe_cases())
-    assert metrics["mcp_quality_validated_queries"] == 17
+    assert metrics["mcp_quality_validated_queries"] == 17 + len(probe_cases())
     assert metrics["reranker"] == "none"
     assert metrics["reranker_device"] == "none"
     assert metrics["process_tree_peak_resident_bytes"] > 0

@@ -340,10 +340,10 @@ def test_rollback_dream_restores_modified_and_demoted_files(tmp_path: Path) -> N
     # Newly created briefing was archived non-destructively, not deleted
     assert not (settings.memory_root / "Briefings" / "gamma.md").exists()
     assert (
-        settings.memory_root
-        / "Archive"
-        / "RolledBack"
+        settings.state_dir
+        / "dream-runs"
         / report.run_id
+        / "rolled-back"
         / "Briefings"
         / "gamma.md"
     ).is_file()

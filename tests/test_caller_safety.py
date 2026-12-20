@@ -6,6 +6,7 @@ import pytest
 
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.feedback import load_feedback_rollups
+from ai_memory_mcp.models import ScopeFilter
 from ai_memory_mcp.server import create_server
 from ai_memory_mcp.service import EXACT_NOTE_MAX_CHARACTERS, MemoryService
 from ai_memory_mcp.slices import SliceNotFoundError, remember_slice
@@ -44,7 +45,14 @@ def test_a_title_inside_a_word_is_not_a_mention(settings: Settings) -> None:
     service = MemoryService(settings)
     assert service.sync().ok
     assert service.recall("How does migrate relate to export?").intent == "search"
-    assert service.recall("How does the rate relate to the port?").intent == "relationship"
+    assert service.recall("How does the rate relate to the port?").intent == "search"
+    # Mention matching itself still requires whole-word boundaries.
+    assert service.engine.mentioned_documents("How does migrate relate to export?", ScopeFilter()) == []
+    mentioned_ids = {
+        str(doc["memory_id"])
+        for doc in service.engine.mentioned_documents("How does the rate relate to the port?", ScopeFilter())
+    }
+    assert mentioned_ids == {"mem-rate", "mem-port"}
 
 
 def test_a_long_exact_note_is_cut_with_a_flag(settings: Settings) -> None:
@@ -55,10 +63,11 @@ def test_a_long_exact_note_is_cut_with_a_flag(settings: Settings) -> None:
     assert not recall(settings, "mem-short")[0].continuation
 
 
-def test_a_name_collision_tells_the_caller_what_to_do(settings: Settings) -> None:
-    note(settings, "Ops/Cache.md", "mem-cache", "Cache", "Ten.")
-    with pytest.raises(ValueError, match="Ops/Cache.md.*memory_upsert"):
-        remember_slice(settings, claim="Eleven.", topic="Cache")
+def test_remember_slice_resolves_existing_note_outside_notes_dir(settings: Settings) -> None:
+    existing = note(settings, "Ops/Cache.md", "mem-cache", "Cache", "Ten.")
+    receipt = remember_slice(settings, claim="Eleven.", topic="Cache")
+    assert receipt["path"] == "Ops/Cache.md"
+    assert "Eleven." in existing.read_text(encoding="utf-8")
 
 
 def test_feedback_checks_the_slice_and_reports_a_partial_batch(settings: Settings) -> None:

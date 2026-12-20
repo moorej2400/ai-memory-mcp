@@ -11,11 +11,17 @@ import hashlib
 import json
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Any
 
 from .config import Settings
-from .feedback import count_distinct_episodes, feedback_db_path, load_feedback_rollups
+from .feedback import (
+    count_distinct_episodes,
+    feedback_db_path,
+    is_contradiction_active,
+    load_feedback_rollups,
+    note_body_hash,
+)
 from .index import _eligible_markdown
 from .slices import active_sections, parse_markdown_slices, slugify_heading
 from .recall_masking import mask_text, note_masker
@@ -25,7 +31,6 @@ MAX_GLOBAL_LINES = 200
 MAX_GLOBAL_BYTES = 20 * 1024
 MAX_SCOPED_LINES = 120
 MAX_SCOPED_BYTES = 12 * 1024
-_EXCLUDED_ROLLUP_STATUSES = frozenset({"contradicted", "superseded"})
 # A note or slice promotes into MEMORY.md only after this many validated
 # episodes. An episode needs a new session id and a 24-hour gap from the
 # previous counted episode (the feedback rollup rule). Pinning bypasses it.
@@ -54,11 +59,15 @@ def is_briefing_excluded_path(rel: str) -> bool:
     )
 
 
-def _distinct_validated_episode_counts(settings: Settings) -> dict[tuple[str, str], int]:
-    """Count validated episodes per target with the feedback rollup rule.
+def _distinct_validated_episode_counts(
+    settings: Settings,
+) -> dict[tuple[str, str, str], int]:
+    """Count validated episodes per `(target_id, slice_id, content_hash)`.
 
     Two signals are distinct episodes only when they come from different
-    sessions and at least 24 hours apart (`count_distinct_episodes`).
+    sessions and at least 24 hours apart (`count_distinct_episodes`). Grouping
+    by `content_hash` ensures a rewritten note or slice does not inherit
+    validations recorded against older text.
     """
     path = feedback_db_path(settings)
     if not path.is_file():
@@ -70,7 +79,7 @@ def _distinct_validated_episode_counts(settings: Settings) -> dict[tuple[str, st
     try:
         rows = conn.execute(
             """
-            SELECT target_id, COALESCE(slice_id, ''), session_id, timestamp
+            SELECT target_id, COALESCE(slice_id, ''), COALESCE(content_hash, ''), session_id, timestamp
             FROM feedback_events
             WHERE outcome = 'validated'
             ORDER BY event_id ASC
@@ -80,9 +89,9 @@ def _distinct_validated_episode_counts(settings: Settings) -> dict[tuple[str, st
         return {}
     finally:
         conn.close()
-    grouped: dict[tuple[str, str], list[tuple[Any, Any]]] = {}
-    for target_id, slice_id, session_id, timestamp in rows:
-        grouped.setdefault((str(target_id), str(slice_id)), []).append(
+    grouped: dict[tuple[str, str, str], list[tuple[Any, Any]]] = {}
+    for target_id, slice_id, content_hash, session_id, timestamp in rows:
+        grouped.setdefault((str(target_id), str(slice_id), str(content_hash)), []).append(
             (session_id, timestamp)
         )
     return {key: count_distinct_episodes(events) for key, events in grouped.items()}
@@ -199,11 +208,12 @@ def generate_global_memory_index(
                 continue
             if doc.status != "active":
                 continue
+            current_body_hash = note_body_hash(doc.body)
             doc_rollup = rollups.get((doc.memory_id, ""))
-            if doc_rollup and doc_rollup.status in _EXCLUDED_ROLLUP_STATUSES:
+            if is_contradiction_active(doc_rollup, current_body_hash):
                 continue
             pinned = 1 if (doc_rollup and doc_rollup.pinned) else 0
-            validated = episode_counts.get((doc.memory_id, ""), 0)
+            validated = episode_counts.get((doc.memory_id, "", current_body_hash), 0)
             slices = parse_markdown_slices(
                 doc.memory_id, doc.title, doc.body, default_status=doc.status
             )
@@ -214,20 +224,33 @@ def generate_global_memory_index(
             for s in slices:
                 if s.status != "active":
                     continue
-                sr = rollups.get((doc.memory_id, s.slice_id))
-                slice_key = s.slice_id
-                if sr is None and "#" in s.slice_id:
-                    # Feedback can name a slice as `mem#slug`, `slug`, or `#slug`.
+                # Feedback can name a slice as `mem#slug`, `slug`, or `#slug`.
+                slice_keys: list[str] = [s.slice_id]
+                if "#" in s.slice_id:
                     short_slug = s.slice_id.split("#", 1)[1]
-                    for alias in (short_slug, f"#{short_slug}") if short_slug else ():
-                        sr = rollups.get((doc.memory_id, alias))
-                        if sr is not None:
-                            slice_key = alias
-                            break
-                if sr is None or sr.status in _EXCLUDED_ROLLUP_STATUSES:
+                    if short_slug:
+                        slice_keys.extend((short_slug, f"#{short_slug}"))
+                matching_rollups = [
+                    (key, rollups[(doc.memory_id, key)])
+                    for key in slice_keys
+                    if (doc.memory_id, key) in rollups
+                ]
+                if not matching_rollups:
                     continue
-                slice_validated = episode_counts.get((doc.memory_id, slice_key), 0)
-                if sr.pinned:
+                if any(
+                    is_contradiction_active(sr, s.slice_sha256)
+                    for _, sr in matching_rollups
+                ):
+                    continue
+                slice_validated = max(
+                    (
+                        episode_counts.get((doc.memory_id, key, s.slice_sha256), 0)
+                        for key, _ in matching_rollups
+                    ),
+                    default=0,
+                )
+                slice_pinned = any(sr.pinned for _, sr in matching_rollups)
+                if slice_pinned:
                     pinned = 1
                     slice_summary = _first_nonempty_line(mask(s.body), mask(s.heading))
                     if (
@@ -339,8 +362,9 @@ def generate_scoped_briefing(
                 continue
             if doc.status != "active":
                 continue
+            current_body_hash = note_body_hash(doc.body)
             doc_rollup = rollups.get((doc.memory_id, ""))
-            if doc_rollup and doc_rollup.status in _EXCLUDED_ROLLUP_STATUSES:
+            if is_contradiction_active(doc_rollup, current_body_hash):
                 continue
             haystack = " ".join(
                 [doc.title, doc.path, doc.scope_id or "", *doc.projects, *doc.repos]

@@ -12,6 +12,7 @@ from .artifacts.schema import ClosingSQLiteConnection
 from .config import Settings
 from .index import current_index_path
 from .memory_graph import GRAPH_SNAPSHOT_FORMAT
+from .slices import active_sections
 from .wikilinks import (
     identity_keys,
     link_target_anchor,
@@ -19,6 +20,9 @@ from .wikilinks import (
     resolve_link,
     wikilink_targets,
 )
+
+
+_INACTIVE_STATUSES = frozenset({"archived", "superseded"})
 
 
 def _values(raw: str) -> list[str]:
@@ -78,6 +82,7 @@ def build_memory_graph(
     for row in rows:
         memory_id = str(row["memory_id"])
         node_id = node_id_by_memory[memory_id]
+        status = str(row["status"]).casefold()
         nodes.append(
             {
                 "id": node_id,
@@ -111,6 +116,9 @@ def build_memory_graph(
                         "source_file": str(row["path"]).replace("\\", "/"),
                     }
                 )
+
+        if status in _INACTIVE_STATUSES:
+            continue
 
         for related in related_link_targets(_values(row["related_json"])):
             target_memory_id, state = resolve_link(related, identity_candidates)
@@ -152,9 +160,12 @@ def build_memory_graph(
     unresolved_body_links = 0
     ambiguous_body_links = 0
     for row in rows:
+        if str(row["status"]).casefold() in _INACTIVE_STATUSES:
+            continue
         node_id = node_id_by_memory[str(row["memory_id"])]
         source_file = str(row["path"]).replace("\\", "/")
-        for target in dict.fromkeys(wikilink_targets([str(row["body"])])):
+        eligible_body, _ = active_sections(str(row["body"]))
+        for target in dict.fromkeys(wikilink_targets([eligible_body])):
             target_memory_id, state = resolve_link(target, identity_candidates)
             if state == "ignored":
                 continue

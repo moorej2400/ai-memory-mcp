@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .artifacts.models import ArtifactSearchHit
 from .artifacts.search import is_self_echo as _is_self_echo_row, parse_utc as _parse_utc
@@ -41,9 +41,10 @@ from .embedding import EmbeddingProvider, EmbeddingUnavailable, resolve_provider
 from .feedback import (
     BODY_HASH_PREFIX,
     FeedbackRollup,
-    compute_feedback_adjustment,
+    contradiction_reason,
     load_feedback_rollups,
     note_body_hash,
+    resolve_feedback_rollup,
 )
 from .memory_graph import MemoryGraph
 from .generation import current_graph_path
@@ -261,18 +262,39 @@ def _is_low_information_burst(text: str) -> bool:
 
 
 def _deduplicate_raw_hits(hits: list[SearchHit]) -> list[SearchHit]:
-    seen: set[tuple[str, str]] = set()
+    # Collapse immediate duplicate retries from the same author in the same
+    # conversation (same text + same author within 5 minutes, or timestamp-less
+    # identical copies), while preserving separate events from different authors
+    # or separated in time and distinct text spans of the same artifact.
+    kept_by_scope: dict[tuple[str, str, str, int, int], list[datetime | None]] = defaultdict(list)
     deduped: list[SearchHit] = []
     for hit in hits:
         norm_text = " ".join(hit.text.split()).casefold()
-        dedup_key = (
-            (norm_text, hit.parent_artifact_uri or hit.artifact_uri or hit.memory_id)
+        scope_id = (
+            hit.parent_artifact_uri or hit.artifact_uri or hit.memory_id
             if norm_text
-            else ("", hit.artifact_uri or hit.memory_id)
+            else (hit.artifact_uri or hit.memory_id)
         )
-        if dedup_key in seen:
+        dedup_key = (
+            norm_text,
+            scope_id,
+            (hit.author_name or "").strip().casefold(),
+            int(hit.segment_start or 0),
+            int(hit.segment_end or 0),
+        )
+        hit_dt = _parse_utc(hit.occurred_at or "")
+        prior_times = kept_by_scope[dedup_key]
+        duplicate = False
+        for prior_dt in prior_times:
+            if prior_dt is None or hit_dt is None:
+                duplicate = True
+                break
+            if abs((hit_dt - prior_dt).total_seconds()) <= constants.RAW_DEDUP_WINDOW_SECONDS:
+                duplicate = True
+                break
+        if duplicate:
             continue
-        seen.add(dedup_key)
+        prior_times.append(hit_dt)
         deduped.append(hit)
     return deduped
 
@@ -412,9 +434,26 @@ def merge_artifact_evidence(
         else []
     )
 
-    raw_combined: dict[str, SearchHit] = {}
-    raw_by_uri: dict[str, ArtifactSearchHit] = {}
-    records_by_uri: dict[str, list[ArtifactSearchHit]] = {}
+    def _span_overlaps(left: ArtifactSearchHit, right: ArtifactSearchHit) -> bool:
+        left_start = left.segment_start
+        left_end = left.segment_end
+        right_start = right.segment_start
+        right_end = right.segment_end
+        if (
+            left_start is None
+            or left_end is None
+            or right_start is None
+            or right_end is None
+            or left_end == 0
+            or right_end == 0
+        ):
+            return True
+        return left_start < right_end and right_start < left_end
+
+    raw_combined: dict[tuple[str, int], SearchHit] = {}
+    raw_by_key: dict[tuple[str, int], ArtifactSearchHit] = {}
+    records_by_key: dict[tuple[str, int], list[ArtifactSearchHit]] = {}
+    groups_by_uri: dict[str, list[int]] = defaultdict(list)
     producer_ranks = {"artifact-fts": 0, "artifact-vector": 0}
     for raw in artifact_hits:
         # An exact identifier or quoted-phrase hit always survives the noise
@@ -463,10 +502,20 @@ def merge_artifact_evidence(
             continuation=raw.continuation,
             supporting_artifact_uris=list(raw.supporting_artifact_uris),
         )
-        existing = raw_combined.get(raw.artifact_uri)
-        records_by_uri.setdefault(raw.artifact_uri, []).append(raw)
+        matched_group: int | None = None
+        for group_idx in groups_by_uri.get(raw.artifact_uri, ()):
+            group_records = records_by_key[(raw.artifact_uri, group_idx)]
+            if any(_span_overlaps(raw, prior) for prior in group_records):
+                matched_group = group_idx
+                break
+        if matched_group is None:
+            matched_group = len(groups_by_uri[raw.artifact_uri])
+            groups_by_uri[raw.artifact_uri].append(matched_group)
+        group_key = (raw.artifact_uri, matched_group)
+        existing = raw_combined.get(group_key)
+        records_by_key.setdefault(group_key, []).append(raw)
         if existing is None:
-            raw_combined[raw.artifact_uri] = hit
+            raw_combined[group_key] = hit
             continue
         # A burst can start at the same artifact as a raw FTS hit. Preserve
         # the raw record because only it carries the exact provider identity.
@@ -485,14 +534,15 @@ def merge_artifact_evidence(
             producer, 0.0
         ):
             winner.signals[producer] = secondary.signals[producer]
-        raw_combined[raw.artifact_uri] = winner
+        raw_combined[group_key] = winner
 
     # Each artifact shows one record: an excerpt with an exact match first,
     # then the highest score, then a raw record before a burst. The exact
     # reason comes from that record, so the reason and the shown text agree.
     # A provider alias from the identity lookup (matched_identity) names the
     # artifact, not an excerpt, so it stays evidence for every record.
-    for uri, records in records_by_uri.items():
+    for group_key, records in records_by_key.items():
+        uri = group_key[0]
         alias = next(
             (record.matched_identity for record in records if record.matched_identity), ""
         )
@@ -511,8 +561,9 @@ def merge_artifact_evidence(
                 -item[0],
             ),
         )[1]
-        raw_by_uri[uri] = shown
-        winner = raw_combined[uri]
+        raw_by_key[group_key] = shown
+        winner = raw_combined[group_key]
+        winner.signals["_group_idx"] = float(group_key[1])
         winner.title = shown.title or winner.title
         winner.text = shown.text
         winner.segment_id = shown.segment_id
@@ -530,7 +581,8 @@ def merge_artifact_evidence(
     )
     rerank_started = time.perf_counter()
     query_terms = _coverage_terms(query)
-    for uri, hit in raw_combined.items():
+    query_dates = set(_DATE_TRIGGER_RE.findall(query))
+    for group_key, hit in raw_combined.items():
         # Correlated producers must not count as independent confirmation.
         # Preserve the strongest rank and give agreement only a small bonus.
         votes = sorted(
@@ -544,6 +596,9 @@ def merge_artifact_evidence(
         if hit.author_name and set(tokenize(hit.author_name)) & query_terms:
             hit.score += RAW_SENDER_BONUS
             hit.reasons.append("sender name match")
+        if query_dates and hit.occurred_at and hit.occurred_at[:10] in query_dates:
+            hit.score += RAW_SENDER_BONUS
+            hit.reasons.append("date match")
         occurred_dt = _parse_utc(hit.occurred_at or "")
         if occurred_dt is not None and coverage > 0.0:
             age_days = max(0.0, (now - occurred_dt).total_seconds() / 86400.0)
@@ -557,7 +612,7 @@ def merge_artifact_evidence(
             )
             hit.signals["freshness"] = freshness
             hit.score += freshness
-        raw = raw_by_uri[uri]
+        raw = raw_by_key[group_key]
         reason = _raw_exact_reason(query, raw)
         if reason is not None:
             hit.score += RAW_EXACT_BONUS
@@ -750,9 +805,12 @@ def merge_artifact_evidence(
     for hit in (*ranked, *(first_stage_ranked or ())):
         # The ranking uses the raw record of an artifact. The result names the
         # class of the record that gave the shown title and text.
-        shown = raw_by_uri.get(hit.artifact_uri or "")
+        group_idx = int(hit.signals.get("_group_idx", -1))
+        shown = raw_by_key.get((hit.artifact_uri or "", group_idx))
         if shown is not None and hit.evidence_class != "distilled":
             hit.evidence_class = shown.evidence_class
+    for hit in raw_combined.values():
+        hit.signals.pop("_group_idx", None)
     return EvidencePacket(
         query=query,
         results=ranked,
@@ -829,41 +887,72 @@ def _row_value(row: sqlite3.Row, key: str, default: Any) -> Any:
     return default if value is None else value
 
 
+def _candidate_feedback_rollups(
+    rollups: dict[tuple[str, str], FeedbackRollup],
+    hit: SearchHit,
+) -> list[FeedbackRollup]:
+    found: list[FeedbackRollup] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(rollup: FeedbackRollup | None) -> None:
+        if rollup is None:
+            return
+        key = (rollup.target_id, rollup.slice_id)
+        if key not in seen:
+            seen.add(key)
+            found.append(rollup)
+
+    if hit.slice_id:
+        _add(resolve_feedback_rollup(rollups, hit.memory_id, hit.slice_id))
+        if "#" in hit.slice_id:
+            suffix = hit.slice_id.split("#", 1)[1]
+            if suffix == PREFACE_SLICE_ANCHOR:
+                # Older feedback names the preface slice "#overview".
+                for slice_key in (
+                    f"{hit.memory_id}#{LEGACY_PREFACE_ANCHOR}",
+                    LEGACY_PREFACE_ANCHOR,
+                    f"#{LEGACY_PREFACE_ANCHOR}",
+                ):
+                    _add(rollups.get((hit.memory_id, slice_key)))
+    elif hit.heading:
+        slug = slugify_heading(hit.heading)
+        for slice_key in (f"{hit.memory_id}#{slug}", slug):
+            _add(rollups.get((hit.memory_id, slice_key)))
+    if hit.segment_id:
+        _add(rollups.get((hit.memory_id, hit.segment_id)))
+    _add(rollups.get((hit.memory_id, "")))
+    return found
+
+
 def _lookup_feedback_rollup(
     rollups: dict[tuple[str, str], FeedbackRollup],
     hit: SearchHit,
 ) -> FeedbackRollup | None:
-    if hit.slice_id:
-        candidates = [hit.slice_id]
-        if "#" in hit.slice_id:
-            suffix = hit.slice_id.split("#", 1)[1]
-            if suffix:
-                candidates.append(suffix)
-                candidates.append(f"#{suffix}")
-                if suffix == PREFACE_SLICE_ANCHOR:
-                    # Older feedback names the preface slice "#overview".
-                    candidates.extend(
-                        (
-                            f"{hit.memory_id}#{LEGACY_PREFACE_ANCHOR}",
-                            LEGACY_PREFACE_ANCHOR,
-                            f"#{LEGACY_PREFACE_ANCHOR}",
-                        )
-                    )
-        for slice_key in candidates:
-            found = rollups.get((hit.memory_id, slice_key))
-            if found is not None:
-                return found
-    elif hit.heading:
-        slug = slugify_heading(hit.heading)
-        for slice_key in (f"{hit.memory_id}#{slug}", slug):
-            found = rollups.get((hit.memory_id, slice_key))
-            if found is not None:
-                return found
-    if hit.segment_id:
-        found = rollups.get((hit.memory_id, hit.segment_id))
-        if found is not None:
-            return found
-    return rollups.get((hit.memory_id, ""))
+    candidates = _candidate_feedback_rollups(rollups, hit)
+    return candidates[0] if candidates else None
+
+
+def _hit_contradiction_reason(
+    hit: SearchHit,
+    rollups: dict[tuple[str, str], FeedbackRollup],
+    content_hashes: dict[str, tuple[str, str]] | None,
+) -> str | None:
+    legacy_hash, body_hash = (content_hashes or {}).get(hit.memory_id, ("", ""))
+    for rollup in _candidate_feedback_rollups(rollups, hit):
+        reference = rollup.last_contradicted_hash or ""
+        # Compare like with like: new document-level feedback stores a
+        # normalized body hash; older rows and slice feedback store a raw file
+        # or slice digest.
+        if reference.startswith(BODY_HASH_PREFIX):
+            current_hash = body_hash or None
+        elif rollup.slice_id and hit.slice_sha256:
+            current_hash = hit.slice_sha256
+        else:
+            current_hash = legacy_hash or None
+        reason = contradiction_reason(rollup, current_hash)
+        if reason:
+            return reason
+    return None
 
 
 def _short_name_keys(path: str, title: str) -> set[str]:
@@ -1001,6 +1090,9 @@ def _order_note_slices(hits: list[SearchHit], content_query: set[str]) -> list[S
 
 
 def _row_hit(row: sqlite3.Row, score: float, source: str, rank: int) -> SearchHit:
+    reasons: list[str] = []
+    if str(_row_value(row, "status", "")) == "needs-review":
+        reasons.append("needs review")
     return SearchHit(
         memory_id=row["memory_id"],
         source_id=row["source_id"],
@@ -1013,6 +1105,7 @@ def _row_hit(row: sqlite3.Row, score: float, source: str, rank: int) -> SearchHi
         review_after=row["review_after"],
         ranks={source: rank},
         signals={source: score},
+        reasons=reasons,
         segment_id=str(row["chunk_id"]),
         segment_start=0,
         segment_end=len(str(row["text"])),
@@ -1116,7 +1209,7 @@ class RetrievalEngine:
                     ORDER BY lexical_score, chunk_id
                     LIMIT ?
                 )
-                SELECT c.*, d.identifiers_json, d.updated, d.review_after,
+                SELECT c.*, d.status, d.identifiers_json, d.updated, d.review_after,
                        s.lexical_score
                 FROM selected s
                 JOIN chunks c USING(chunk_id)
@@ -1373,6 +1466,8 @@ class RetrievalEngine:
                         line_start=hit.line_start,
                         line_end=hit.line_end,
                     )
+                    if "needs review" in hit.reasons:
+                        fused.reasons.append("needs review")
                     by_key[key] = fused
                 if source in fused.ranks:
                     fused.signals[source] = max(
@@ -1420,6 +1515,25 @@ class RetrievalEngine:
             for row in rows
         }
 
+    def _attach_contradiction_reasons(
+        self,
+        hits: list[SearchHit],
+        feedback_rollups: dict[tuple[str, str], FeedbackRollup],
+        content_hashes: dict[str, tuple[str, str]] | None = None,
+    ) -> None:
+        if not feedback_rollups or not hits:
+            return
+        hashes = dict(content_hashes or {})
+        missing = [hit.memory_id for hit in hits if hit.memory_id not in hashes]
+        if missing:
+            hashes.update(self._content_hashes_for_memories(missing))
+        for hit in hits:
+            if "contradicted by external evidence" in hit.reasons:
+                continue
+            reason = _hit_contradiction_reason(hit, feedback_rollups, hashes)
+            if reason:
+                hit.reasons.append(reason)
+
     def _note_text(self, hit: SearchHit, *, active_slices_only: bool) -> str:
         """Return the text of every eligible indexed slice of the hit's note.
 
@@ -1456,7 +1570,6 @@ class RetrievalEngine:
             window=window,
             feedback_rollups=feedback_rollups,
             content_hashes=content_hashes,
-            feedback_enabled=self.settings.feedback_ranking_enabled,
             chunk_identifiers=(
                 self._chunk_identifiers(hits) if query_identifiers(query) else None
             ),
@@ -1488,16 +1601,13 @@ class RetrievalEngine:
         window: int | None = None,
         feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
         content_hashes: dict[str, tuple[str, str]] | None = None,
-        feedback_enabled: bool = False,
         chunk_identifiers: dict[str, str] | None = None,
     ) -> list[SearchHit]:
-        query_casefold = query.casefold()
-        cleaned_phrase = query_casefold.strip('"')
         query_tokens = set(tokenize(query))
         content_query = query_tokens - STOPWORDS
         # Inside quotes, the complete phrase must match, not an identifier of it.
         identifiers = query_identifiers(_QUOTED_SPAN_RE.sub(" ", query))
-        phrases = [cleaned_phrase, *_quoted_phrases(query)]
+        phrases = _quoted_phrases(query)
         for hit in hits:
             searchable = f"{hit.memory_id} {hit.path} {hit.title} {hit.heading} {hit.text} {hit.author_name}".casefold()
             title = hit.title.casefold()
@@ -1541,7 +1651,6 @@ class RetrievalEngine:
             if "lexical" in hit.ranks and "semantic" in hit.ranks:
                 hit.score += LEX_SEM_AGREEMENT_BONUS
                 hit.reasons.append("lexical-semantic agreement")
-            base_relevance = hit.score
             content_overlap = len(content_query & set(tokenize(searchable)))
             hit.signals["query_coverage"] = (
                 content_overlap / len(content_query) if content_query else 0.0
@@ -1564,38 +1673,10 @@ class RetrievalEngine:
             if review_at is not None and review_at < now:
                 hit.score -= REVIEW_OVERDUE_PENALTY
                 hit.reasons.append("review overdue")
-            if feedback_enabled and feedback_rollups:
-                rollup = _lookup_feedback_rollup(feedback_rollups, hit)
-                if rollup is not None:
-                    legacy_hash, body_hash = (content_hashes or {}).get(
-                        hit.memory_id, ("", "")
-                    )
-                    reference = rollup.last_contradicted_hash or ""
-                    # Compare like with like: new document-level feedback
-                    # stores a normalized body hash; older rows and slice
-                    # feedback store a raw file or slice digest.
-                    if reference.startswith(BODY_HASH_PREFIX):
-                        current_hash = body_hash or None
-                    elif rollup.slice_id and hit.slice_sha256:
-                        current_hash = hit.slice_sha256
-                    else:
-                        current_hash = legacy_hash or None
-                    delta, fb_reasons = compute_feedback_adjustment(
-                        rollup,
-                        relevance_score=base_relevance,
-                        current_content_hash=current_hash,
-                        enabled=True,
-                    )
-                    hit.signals["feedback_delta"] = delta
-                    if delta != 0.0:
-                        hit.score += delta
-                        if delta > 0.0:
-                            hit.reasons.append("verified by feedback")
-                        else:
-                            hit.reasons.append("flagged by feedback")
-                        for reason in fb_reasons:
-                            if reason not in hit.reasons:
-                                hit.reasons.append(reason)
+            if feedback_rollups:
+                reason = _hit_contradiction_reason(hit, feedback_rollups, content_hashes)
+                if reason and reason not in hit.reasons:
+                    hit.reasons.append(reason)
             hit.score = max(0.0, hit.score)
         ranked = sorted(
             hits,
@@ -1616,6 +1697,31 @@ class RetrievalEngine:
             protected.update(
                 doc for doc, _ in sorted(best_rank.items(), key=lambda pair: pair[1])[:quota]
             )
+        id_tokens: set[str] = set()
+        for identifier in identifiers:
+            id_tokens.update(tokenize(identifier))
+        is_bare_identifier = bool(
+            identifiers
+            and not phrases
+            and not (content_query - id_tokens)
+        )
+        if is_bare_identifier:
+            # For a bare identifier held by several notes, emit one best matching
+            # section per distinct eligible note before any second section while
+            # preserving the channel-quota pass below for non-exact hits.
+            exact_hits = [hit for hit in ranked if _has_exact_match(hit)]
+            other_hits = [hit for hit in ranked if not _has_exact_match(hit)]
+            ordered_exact = _order_note_slices(exact_hits, content_query)
+            primary_exact: list[SearchHit] = []
+            extra_exact: list[SearchHit] = []
+            seen_exact_docs: set[str] = set()
+            for hit in ordered_exact:
+                if hit.memory_id not in seen_exact_docs:
+                    seen_exact_docs.add(hit.memory_id)
+                    primary_exact.append(hit)
+                else:
+                    extra_exact.append(hit)
+            ranked = [*primary_exact, *extra_exact, *other_hits]
         # Note-level signals (title, freshness, a broad preface) are the same
         # for every slice of a note. Only notes that can reach the limit (or
         # are protected by channel quota) need slices ordered by query coverage.
@@ -1631,7 +1737,12 @@ class RetrievalEngine:
         capped: list[SearchHit] = []
         per_doc: dict[str, int] = defaultdict(int)
         best_by_doc: dict[str, SearchHit] = {}
-        for hit in _order_note_slices(candidates, content_query):
+        ordered_candidates = (
+            candidates
+            if is_bare_identifier
+            else _order_note_slices(candidates, content_query)
+        )
+        for hit in ordered_candidates:
             best_by_doc.setdefault(hit.memory_id, hit)
             if hit.memory_id not in top_docs or per_doc[hit.memory_id] >= MAX_SLICES_PER_DOC:
                 continue
@@ -1669,8 +1780,6 @@ class RetrievalEngine:
         self,
         items: list[tuple[str, str, str, SearchHit | None]],
         scope: ScopeFilter | None = None,
-        *,
-        feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
     ) -> dict[str, tuple[dict[str, object], list[Any], str]]:
         """Resolve each source memory_id to its active successor (doc, active_chunks, slice_hint)."""
         if not items:
@@ -1772,37 +1881,15 @@ class RetrievalEngine:
                     )
             return doc
 
-        def _feedback_superseded_by(
-            memory_id: str,
-            hit_obj: SearchHit | None = None,
-        ) -> str:
-            if not feedback_rollups:
-                return ""
-            rollup = (
-                _lookup_feedback_rollup(feedback_rollups, hit_obj)
-                if hit_obj is not None
-                else feedback_rollups.get((memory_id, ""))
-            )
-            if (
-                rollup is not None
-                and rollup.status == "superseded"
-                and rollup.superseded_by
-            ):
-                return rollup.superseded_by.strip()
-            return ""
-
         resolved: dict[str, tuple[dict[str, object], list[Any], str]] = {}
-        for memory_id, path, title, hit_obj in items:
+        for memory_id, path, title, _hit_obj in items:
             if memory_id in resolved:
                 continue
             visited: set[str] = {memory_id}
             current_id = memory_id
             current_path = path
             current_title = title
-            current_superseded_by = (
-                superseded_by_map.get(memory_id, "")
-                or _feedback_superseded_by(memory_id, hit_obj)
-            )
+            current_superseded_by = superseded_by_map.get(memory_id, "")
             final_doc: dict[str, object] | None = None
             target_slice_hint = ""
 
@@ -1838,10 +1925,7 @@ class RetrievalEngine:
                 current_id = next_id
                 current_path = str(next_doc["path"])
                 current_title = str(next_doc["title"])
-                current_superseded_by = (
-                    str(next_doc.get("superseded_by") or "").strip()
-                    or _feedback_superseded_by(next_id)
-                )
+                current_superseded_by = str(next_doc.get("superseded_by") or "").strip()
             else:
                 final_doc = None
 
@@ -1865,7 +1949,6 @@ class RetrievalEngine:
         scope: ScopeFilter | None = None,
         *,
         query: str = "",
-        feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
     ) -> list[SearchHit]:
         """Resolve superseded_by and reverse supersedes links to active successors."""
         if not hits:
@@ -1873,7 +1956,6 @@ class RetrievalEngine:
         successors = self._resolve_active_successors(
             [(hit.memory_id, hit.path, hit.title, hit) for hit in hits],
             scope,
-            feedback_rollups=feedback_rollups,
         )
         if not successors:
             return hits
@@ -1881,7 +1963,7 @@ class RetrievalEngine:
         query_tokens = set(tokenize(query)) - STOPWORDS
         if not query_tokens and query:
             query_tokens = set(tokenize(query))
-        cleaned_phrase = query.strip().casefold().strip('"')
+        quoted_phrases = _quoted_phrases(query)
         query_ids = query_identifiers(_QUOTED_SPAN_RE.sub(" ", query))
 
         redirected: list[SearchHit] = []
@@ -1937,7 +2019,10 @@ class RetrievalEngine:
             successor_title_path = f"{successor['title']} {successor['path']}".casefold()
             reasons: list[str] = []
             for reason in hit.reasons:
-                if reason == "flagged by feedback" or reason.startswith("superseded by "):
+                if (
+                    reason in {"flagged by feedback", "needs review", "contradicted by external evidence"}
+                    or reason.startswith("superseded by ")
+                ):
                     continue
                 if reason.startswith("exact identifier"):
                     matched_ids = _matching_identifiers(query, [successor_searchable], query_ids)
@@ -1952,9 +2037,9 @@ class RetrievalEngine:
                         reasons.append(reason)
                     continue
                 if reason == "exact phrase":
-                    if (
-                        len(cleaned_phrase) >= 4
-                        and phrase_in(cleaned_phrase, successor_searchable)
+                    if any(
+                        len(phrase) >= 4 and phrase_in(phrase, successor_searchable)
+                        for phrase in quoted_phrases
                     ):
                         reasons.append(reason)
                     continue
@@ -2008,16 +2093,10 @@ class RetrievalEngine:
         """Return the active successor of a superseded document, if one exists."""
         active_scope = copy.deepcopy(scope) if scope is not None else ScopeFilter()
         active_scope.status = "active"
-        feedback_rollups = (
-            load_feedback_rollups(self.settings)
-            if self.settings.feedback_ranking_enabled
-            else {}
-        )
         memory_id = str(document["memory_id"])
         resolved = self._resolve_active_successors(
             [(memory_id, str(document.get("path") or ""), str(document.get("title") or ""), None)],
             active_scope,
-            feedback_rollups=feedback_rollups,
         ).get(memory_id)
         if resolved is None:
             return None
@@ -2051,8 +2130,6 @@ class RetrievalEngine:
         hits: list[SearchHit],
         scope: ScopeFilter,
         limit: int,
-        *,
-        feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
     ) -> list[SearchHit]:
         """Two-stage multi-hop bridge expansion over direct note-to-note links."""
         if not hits:
@@ -2145,7 +2222,7 @@ class RetrievalEngine:
         with self.index.connection() as connection:
             rows = connection.execute(
                 f"""
-                SELECT c.*, d.updated, d.review_after FROM documents d
+                SELECT c.*, d.status, d.updated, d.review_after FROM documents d
                 JOIN chunks c USING(memory_id)
                 WHERE d.path IN ({placeholders})
                 {scope_clause}
@@ -2262,7 +2339,7 @@ class RetrievalEngine:
             return hits
 
         if added and scope.status not in {"superseded", "archived", "needs-review"}:
-            added = self._redirect_superseded(added, scope, query=query, feedback_rollups=feedback_rollups)
+            added = self._redirect_superseded(added, scope, query=query)
             kept: list[SearchHit] = []
             for hit in added:
                 existing = existing_by_key.get((hit.memory_id, hit.segment_id or hit.heading))
@@ -2299,6 +2376,11 @@ class RetrievalEngine:
         hits: list[SearchHit],
         scope: ScopeFilter,
     ) -> None:
+        if not hits:
+            return
+        # Keep only one best section per note for bare identifier queries when
+        # _bridge_expand is not adding anything; context expansion itself runs
+        # on the final hits selected for display.
         # One query avoids a database round trip for each fused result.
         chunks_by_memory = self.index.chunks_for_memories(
             [hit.memory_id for hit in hits]
@@ -2322,8 +2404,10 @@ class RetrievalEngine:
                 if abs(int(chunk["ordinal"]) - int(selected["ordinal"])) <= 1
             ]
             winning = self._format_chunk_text(selected)
-            neighbors = [
-                self._format_chunk_text(chunk)
+            selected_ordinal = int(selected["ordinal"])
+            selected_heading = str(selected["heading"] or "")
+            neighbor_rows = [
+                chunk
                 for chunk in relevant
                 if str(chunk["chunk_id"]) != str(selected["chunk_id"])
                 and str(chunk["chunk_id"]) not in present_chunk_ids
@@ -2334,18 +2418,141 @@ class RetrievalEngine:
                 )
             ]
             expanded = winning
-            for neighbor in neighbors:
+            omitted_neighbor_text = False
+            appended_chunk_ids: set[str] = set()
+            for chunk in neighbor_rows:
+                neighbor = self._format_chunk_text(chunk)
                 remaining = constants.CONTEXT_MAX_CHARS - len(expanded) - 2
                 if remaining <= 0:
+                    omitted_neighbor_text = True
                     break
+                if len(neighbor) > remaining:
+                    omitted_neighbor_text = True
                 expanded += "\n\n" + neighbor[:remaining]
+                appended_chunk_ids.add(str(chunk["chunk_id"]))
+            # Preserve a sentence split across same-heading chunks even when
+            # the winning chunk itself fills CONTEXT_MAX_CHARS (and regardless
+            # of whether an ordinal - 1 neighbor also existed).
+            next_same_heading = next(
+                (
+                    chunk
+                    for chunk in neighbor_rows
+                    if int(chunk["ordinal"]) == selected_ordinal + 1
+                    and str(chunk["heading"] or "") == selected_heading
+                    and str(chunk["chunk_id"]) not in appended_chunk_ids
+                ),
+                None,
+            )
+            if next_same_heading is not None:
+                next_text = str(next_same_heading["text"] or "")
+                overlap_len = constants.CHUNK_OVERLAP_CHARS
+                sel_text = str(selected["text"] or "").rstrip()
+                max_ol = min(len(sel_text), len(next_text), overlap_len)
+                ol = 0
+                for k in range(max_ol, 0, -1):
+                    if next_text.startswith(sel_text[-k:]):
+                        ol = k
+                        break
+                fresh = next_text[ol:].lstrip()
+                if fresh:
+                    expanded += "\n" + fresh[:overlap_len]
             # The matching section is always complete. The limit applies only to
             # the text of its neighbors.
             hit.text = expanded
-            hit.continuation = any(
-                len(neighbor) > max(0, constants.CONTEXT_MAX_CHARS - len(winning))
-                for neighbor in neighbors
+            hit.continuation = omitted_neighbor_text
+
+    def expand_context(
+        self,
+        hits: list[SearchHit],
+        scope: ScopeFilter,
+    ) -> None:
+        """Expand adjacent note chunks for the final selected hits."""
+        distilled = [hit for hit in hits if hit.evidence_class == "distilled"]
+        if distilled:
+            self._expand_context(distilled, self._plan("", scope))
+
+    def rerank_neighbor_sections(
+        self,
+        hits: list[SearchHit],
+        scope: ScopeFilter,
+    ) -> dict[tuple[str, str], list[str]]:
+        """Return active neighbor sections in note order for each distilled hit."""
+        distilled = [hit for hit in hits if hit.evidence_class == "distilled"]
+        if not distilled:
+            return {}
+        planned = self._plan("", scope)
+        chunks_by_memory = self.index.chunks_for_memories(
+            [hit.memory_id for hit in distilled]
+        )
+        present_chunk_ids = {hit.segment_id for hit in distilled if hit.segment_id}
+        result: dict[tuple[str, str], list[str]] = {}
+        for hit in distilled:
+            chunks = chunks_by_memory.get(hit.memory_id, [])
+            selected = next(
+                (
+                    chunk
+                    for chunk in chunks
+                    if str(chunk["chunk_id"]) == hit.segment_id
+                ),
+                chunks[0] if chunks else None,
             )
+            if not selected:
+                continue
+            selected_id = str(selected["chunk_id"])
+            selected_ordinal = int(selected["ordinal"])
+            neighbors: list[str] = []
+            for chunk in chunks:
+                chunk_id = str(chunk["chunk_id"])
+                if chunk_id == selected_id or chunk_id in present_chunk_ids:
+                    continue
+                if abs(int(chunk["ordinal"]) - selected_ordinal) > 1:
+                    continue
+                if planned.status == "active" and str(
+                    _row_value(chunk, "slice_status", "active")
+                ) in {"superseded", "archived"}:
+                    continue
+                neighbors.append(self._format_chunk_text(chunk))
+            if neighbors:
+                result[(hit.memory_id, hit.segment_id)] = neighbors
+        return result
+    def count_identifier_holders(
+        self,
+        identifier: str,
+        scope: ScopeFilter,
+        *,
+        path_filter: Callable[[str], bool] | None = None,
+    ) -> int:
+        """Return how many distinct indexed notes hold ``identifier`` in ``scope``."""
+        from .index import IDENTIFIER_ALIAS_PRIORITY, INELIGIBLE_IDENTIFIER_PRIORITY
+
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=self.settings.archive_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
+        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
+        max_priority = (
+            IDENTIFIER_ALIAS_PRIORITY
+            if scope.status == "active"
+            else INELIGIBLE_IDENTIFIER_PRIORITY
+        )
+        with self.index.connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT DISTINCT d.memory_id, d.path
+                FROM document_identity_aliases i
+                JOIN documents d USING(memory_id)
+                WHERE i.identity = ? COLLATE NOCASE AND i.priority <= ?
+                {scope_clause}
+                """,
+                (identifier, max_priority, *parameters),
+            ).fetchall()
+        if path_filter is None:
+            return len(rows)
+        return sum(1 for row in rows if path_filter(str(row["path"])))
 
     def search(
         self,
@@ -2354,6 +2561,8 @@ class RetrievalEngine:
         scope: ScopeFilter | None = None,
         limit: int | None = None,
         explain: bool = True,
+        expand_context: bool = True,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> EvidencePacket:
         started = time.perf_counter()
         query = query.strip()
@@ -2389,18 +2598,14 @@ class RetrievalEngine:
         fused = self._fuse(
             {"lexical": lexical, "semantic": semantic},
         )
+        if path_filter is not None:
+            fused = [hit for hit in fused if path_filter(hit.path)]
         provider_latency_ms["fusion"] = round(
             (time.perf_counter() - provider_started) * 1000,
             3,
         )
         provider_started = time.perf_counter()
-        # Feedback is always recorded, but it affects ranking and the
-        # superseded redirect only when the operator turns the flag on.
-        feedback_rollups = (
-            load_feedback_rollups(self.settings)
-            if self.settings.feedback_ranking_enabled
-            else {}
-        )
+        feedback_rollups = load_feedback_rollups(self.settings)
         content_hashes = (
             self._content_hashes_for_memories([hit.memory_id for hit in fused])
             if feedback_rollups
@@ -2420,24 +2625,29 @@ class RetrievalEngine:
                 ranked_pool,
                 planned_scope,
                 query=query,
-                feedback_rollups=feedback_rollups,
             )
         else:
             redirected_pool = ranked_pool
+        if path_filter is not None:
+            redirected_pool = [hit for hit in redirected_pool if path_filter(hit.path)]
         bridged_pool = self._bridge_expand(
             query,
             redirected_pool,
             planned_scope,
             max(requested_limit + 4, 8),
-            feedback_rollups=feedback_rollups,
         )
+        if path_filter is not None:
+            bridged_pool = [hit for hit in bridged_pool if path_filter(hit.path)]
         hits = bridged_pool[:requested_limit]
+        if feedback_rollups and hits:
+            self._attach_contradiction_reasons(hits, feedback_rollups, content_hashes)
         provider_latency_ms["rerank"] = round(
             (time.perf_counter() - provider_started) * 1000,
             3,
         )
         provider_started = time.perf_counter()
-        self._expand_context(hits, planned_scope)
+        if expand_context:
+            self._expand_context(hits, planned_scope)
         provider_latency_ms["context"] = round(
             (time.perf_counter() - provider_started) * 1000,
             3,
@@ -2542,20 +2752,50 @@ class RetrievalEngine:
         )
         if not document:
             return {"found": False, "identity": identity}
+        match_priority = self._identity_match_priority(identity, str(document["memory_id"]))
         return {
             "found": True,
             "memory": document,
+            "match_priority": match_priority,
             "citation": {
                 "path": document["path"],
                 "memory_id": document["memory_id"],
             },
         }
 
+    def _identity_match_priority(self, identity: str, memory_id: str) -> int:
+        with self.index.connection() as connection:
+            row = connection.execute(
+                "SELECT MIN(priority) FROM document_identity_aliases "
+                "WHERE memory_id = ? AND identity = ? COLLATE NOCASE",
+                (memory_id, identity),
+            ).fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+
+    def active_successor_document(
+        self,
+        document: dict[str, object],
+        scope: ScopeFilter | None = None,
+    ) -> dict[str, object] | None:
+        """Return the full active successor document of a superseded document, if any."""
+        active_scope = copy.deepcopy(scope) if scope is not None else ScopeFilter()
+        active_scope.status = "active"
+        memory_id = str(document["memory_id"])
+        resolved = self._resolve_active_successors(
+            [(memory_id, str(document.get("path") or ""), str(document.get("title") or ""), None)],
+            active_scope,
+        ).get(memory_id)
+        if resolved is None:
+            return None
+        return resolved[0]
+
     def neighbors(
         self,
         identity: str,
         depth: int = 1,
         scope: ScopeFilter | None = None,
+        *,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
         document = self.index.document(
             identity,
@@ -2563,6 +2803,8 @@ class RetrievalEngine:
             excluded_source_ids=self.settings.archive_source_ids,
         )
         if not document:
+            return {"found": False, "identity": identity, "neighbors": []}
+        if path_filter is not None and not path_filter(str(document["path"])):
             return {"found": False, "identity": identity, "neighbors": []}
         selected_scope = scope or ScopeFilter(status="")
         target_keys = {
@@ -2573,6 +2815,41 @@ class RetrievalEngine:
             selected_scope,
             excluded_source_ids=self.settings.archive_source_ids,
         )
+        declared_related: list[str] = []
+        for value in document["related"]:
+            if not (target_keys[value] & known):
+                continue
+            if path_filter is not None:
+                matched_keys = target_keys[value] & known
+                ineligible = False
+                for candidate_key in matched_keys:
+                    target_doc = self.index.document(
+                        candidate_key,
+                        selected_scope,
+                        excluded_source_ids=self.settings.archive_source_ids,
+                    )
+                    if target_doc is not None and not path_filter(
+                        str(target_doc["path"])
+                    ):
+                        ineligible = True
+                        break
+                if ineligible:
+                    continue
+            declared_related.append(value)
+        allowed_paths = self._scoped_paths(selected_scope)
+        if path_filter is not None and allowed_paths is not None:
+            allowed_paths = {p for p in allowed_paths if path_filter(p)}
+        graph_neighbors = self.graph.neighbors(
+            str(document["path"]),
+            depth=max(1, min(depth, 4)),
+            allowed_paths=allowed_paths,
+        )
+        if path_filter is not None:
+            graph_neighbors = [
+                nb
+                for nb in graph_neighbors
+                if not nb.get("path") or path_filter(str(nb["path"]))
+            ]
         return {
             "found": True,
             "memory": {
@@ -2580,16 +2857,8 @@ class RetrievalEngine:
                 "path": document["path"],
                 "title": document["title"],
             },
-            "declared_related": [
-                value
-                for value in document["related"]
-                if target_keys[value] & known
-            ],
-            "graph_neighbors": self.graph.neighbors(
-                str(document["path"]),
-                depth=max(1, min(depth, 4)),
-                allowed_paths=self._scoped_paths(selected_scope),
-            ),
+            "declared_related": declared_related,
+            "graph_neighbors": graph_neighbors,
         }
 
     def path(

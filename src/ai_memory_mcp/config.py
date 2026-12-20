@@ -237,7 +237,6 @@ class Settings:
     artifact_objects_dir: Path = Path.home() / ".ai-memory" / "objects"
     artifact_backup_dir: Path = Path.home() / ".ai-memory" / "backups"
     generation_retention_count: int = constants.GENERATION_RETENTION_COUNT
-    feedback_ranking_enabled: bool = constants.FEEDBACK_RANKING_ENABLED
     self_echo_authors: tuple[str, ...] = constants.SELF_ECHO_AUTHORS
     # Internal override for tests and evaluation tools. Settings.from_env()
     # always enables "gte" with the shared model host; a Settings built in

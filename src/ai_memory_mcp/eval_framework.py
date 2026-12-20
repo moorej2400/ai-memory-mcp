@@ -19,12 +19,14 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .artifacts.ingest import ingest_artifact_batch
+from .artifacts.identity import artifact_uri as build_artifact_uri
 from .artifacts.models import (
     ArtifactActor,
     ArtifactBatchManifest,
@@ -37,9 +39,23 @@ from .briefing import read_briefing
 from .capture import upsert_memory
 from .config import MemorySource, Settings
 from .dream import rollback_dream, run_dream
+from .evidence_check import (
+    RawArtifactRecord,
+    find_response_leaks,
+    has_affirmative_value,
+    line_grounded,
+    normalize_text,
+    response_citation_map,
+    response_execution_ok,
+    strip_headings,
+    substantive_span,
+    unique_segment_key,
+    verify_raw_provenance,
+)
 from .feedback import record_feedback
 from .service import MemoryService
 from .slices import read_memory_note, remember_slice
+from .text import parse_document
 
 
 SYNTH_API_KEY = "SYNTH_KEY_9876543210abcdef"
@@ -509,31 +525,143 @@ def _bm25_baseline_mrr(
     if index_path is None:
         return 0.0
     ranks: list[float] = []
-    with sqlite3.connect(index_path) as conn:
-        for query, expected_id in cases:
-            hit_ids: list[str] = []
-            for expr in fts_expressions(query):
-                rows = conn.execute(
-                    """
-                    SELECT c.memory_id
-                    FROM chunks_fts
-                    JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
-                    WHERE chunks_fts MATCH ?
-                    ORDER BY bm25(chunks_fts, 0.0, 4.0, 2.0, 1.0, 7.0)
-                    LIMIT 20
-                    """,
-                    (expr,),
-                ).fetchall()
-                for (mem_id,) in rows:
-                    if mem_id not in hit_ids:
-                        hit_ids.append(mem_id)
-                if hit_ids:
-                    break
-            if expected_id in hit_ids:
-                ranks.append(1.0 / (hit_ids.index(expected_id) + 1))
-            else:
-                ranks.append(0.0)
+    with closing(sqlite3.connect(index_path)) as conn:
+        with conn:
+            for query, expected_id in cases:
+                hit_ids: list[str] = []
+                for expr in fts_expressions(query):
+                    rows = conn.execute(
+                        """
+                        SELECT c.memory_id
+                        FROM chunks_fts
+                        JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
+                        WHERE chunks_fts MATCH ?
+                        ORDER BY bm25(chunks_fts, 0.0, 4.0, 2.0, 1.0, 7.0)
+                        LIMIT 20
+                        """,
+                        (expr,),
+                    ).fetchall()
+                    for (mem_id,) in rows:
+                        if mem_id not in hit_ids:
+                            hit_ids.append(mem_id)
+                    if hit_ids:
+                        break
+                if expected_id in hit_ids:
+                    ranks.append(1.0 / (hit_ids.index(expected_id) + 1))
+                else:
+                    ranks.append(0.0)
     return sum(ranks) / len(ranks) if ranks else 0.0
+
+
+def _load_canonical_notes(settings: Settings) -> dict[str, str]:
+    """Read canonical normalized Markdown bodies by ``memory_id`` across configured vaults."""
+    notes: dict[str, str] = {}
+    for source in settings.memory_sources:
+        if not source.root.exists():
+            continue
+        for path in sorted(source.root.rglob("*.md")):
+            try:
+                doc = parse_document(path, source.root, source_id=source.source_id)
+            except Exception:
+                continue
+            notes[doc.memory_id] = normalize_text(strip_headings(doc.body))
+    return notes
+
+
+def _load_canonical_artifacts(artifact_db: Path) -> dict[str, RawArtifactRecord]:
+    """Load canonical raw artifact records keyed by ``artifact_uri`` from SQLite."""
+    records: dict[str, RawArtifactRecord] = {}
+    if not artifact_db.is_file():
+        return records
+    with closing(sqlite3.connect(f"{artifact_db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        with conn:
+            rows = conn.execute(
+                """
+                SELECT a.artifact_id, a.entity, a.source, a.source_instance,
+                       a.external_id, a.text_content, a.author_name, a.occurred_at,
+                       a.parent_artifact_id, p.entity
+                FROM artifacts a
+                LEFT JOIN artifacts p ON p.artifact_id = a.parent_artifact_id
+                WHERE a.deleted_at IS NULL
+                """
+            ).fetchall()
+    for row in rows:
+        aid = str(row[0])
+        entity = str(row[1])
+        uri = build_artifact_uri(entity, aid)
+        parent_id = str(row[8]) if row[8] else None
+        parent_entity = str(row[9]) if row[9] else None
+        parent_uri = (
+            build_artifact_uri(parent_entity, parent_id)
+            if parent_id and parent_entity
+            else None
+        )
+        records[uri] = RawArtifactRecord(
+            artifact_id=aid,
+            artifact_uri=uri,
+            entity=entity,
+            source=str(row[2]),
+            source_instance=str(row[3]),
+            external_id=str(row[4]),
+            text=str(row[5] or ""),
+            author_name=str(row[6] or "") or None,
+            occurred_at=str(row[7]) if row[7] else None,
+            parent_artifact_uri=parent_uri,
+        )
+    return records
+
+
+def _md_evidence_grounded(
+    item: Any,
+    canonical_notes: dict[str, str],
+    expected_values: tuple[str, ...] = (),
+) -> bool:
+    """Verify Markdown evidence body is grounded in canonical note text and holds expected facts."""
+    body = strip_headings(str(getattr(item, "text", "") or ""))
+    if not body:
+        return False
+    source_norm = canonical_notes.get(str(getattr(item, "memory_id", "") or ""), "")
+    if not source_norm:
+        return False
+    lines = [normalize_text(line) for line in body.splitlines() if normalize_text(line)]
+    if not lines or not any(
+        substantive_span(line, source_norm) and line_grounded(line, source_norm)
+        for line in lines
+    ):
+        return False
+    return all(has_affirmative_value(body, value) for value in expected_values)
+
+
+def _raw_recall_ok(
+    response: Any,
+    canonical_artifacts: dict[str, RawArtifactRecord],
+    *,
+    expected_text: str,
+    required_author: str | None = None,
+) -> bool:
+    """Verify raw artifact recall execution, provenance, citation URI, and answer text."""
+    exec_ok, _ = response_execution_ok(response)
+    if not exec_ok:
+        return False
+    citation_map = response_citation_map(response)
+    matched = False
+    for item in response.evidence:
+        if not getattr(item, "artifact_uri", None) and getattr(item, "evidence_class", "distilled") == "distilled":
+            continue
+        ok, _uris = verify_raw_provenance(
+            item,
+            canonical_artifacts,
+            citation_paths=citation_map,
+            expected_text=expected_text,
+        )
+        if not ok:
+            continue
+        if required_author is not None:
+            if (getattr(item, "author_name", "") or "").strip().casefold() != required_author.casefold():
+                continue
+        matched = True
+        break
+    return matched
 
 
 def run_realistic_evaluation(settings: Settings) -> EvalReport:
@@ -542,9 +670,6 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     The MRR values here are a sanity check only. ``retrieval_eval`` owns the
     graded retrieval gate.
     """
-    # The feedback checks need feedback ranking on for this synthetic world,
-    # even when production keeps it off.
-    settings = replace(settings, feedback_ranking_enabled=True)
     service = MemoryService(settings)
     sync_result = service.sync()
     if not sync_result.ok:
@@ -563,37 +688,46 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     cases: list[EvalCaseResult] = []
     failures: list[str] = []
     latencies: list[float] = []
+    canonical_notes = _load_canonical_notes(settings)
+    canonical_artifacts = _load_canonical_artifacts(settings.artifact_db)
 
     # --- Retrieval cases ---
-    md_mrr_cases: list[tuple[str, str]] = [
-        ("TKT-303 canary rollback flag", "eval-hub-60kb"),
-        ("deploy-gateway staging verify-health", "eval-gateway-deploy"),
-        ("staging PostgreSQL port 5439", "eval-staging-ports"),
+    md_mrr_specs: list[tuple[str, str, tuple[str, ...]]] = [
+        ("TKT-303 canary rollback flag", "eval-hub-60kb", ("TKT-303", "--abort-canary-v9")),
+        ("deploy-gateway staging verify-health", "eval-gateway-deploy", ("deploy-gateway --env staging --verify-health",)),
+        ("staging PostgreSQL port 5439", "eval-staging-ports", ("5439",)),
     ]
+    md_mrr_cases: list[tuple[str, str]] = [(q, mid) for q, mid, _ in md_mrr_specs]
     prod_rrs: list[float] = []
 
-    for idx, (query, expected_id) in enumerate(md_mrr_cases, start=1):
+    for idx, (query, expected_id, expected_values) in enumerate(md_mrr_specs, start=1):
         started = time.perf_counter()
         res = service.recall(query, limit=5)
         elapsed = (time.perf_counter() - started) * 1000
         latencies.append(elapsed)
+        exec_ok, exec_detail = response_execution_ok(res)
         ids = [item.memory_id for item in res.evidence]
-        rr = 1.0 / (ids.index(expected_id) + 1) if expected_id in ids else 0.0
+        cited_ids = {cit.memory_id for cit in res.citations}
+        grounded_ranks = [
+            rank
+            for rank, item in enumerate(res.evidence, start=1)
+            if item.memory_id == expected_id
+            and _md_evidence_grounded(item, canonical_notes, expected_values)
+        ]
+        rr = 1.0 / min(grounded_ranks) if (exec_ok and grounded_ranks and expected_id in cited_ids) else 0.0
         prod_rrs.append(rr)
         ok = rr > 0.0
         # For TKT-303 specifically, verify the returned chunk actually contains TKT-303
         # (catches document-wide identifier broadcast returning the wrong chunk!)
-        if expected_id == "eval-hub-60kb" and ok:
-            matched_text = next(
-                item.text for item in res.evidence if item.memory_id == expected_id
-            )
-            if "TKT-303" not in matched_text or "--abort-canary-v9" not in matched_text:
-                ok = False
+        if expected_id == "eval-hub-60kb" and not ok:
+            if expected_id in ids:
                 failures.append(
                     "chunk-local-id: returned chunk for eval-hub-60kb did not contain TKT-303"
                 )
         if not ok:
-            failures.append(f"retrieval-{idx}: missed {expected_id} for {query!r}")
+            failures.append(
+                f"retrieval-{idx}: missed grounded evidence for {expected_id} ({query!r}; exec={exec_detail or 'ok'})"
+            )
         cases.append(
             EvalCaseResult(
                 case_id=f"retrieval-md-{idx}",
@@ -611,12 +745,13 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     index_path = current_index_path(settings)
     fake_headings = 0
     if index_path is not None:
-        with sqlite3.connect(index_path) as conn:
-            fake_headings = int(
-                conn.execute(
-                    "SELECT count(*) FROM chunks WHERE heading LIKE '%Fake code comment heading%'"
-                ).fetchone()[0]
-            )
+        with closing(sqlite3.connect(index_path)) as conn:
+            with conn:
+                fake_headings = int(
+                    conn.execute(
+                        "SELECT count(*) FROM chunks WHERE heading LIKE '%Fake code comment heading%'"
+                    ).fetchone()[0]
+                )
     fence_ok = fake_headings == 0
     if not fence_ok:
         failures.append(f"code-fence: found {fake_headings} fake headings from fenced code blocks")
@@ -635,9 +770,14 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     chat_res = service.recall("logs-eu.example.invalid search", limit=5)
     elapsed = (time.perf_counter() - started) * 1000
     latencies.append(elapsed)
-    chat_ok = any("logs-eu.example.invalid" in item.text for item in chat_res.evidence)
+    chat_ok = _raw_recall_ok(
+        chat_res,
+        canonical_artifacts,
+        expected_text="https://logs-eu.example.invalid/search",
+        required_author="Casey Morgan",
+    )
     if not chat_ok:
-        failures.append("chat-url: failed to retrieve EU log search URL from chat artifact")
+        failures.append("chat-url: failed verified EU log search URL/provenance from chat artifact")
     cases.append(
         EvalCaseResult(
             case_id="retrieval-chat-url",
@@ -658,10 +798,11 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
         or "msg-bot-echo-01" in item.text.casefold()
         for item in call_res.evidence
     )
-    jordan_cue_hit = any(
-        "45 seconds" in item.text
-        and (item.author_name or "").strip().casefold() == "jordan lee"
-        for item in call_res.evidence
+    jordan_cue_hit = _raw_recall_ok(
+        call_res,
+        canonical_artifacts,
+        expected_text="45 seconds",
+        required_author="Jordan Lee",
     )
     call_ok = jordan_cue_hit and not bot_echo_leaked
     if not call_ok:
@@ -683,9 +824,11 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     ver_res = service.recall("Release 26.12.1 checklist", limit=5)
     elapsed = (time.perf_counter() - started) * 1000
     latencies.append(elapsed)
-    ver_ok = any(
-        "26.12.01" in item.text and "wiki.example.invalid/release/26.12.01" in item.text
-        for item in ver_res.evidence
+    ver_ok = _raw_recall_ok(
+        ver_res,
+        canonical_artifacts,
+        expected_text="https://wiki.example.invalid/release/26.12.01",
+        required_author="Alex Rivera",
     )
     if not ver_ok:
         failures.append(
@@ -711,17 +854,29 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     )
     elapsed = (time.perf_counter() - started) * 1000
     latencies.append(elapsed)
+    masked_leaks = find_response_leaks(
+        masked_res,
+        forbidden_markers=(SYNTH_API_KEY, SYNTH_PASSWORD),
+    )
     masked_blob = "\n".join(item.text for item in masked_res.evidence)
     unmasked_blob = "\n".join(item.text for item in unmasked_res.evidence)
+    masked_exec_ok, _ = response_execution_ok(masked_res)
+    unmasked_exec_ok, _ = response_execution_ok(unmasked_res)
     secret_masking_ok = (
-        SYNTH_API_KEY not in masked_blob
-        and SYNTH_PASSWORD not in masked_blob
+        masked_exec_ok
+        and unmasked_exec_ok
+        and not masked_leaks
         and "[REDACTED_SECRET]" in masked_blob
         and SYNTH_API_KEY in unmasked_blob
+        and any(
+            item.memory_id == "eval-service-creds"
+            and _md_evidence_grounded(item, canonical_notes)
+            for item in masked_res.evidence
+        )
     )
     if not secret_masking_ok:
         failures.append(
-            "secret-masking: default recall leaked synthetic secret or include_secrets=True failed"
+            f"secret-masking: default recall leaked synthetic secret ({masked_leaks}) or include_secrets=True failed"
         )
     cases.append(
         EvalCaseResult(
@@ -754,9 +909,14 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
 
     # Custom status normalization (Phase 1B.3)
     draft_res = service.recall("zebra-failover rehearsal steps", limit=3)
-    draft_ok = any(item.memory_id == "eval-custom-status" for item in draft_res.evidence)
+    draft_exec_ok, _ = response_execution_ok(draft_res)
+    draft_ok = draft_exec_ok and any(
+        item.memory_id == "eval-custom-status"
+        and _md_evidence_grounded(item, canonical_notes, ("zebra-failover",))
+        for item in draft_res.evidence
+    )
     if not draft_ok:
-        failures.append("status-normalization: draft status note hidden from active recall")
+        failures.append("status-normalization: draft status note hidden or ungrounded in active recall")
     cases.append(
         EvalCaseResult(
             case_id="status-normalization",
@@ -770,7 +930,16 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     # Supersedes redirect (Phase 1B.4)
     superseded_res = service.recall("aurora-portal static cookie auth flow", limit=5)
     superseded_ids = [item.memory_id for item in superseded_res.evidence]
-    supersedes_ok = "eval-new-auth" in superseded_ids and "eval-old-auth" not in superseded_ids
+    sup_exec_ok, _ = response_execution_ok(superseded_res)
+    supersedes_ok = (
+        sup_exec_ok
+        and "eval-old-auth" not in superseded_ids
+        and any(
+            item.memory_id == "eval-new-auth"
+            and _md_evidence_grounded(item, canonical_notes, ("PKCE",))
+            for item in superseded_res.evidence
+        )
+    )
     if not supersedes_ok:
         failures.append(f"supersedes-redirect: expected eval-new-auth without eval-old-auth, got {superseded_ids}")
     cases.append(
@@ -785,10 +954,38 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
 
     # Multi-slice retrieval (Phase 2.2)
     slice_res = service.recall("deployment guardrails", limit=6)
+    slice_exec_ok, _ = response_execution_ok(slice_res)
     decision_slices = [item for item in slice_res.evidence if item.memory_id == "eval-decision-log"]
-    multi_slice_ok = 2 <= len(decision_slices) <= 3
+    distinct_slice_keys = {
+        unique_segment_key(
+            evidence_class=getattr(item, "evidence_class", "distilled"),
+            memory_id=item.memory_id,
+            heading=item.heading,
+            artifact_uri=getattr(item, "artifact_uri", None),
+            slice_id=getattr(item, "slice_id", None),
+            line_start=getattr(item, "line_start", None),
+            line_end=getattr(item, "line_end", None),
+            text=item.text,
+        )
+        for item in decision_slices
+    }
+    distinct_bodies = {normalize_text(strip_headings(item.text)) for item in decision_slices}
+    all_slices_grounded = all(
+        _md_evidence_grounded(item, canonical_notes) for item in decision_slices
+    )
+    multi_slice_ok = (
+        slice_exec_ok
+        and 2 <= len(decision_slices) <= 3
+        and len(distinct_slice_keys) == len(decision_slices)
+        and len(distinct_bodies) == len(decision_slices)
+        and all_slices_grounded
+    )
     if not multi_slice_ok:
-        failures.append(f"multi-slice: expected 2..3 slices from eval-decision-log, got {len(decision_slices)}")
+        failures.append(
+            f"multi-slice: expected 2..3 distinct grounded slices from eval-decision-log, "
+            f"got total={len(decision_slices)}, distinct_keys={len(distinct_slice_keys)}, "
+            f"distinct_bodies={len(distinct_bodies)}, grounded={all_slices_grounded}"
+        )
     cases.append(
         EvalCaseResult(
             case_id="multi-slice-retrieval",
@@ -799,7 +996,7 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
         )
     )
 
-    # Feedback relevance gate (Phase 2.4)
+    # Feedback contradiction visibility without score boosting (Phase 2.4)
     record_feedback(
         settings,
         target_id="eval-staging-ports",
@@ -824,7 +1021,7 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
         h for h in weak_packet.results if h.memory_id == "eval-staging-ports"
     ]
     staging_weak_boosted = any(
-        float(h.signals.get("feedback_delta", 0.0)) > 0.0 for h in staging_weak_hits
+        "feedback_delta" in h.signals for h in staging_weak_hits
     )
     feedback_gate_ok = (
         gated_exact_top == "eval-hub-60kb"
@@ -847,27 +1044,25 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
         )
     )
 
-    # Slice-level feedback verification (short slug lookup + positive feedback_delta)
+    # Slice-level contradiction visibility (short slug lookup -> reason + warning)
     record_feedback(
         settings,
         target_id="eval-gateway-deploy",
         slice_id="build-steps",
-        outcome="validated",
-        evidence="Verified build steps in staging release log (ci/gateway-build.log)",
+        outcome="contradicted",
+        evidence="Build steps changed in staging release log (ci/gateway-build.log)",
         session_id="eval-slice-fb-1",
     )
     slice_fb_packet = service.engine.search("deploy-gateway staging verify-health", limit=5)
     slice_fb_hits = [
         h for h in slice_fb_packet.results if h.memory_id == "eval-gateway-deploy"
     ]
-    slice_fb_delta = max(
-        (float(h.signals.get("feedback_delta", 0.0)) for h in slice_fb_hits),
-        default=0.0,
+    slice_fb_ok = any(
+        "contradicted by external evidence" in h.reasons for h in slice_fb_hits
     )
-    slice_fb_ok = slice_fb_delta > 0.0
     if not slice_fb_ok:
         failures.append(
-            f"feedback-slice-level: expected feedback_delta > 0 for eval-gateway-deploy#build-steps, got {slice_fb_delta}"
+            "feedback-slice-level: expected contradiction reason for eval-gateway-deploy#build-steps"
         )
     cases.append(
         EvalCaseResult(
@@ -875,7 +1070,7 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
             passed=slice_fb_ok,
             category="retrieval",
             latency_ms=0.0,
-            detail=f"feedback_delta={slice_fb_delta:.6f}",
+            detail=f"contradicted_visible={slice_fb_ok}",
         )
     )
 
@@ -933,7 +1128,25 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     briefing_content = str(briefing_data.get("content", ""))
     briefing_lines = briefing_content.splitlines()
     briefing_bytes = len(briefing_content.encode("utf-8"))
+    memory_md_path = settings.memory_root / "MEMORY.md"
+    dream_created_memory_md = memory_md_path.exists()
+    dream_memory_md_bytes = memory_md_path.read_bytes() if dream_created_memory_md else b""
     rollback_res = rollback_dream(settings, dream_report.run_id)
+    # Independently inspect disk and index after rollback_dream: MEMORY.md did not
+    # exist before run_dream, so rollback must remove it from disk and remove any
+    # MEMORY.md document entry from the published Markdown index.
+    rollback_disk_clean = dream_created_memory_md and not memory_md_path.exists()
+    rollback_index_clean = True
+    current_idx = current_index_path(settings)
+    if current_idx is not None and current_idx.exists():
+        with closing(sqlite3.connect(f"{current_idx.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            with conn:
+                mem_rows = int(
+                    conn.execute(
+                        "SELECT count(*) FROM documents WHERE path = 'MEMORY.md' OR path LIKE '%/MEMORY.md'"
+                    ).fetchone()[0]
+                )
+        rollback_index_clean = mem_rows == 0
     briefing_secrets_safe = (
         SYNTH_API_KEY not in briefing_content
         and SYNTH_PASSWORD not in briefing_content
@@ -942,6 +1155,8 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     briefing_is_real_memory_md = (
         briefing_data.get("scope") == "global"
         and Path(str(briefing_data.get("path", ""))).name == "MEMORY.md"
+        and dream_created_memory_md
+        and bool(dream_memory_md_bytes)
         and "No active notes matched scope" not in briefing_content
         and "Local Service Credentials" in briefing_content
         and "Staging Port Configuration" in briefing_content
@@ -954,6 +1169,8 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
         and briefing_bytes <= 20 * 1024
         and bool(rollback_res.get("ok", False))
         and bool(rollback_res.get("synced", False))
+        and rollback_disk_clean
+        and rollback_index_clean
     )
     mutation_results_extra.append(dream_ok)
     if not dream_ok:
@@ -961,7 +1178,8 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
             f"dream-and-briefing: errors={dream_report.errors}, "
             f"real_memory_md={briefing_is_real_memory_md}, "
             f"secrets_safe={briefing_secrets_safe}, "
-            f"lines={len(briefing_lines)}, rollback={rollback_res}"
+            f"lines={len(briefing_lines)}, rollback={rollback_res}, "
+            f"disk_clean={rollback_disk_clean}, index_clean={rollback_index_clean}"
         )
     cases.append(
         EvalCaseResult(
@@ -991,15 +1209,22 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
         markdown=new_note,
     )
     sync_after_write = service.sync()
+    canonical_notes = _load_canonical_notes(settings)
     recalled_write = service.recall("Canary Alert Threshold 2.5 percent", limit=3)
+    write_exec_ok, _ = response_execution_ok(recalled_write)
     write_ok = (
         upsert_res["created"] is True
         and sync_after_write.ok
-        and any(item.memory_id == "eval-live-write" for item in recalled_write.evidence)
+        and write_exec_ok
+        and any(
+            item.memory_id == "eval-live-write"
+            and _md_evidence_grounded(item, canonical_notes, ("2.5 percent",))
+            for item in recalled_write.evidence
+        )
     )
     mutation_results.append(write_ok)
     if not write_ok:
-        failures.append("mutation-upsert: newly written note not recalled after sync")
+        failures.append("mutation-upsert: newly written note not recalled with grounded body after sync")
     cases.append(
         EvalCaseResult(
             case_id="mutation-upsert-and-recall",
@@ -1038,11 +1263,17 @@ def run_realistic_evaluation(settings: Settings) -> EvalReport:
     sync_after_ingest = service.sync()
     db_status = artifact_database_status(settings)
     fts_ok = db_status.integrity == "ok"
+    canonical_artifacts = _load_canonical_artifacts(settings.artifact_db)
     us_res = service.recall("logs-us.example.invalid search", limit=3)
     resync_ok = (
         sync_after_ingest.ok
         and fts_ok
-        and any("logs-us.example.invalid" in item.text for item in us_res.evidence)
+        and _raw_recall_ok(
+            us_res,
+            canonical_artifacts,
+            expected_text="https://logs-us.example.invalid/search",
+            required_author="Casey Morgan",
+        )
     )
     mutation_results.append(resync_ok)
     if not resync_ok:

@@ -10,8 +10,10 @@ import pytest
 
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.feedback import (
-    compute_feedback_adjustment,
+    contradiction_reason,
+    is_contradiction_active,
     load_feedback_rollups,
+    note_body_hash,
     record_feedback,
 )
 from ai_memory_mcp.graph_builder import build_memory_graph
@@ -94,7 +96,7 @@ def test_schema_v12_slices_table_populated_on_sync(tmp_path: Path) -> None:
         version = conn.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()["value"]
-        assert int(version) == SCHEMA_VERSION == 18
+        assert int(version) == SCHEMA_VERSION == 19
 
         rows = conn.execute(
             "SELECT * FROM slices WHERE memory_id = ? ORDER BY line_start",
@@ -284,8 +286,7 @@ def test_read_remember_and_structured_upsert_surgical_slice_edits(
 
 
 def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
-    # Ranking effects need the opt-in flag; feedback is off in ranking by default.
-    settings = dataclasses.replace(_settings(tmp_path), feedback_ranking_enabled=True)
+    settings = _settings(tmp_path)
     note_a = _write_note(
         settings.memory_root,
         "Notes/Alpha Cache.md",
@@ -293,7 +294,7 @@ def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
         title="Alpha Cache",
         body="## Cache TTL\nDefault cache ttl is 300 seconds for alpha responses.\n",
     )
-    _write_note(
+    note_b = _write_note(
         settings.memory_root,
         "Notes/Beta Cache.md",
         memory_id="mem-beta-cache",
@@ -303,16 +304,13 @@ def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
     build_index(settings, force=True)
     build_memory_graph(settings, settings.state_dir)
 
-    # Safety rule 2: passive recall gives 0.0 boost and creates no feedback state
+    # Passive recall creates no feedback state and applies no score boost.
     engine = RetrievalEngine(settings)
     baseline = engine.search("default cache ttl 300 seconds", limit=5)
     assert baseline.results
-    assert all(
-        hit.signals.get("feedback_delta", 0.0) == 0.0 for hit in baseline.results
-    )
     assert load_feedback_rollups(settings) == {}
 
-    # Safety rule 3a: confirmed/validated requires external evidence & rejects self-citation
+    # Confirmed/validated requires external evidence and rejects self-citation.
     with pytest.raises(ValueError, match="external evidence"):
         record_feedback(
             settings,
@@ -328,7 +326,7 @@ def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
             evidence="memory://mem-alpha-cache",
         )
 
-    # Safety rule 3b: 24-hour dedup prevents double-counting within same day/session
+    # 24-hour dedup prevents double-counting within same day/session.
     day1 = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
     r1 = record_feedback(
         settings,
@@ -349,7 +347,7 @@ def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
     assert r1.validated_episodes == 1
     assert r2.validated_episodes == 1
 
-    # Next day in a distinct session counts as a distinct episode
+    # Next day in a distinct session counts as a distinct episode.
     r3 = record_feedback(
         settings,
         target_id="mem-alpha-cache",
@@ -359,20 +357,9 @@ def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
         now=day1 + timedelta(days=1),
     )
     assert r3.validated_episodes == 2
+    assert r3.status == "confirmed"
 
-    # Safety rule 1: relevance gate blocks boosting an irrelevant note (< 0.15)
-    low_delta, _ = compute_feedback_adjustment(r3, relevance_score=0.10)
-    assert low_delta == 0.0
-
-    # Relevant hit gets bounded positive boost <= 0.05 and reason tag
-    boosted_packet = engine.search("default cache ttl 300 seconds", limit=5)
-    alpha_hit = next(
-        h for h in boosted_packet.results if h.memory_id == "mem-alpha-cache"
-    )
-    assert 0.0 < alpha_hit.signals["feedback_delta"] <= 0.05
-    assert "verified by feedback" in alpha_hit.reasons
-
-    # Safety rule 4: stale/contradicted penalizes note, and editing the note auto-clears penalty
+    # Stale/contradicted flags the note, and editing the note auto-clears the contradiction.
     flagged = record_feedback(
         settings,
         target_id="mem-beta-cache",
@@ -381,15 +368,19 @@ def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
     )
     assert flagged.status == "contradicted"
     assert flagged.last_contradicted_hash is not None
+    assert is_contradiction_active(flagged, flagged.last_contradicted_hash) is True
+    assert (
+        contradiction_reason(flagged, flagged.last_contradicted_hash)
+        == "contradicted by external evidence"
+    )
 
     penalized_packet = engine.search("default cache ttl 300 seconds", limit=5)
     beta_penalized = next(
         h for h in penalized_packet.results if h.memory_id == "mem-beta-cache"
     )
-    assert beta_penalized.signals["feedback_delta"] < 0.0
-    assert "flagged by feedback" in beta_penalized.reasons
+    assert "contradicted by external evidence" in beta_penalized.reasons
 
-    # Edit Beta Cache so its content_hash changes, then sync
+    # Edit Beta Cache so its content_hash changes, then sync.
     _write_note(
         settings.memory_root,
         "Notes/Beta Cache.md",
@@ -398,11 +389,13 @@ def test_feedback_reinforcement_all_four_safety_rules(tmp_path: Path) -> None:
         body="## Cache TTL\nDefault cache ttl is 300 seconds for beta responses (verified update).\n",
     )
     build_index(settings, force=True)
+    updated_body = note_b.read_text(encoding="utf-8").split("---", 2)[2].lstrip()
+    assert is_contradiction_active(flagged, note_body_hash(updated_body)) is False
+    assert contradiction_reason(flagged, note_body_hash(updated_body)) is None
     engine_after_edit = RetrievalEngine(settings)
     cleared_packet = engine_after_edit.search("default cache ttl 300 seconds", limit=5)
     beta_cleared = next(
         h for h in cleared_packet.results if h.memory_id == "mem-beta-cache"
     )
-    assert beta_cleared.signals.get("feedback_delta", 0.0) >= 0.0
-    assert "flagged by feedback" not in beta_cleared.reasons
+    assert "contradicted by external evidence" not in beta_cleared.reasons
     assert note_a.is_file()

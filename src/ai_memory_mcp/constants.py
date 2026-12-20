@@ -9,6 +9,8 @@ MCP_PORT = 4334
 DEFAULT_RESULT_LIMIT = 8
 MAX_RESULT_LIMIT = 20
 EXACT_NOTE_MAX_CHARS = 20_000
+# Minimum trailing characters after an exact-note match before shifting the window.
+EXACT_NOTE_MATCH_MARGIN_CHARS = 200
 ENDPOINT_MAX_CHARS = 2_000
 
 # --- Models & second-stage reranker ---
@@ -22,6 +24,8 @@ RERANK_MAX_DEPTH = 25
 # Truncated at RERANK_MODEL_MAX_TOKENS by the tokenizer; ~4 chars per token.
 RERANK_DOCUMENT_MAX_CHARS = 2000
 RERANK_MODEL_MAX_TOKENS = 512
+# Pair special tokens reserved by ModernBERT/CrossEncoder ([CLS], [SEP], [SEP] + margin).
+RERANK_PAIR_SPECIAL_TOKENS = 4
 MODEL_HOST_MODE = "auto"
 MODEL_HOST_IDLE_SECONDS = 900.0
 MODEL_HOST_TIMEOUT_SECONDS = 20.0
@@ -30,8 +34,16 @@ MODEL_HOST_TIMEOUT_SECONDS = 20.0
 RRF_K = 60
 GRAPH_DEPTH = 2
 CONTEXT_MAX_CHARS = 1500
+# Overlap between consecutive chunks of one long Markdown block.
+CHUNK_OVERLAP_CHARS = 140
 CANDIDATE_MULTIPLIER = 8
 CANDIDATE_MIN = 40
+# Minimum raw FTS candidates checked on exact identifier lookups.
+EXACT_ARTIFACT_SEARCH_MIN = 10
+# Candidate multiplier for targeted raw artifact search on exact identifier lookups.
+EXACT_ARTIFACT_SEARCH_MULTIPLIER = 2
+# Maximum gap (seconds) for deduplicating identical raw messages by the same author.
+RAW_DEDUP_WINDOW_SECONDS = 300.0
 FUSION_SCORE_BLEND = 0.5
 HASHED_SEMANTIC_WEIGHT = 0.5
 # Share of the candidate window protected for each retrieval channel's top notes.
@@ -57,10 +69,8 @@ RERANK_EXTRA_RAW_MAX = DEFAULT_RESULT_LIMIT
 EXCERPT_WINDOW_BEFORE = 4
 EXCERPT_WINDOW_AFTER = 8
 EXCERPT_MAX_GAP_SECONDS = 7200
-# Feedback is recorded always; ranking adjustment waits for a benchmark gate.
-FEEDBACK_RANKING_ENABLED = False
-FEEDBACK_RELEVANCE_GATE_MIN = 0.45
-FEEDBACK_MAX_POSITIVE_BOOST = 0.05
+# Anchors fetched per SQLite CTE batch when building artifact excerpts.
+EXCERPT_ANCHOR_BATCH_SIZE = 100
 
 # --- Workers, vector search, storage & logs ---
 RECALL_TIMEOUT_SECONDS = 30.0

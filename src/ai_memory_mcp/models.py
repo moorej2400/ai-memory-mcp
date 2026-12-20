@@ -298,6 +298,7 @@ class SyncResponse(StrictOutput):
         description="Derived files moved to retired-generations, not deleted memory.",
     )
     retention_removed_bytes: int = Field(default=0, ge=0)
+    warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 
 
@@ -486,3 +487,4 @@ class StatusResponse(StrictOutput):
     )
     checked_at: str
     sync_job: SyncJobResponse | None = None
+    warnings: list[str] = Field(default_factory=list)

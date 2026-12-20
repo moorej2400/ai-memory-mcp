@@ -219,8 +219,8 @@ def test_a_feedback_or_remember_result_holds_no_removed_value(settings: Settings
     _assert_clean(rejected)
     _assert_clean(_call(
         settings, "memory_feedback",
-        {"memory_id": "mem-old", "signal": "superseded", "evidence_uri": "test:1",
-         "superseded_by": "mem-lift-samplevalue9876"},
+        {"memory_id": "mem-old", "signal": "contradicted", "evidence_uri": "test:1",
+         "reason": "Checked against samplevalue9876"},
     ))
     _assert_clean(_call(settings, "memory_feedback", {"memory_id": "mem-old", "signal": "used"}))
 

@@ -368,16 +368,14 @@ The server never copies raw local coding transcripts into `artifacts.sqlite3`.
 
 `memory_feedback` records outcome signals in derived feedback rollups.
 The tool rejects a memory ID that no note has.
-Supported signals are `used`, `validated`, `confirmed`, `helpful`, `contradicted`, and `superseded`.
-The `superseded` signal requires a `superseded_by` value that names an existing memory ID or note path.
-The `validated`, `contradicted`, and `superseded` signals require an external `evidence_uri`.
-The `superseded_by` value is not evidence.
+Supported signals are `used`, `validated`, `confirmed`, `helpful`, and `contradicted`.
+The `validated` and `contradicted` signals require an external `evidence_uri`.
+Markdown frontmatter and slice markers are the only authority for supersession.
 The MCP tool records each event with the `agent` actor.
 The MCP tool cannot pin or unpin a memory.
 To pin or unpin a memory, the user runs the `ai-memory-pin` command.
 Rollups deduplicate repeated positive signals within one session episode.
-When `FEEDBACK_RANKING_ENABLED` in `src/ai_memory_mcp/constants.py` is `True`, ranking applies bounded bonuses and penalties.
-Validated items get bonuses, and contradicted or superseded items get penalties.
+Recall and `memory_read` surface active contradictions as reasons and warnings without applying ranking boosts.
 A note edit clears a contradiction only when the note body text changes.
 Pinned entries promote into the bounded `MEMORY.md` briefing.
 An entry that is not pinned promotes only after validation in two distinct episodes.

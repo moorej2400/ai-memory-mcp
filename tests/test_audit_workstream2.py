@@ -21,11 +21,6 @@ from ai_memory_mcp.artifacts.vector_index import (
     search_artifact_vectors,
 )
 from ai_memory_mcp.config import MemorySource, Settings
-from ai_memory_mcp.feedback import (
-    RELEVANCE_GATE_MIN,
-    FeedbackRollup,
-    compute_feedback_adjustment,
-)
 from ai_memory_mcp.index import build_index
 from ai_memory_mcp.models import EvidencePacket, ScopeFilter, SearchHit
 from ai_memory_mcp.retrieval import (
@@ -255,31 +250,7 @@ def test_fuse_configured_normalization_relevance_gate_and_rerank_hygiene(
     lex_by_id = {hit.memory_id: hit for hit in lex_only}
     assert lex_by_id["mem-1"].score <= 0.50
     assert lex_by_id["mem-1"].score == pytest.approx(0.5)
-    assert lex_by_id["mem-40"].score < RELEVANCE_GATE_MIN
-
-    # Relevance gate calibration: RELEVANCE_GATE_MIN == 0.45 blocks low-rank single-retriever noise.
-    assert RELEVANCE_GATE_MIN == 0.45
-    rollup = FeedbackRollup(
-        target_id="mem-40",
-        slice_id="",
-        status="confirmed",
-        validated_episodes=3,
-        used_episodes=2,
-        contradicted_count=0,
-        pinned=True,
-        superseded_by=None,
-        last_content_hash=None,
-        last_contradicted_hash=None,
-        last_updated="2026-08-01T00:00:00Z",
-    )
-    blocked_delta, _ = compute_feedback_adjustment(
-        rollup, relevance_score=lex_by_id["mem-40"].score, enabled=True
-    )
-    assert blocked_delta == 0.0
-    allowed_delta, _ = compute_feedback_adjustment(
-        rollup, relevance_score=lex_by_id["mem-1"].score, enabled=True
-    )
-    assert 0.0 < allowed_delta <= 0.05
+    assert lex_by_id["mem-40"].score < 0.45
 
     # _rerank_hits strips stopwords from title_overlap and surrounding quotes from exact phrase.
     stopword_hit = SearchHit(

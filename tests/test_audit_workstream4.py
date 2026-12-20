@@ -57,6 +57,7 @@ def _write_v2_note(
     memory_id: str,
     title: str,
     body: str,
+    status: str = "active",
     projects: list[str] | None = None,
 ) -> Path:
     target = vault / rel_path
@@ -73,7 +74,7 @@ def _write_v2_note(
         "type: memory\n"
         "record_type: note\n"
         "domain: work\n"
-        "status: active\n"
+        f"status: {status}\n"
         "created: 2026-10-01\n"
         "updated: 2026-10-01\n"
         f"{projects_yaml}"
@@ -163,6 +164,7 @@ def test_briefing_excludes_contradicted_superseded_and_inactive_slices(
         memory_id="mem-ws4-super",
         title="Superseded Note",
         body="Old claim superseded by a newer note.",
+        status="superseded",
         projects=["delta"],
     )
     # A superseded event now needs a successor that exists in the vault.
@@ -211,14 +213,6 @@ def test_briefing_excludes_contradicted_superseded_and_inactive_slices(
         outcome="validated",
         evidence="ci/old-pass.log",
         session_id="s1",
-    )
-    record_feedback(
-        settings,
-        target_id="mem-ws4-super",
-        outcome="superseded",
-        superseded_by="mem-ws4-replacement",
-        evidence="docs/changelog.md:3",
-        session_id="s2",
     )
     # Inactive slice validated, contradicted slice validated+contradicted
     record_feedback(

@@ -14,7 +14,7 @@ import pytest
 from ai_memory_mcp.artifacts.models import ArtifactSearchHit
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.feedback import (
-    compute_feedback_adjustment,
+    is_contradiction_active,
     load_feedback_rollups,
     record_feedback,
 )
@@ -80,14 +80,14 @@ def _hit(packet: EvidencePacket, memory_id: str) -> SearchHit:
     return next(h for h in packet.results if h.memory_id == memory_id)
 
 
-# --- Finding 1: feedback is logged but has zero ranking weight by default ---
+# --- Finding 1: feedback has zero ranking weight; contradictions are surfaced visibly ---
 
 
 def test_feedback_ranking_disabled_by_default_but_still_recorded(
     tmp_path: Path,
 ) -> None:
     settings = _settings(tmp_path)
-    assert settings.feedback_ranking_enabled is False
+    assert not hasattr(settings, "feedback_ranking_enabled")
     _write_note(
         settings.memory_root,
         "Notes/Alpha Cache.md",
@@ -123,17 +123,14 @@ def test_feedback_ranking_disabled_by_default_but_still_recorded(
     packet = RetrievalEngine(settings).search("default cache ttl 300 seconds", limit=5)
     for memory_id in ("mem-alpha-cache", "mem-beta-cache"):
         hit = _hit(packet, memory_id)
-        assert hit.signals.get("feedback_delta", 0.0) == 0.0
+        assert "feedback_delta" not in hit.signals
         assert "verified by feedback" not in hit.reasons
         assert "flagged by feedback" not in hit.reasons
-
-    enabled = dataclasses.replace(settings, feedback_ranking_enabled=True)
-    boosted = RetrievalEngine(enabled).search("default cache ttl 300 seconds", limit=5)
-    assert _hit(boosted, "mem-alpha-cache").signals["feedback_delta"] > 0.0
-    assert _hit(boosted, "mem-beta-cache").signals["feedback_delta"] < 0.0
+    assert "contradicted by external evidence" in _hit(packet, "mem-beta-cache").reasons
+    assert "contradicted by external evidence" not in _hit(packet, "mem-alpha-cache").reasons
 
 
-def test_compute_feedback_adjustment_defaults_to_disabled(tmp_path: Path) -> None:
+def test_is_contradiction_active_checks_current_hash(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     rollup = record_feedback(
         settings,
@@ -141,9 +138,7 @@ def test_compute_feedback_adjustment_defaults_to_disabled(tmp_path: Path) -> Non
         outcome="contradicted",
         evidence="ci/run-17.log",
     )
-    assert compute_feedback_adjustment(rollup, relevance_score=0.9) == (0.0, [])
-    delta, _ = compute_feedback_adjustment(rollup, relevance_score=0.9, enabled=True)
-    assert delta < 0.0
+    assert is_contradiction_active(rollup, rollup.last_contradicted_hash) is True
 
 
 def test_feedback_ranking_default_is_off(
@@ -151,10 +146,10 @@ def test_feedback_ranking_default_is_off(
 ) -> None:
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "work"))
     monkeypatch.delenv("AI_MEMORY_DATA_DIR", raising=False)
-    assert Settings.from_env().feedback_ranking_enabled is False
+    assert not hasattr(Settings.from_env(), "feedback_ranking_enabled")
 
 
-def test_feedback_superseded_redirect_respects_ranking_flag(tmp_path: Path) -> None:
+def test_feedback_superseded_outcome_is_rejected(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     _write_note(
         settings.memory_root,
@@ -171,19 +166,13 @@ def test_feedback_superseded_redirect_respects_ranking_flag(tmp_path: Path) -> N
         body="Modern session lifecycle uses rotating credentials.",
     )
     build_index(settings, force=True)
-    record_feedback(
-        settings,
-        target_id="mem-old-guide",
-        outcome="superseded",
-        superseded_by="mem-new-guide",
-        evidence="docs/changelog.md:3",
-    )
-    off = RetrievalEngine(settings).search("Legacy velvet token expiry", limit=3)
-    assert off.results[0].memory_id == "mem-old-guide"
-    on = RetrievalEngine(
-        dataclasses.replace(settings, feedback_ranking_enabled=True)
-    ).search("Legacy velvet token expiry", limit=3)
-    assert on.results[0].memory_id == "mem-new-guide"
+    with pytest.raises(ValueError, match="outcome"):
+        record_feedback(
+            settings,
+            target_id="mem-old-guide",
+            outcome="superseded",  # type: ignore[arg-type]
+            evidence="docs/changelog.md:3",
+        )
 
 
 # --- Finding 2: the MCP tool cannot pin or unpin ---
@@ -203,7 +192,7 @@ def test_mcp_memory_feedback_cannot_pin_even_with_actor_user(tmp_path: Path) -> 
 
     for signal in ("pin", "unpin"):
         with pytest.raises(ValueError, match="ai-memory-pin"):
-            fb_tool(memory_id="mem-auth-svc", signal=signal, reason="x", actor="user")
+            fb_tool(memory_id="mem-auth-svc", signal=signal, reason="x")
         with pytest.raises(ValueError, match="ai-memory-pin"):
             fb_tool(
                 items=[
@@ -211,7 +200,6 @@ def test_mcp_memory_feedback_cannot_pin_even_with_actor_user(tmp_path: Path) -> 
                         "memory_id": "mem-auth-svc",
                         "signal": signal,
                         "reason": "x",
-                        "actor": "user",
                     }
                 ]
             )
@@ -222,7 +210,6 @@ def test_mcp_memory_feedback_cannot_pin_even_with_actor_user(tmp_path: Path) -> 
         memory_id="mem-auth-svc",
         signal="used",
         reason="answered a question",
-        actor="user",
     )
     journal = (settings.state_dir / "feedback.jsonl").read_text(encoding="utf-8")
     assert [json.loads(line)["actor"] for line in journal.splitlines()] == ["agent"]
@@ -250,83 +237,10 @@ def test_pin_cli_entry_point_is_declared() -> None:
     assert 'ai-memory-pin = "ai_memory_mcp.cli:pin_main"' in pyproject
 
 
-# --- Finding 3: superseded requires an existing successor ---
+# --- Finding 3: supersession lives only in Markdown frontmatter/slices ---
 
 
-def test_superseded_requires_existing_successor(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    _write_note(
-        settings.memory_root,
-        "Notes/Old Guidance.md",
-        memory_id="mem-old-guide",
-        title="Old Guidance",
-        body="Legacy guidance.",
-    )
-    _write_note(
-        settings.memory_root,
-        "Notes/New Guidance.md",
-        memory_id="mem-new-guide",
-        title="New Guidance",
-        body="Modern guidance.",
-    )
-    build_index(settings, force=True)
-
-    for bogus in ("mem-does-not-exist", "Notes/Missing.md", "free text claim"):
-        with pytest.raises(ValueError, match="superseded_by"):
-            record_feedback(
-                settings,
-                target_id="mem-old-guide",
-                outcome="superseded",
-                superseded_by=bogus,
-                evidence="docs/changelog.md:3",
-            )
-    with pytest.raises(ValueError, match="itself"):
-        record_feedback(
-            settings,
-            target_id="mem-old-guide",
-            outcome="superseded",
-            superseded_by="mem-old-guide",
-            evidence="docs/changelog.md:3",
-        )
-    assert ("mem-old-guide", "") not in load_feedback_rollups(settings)
-
-    for valid in (
-        "mem-new-guide",
-        "Notes/New Guidance.md",
-        "core/Notes/New Guidance.md",
-        "[[Notes/New Guidance]]",
-        "mem-new-guide#policy",
-    ):
-        rollup = record_feedback(
-            settings,
-            target_id="mem-old-guide",
-            outcome="superseded",
-            superseded_by=valid,
-            evidence="docs/changelog.md:3",
-        )
-        assert rollup.status == "superseded"
-
-
-def test_superseded_successor_found_on_disk_before_indexing(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    _write_note(
-        settings.memory_root,
-        "Notes/New Guidance.md",
-        memory_id="mem-new-guide",
-        title="New Guidance",
-        body="Modern guidance.",
-    )
-    rollup = record_feedback(
-        settings,
-        target_id="mem-old-guide",
-        outcome="superseded",
-        superseded_by="mem-new-guide",
-        evidence="docs/changelog.md:3",
-    )
-    assert rollup.superseded_by == "mem-new-guide"
-
-
-def test_mcp_superseded_with_unknown_successor_is_rejected(tmp_path: Path) -> None:
+def test_mcp_superseded_signal_is_rejected(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     _write_note(
         settings.memory_root,
@@ -337,12 +251,11 @@ def test_mcp_superseded_with_unknown_successor_is_rejected(tmp_path: Path) -> No
     )
     build_index(settings, force=True)
     fb_tool = create_server(settings)._tool_manager._tools["memory_feedback"].fn
-    with pytest.raises(ValueError, match="superseded_by"):
+    with pytest.raises(ValueError, match="signal|superseded"):
         fb_tool(
             memory_id="mem-old-guide",
             signal="superseded",
             reason="newer note exists",
-            superseded_by="mem-imaginary",
         )
 
 
@@ -594,7 +507,7 @@ def test_short_informative_bursts_are_kept_and_chit_chat_dropped(
 
 
 def _contradiction_fixture(tmp_path: Path) -> tuple[Settings, Path]:
-    settings = _settings(tmp_path, feedback_ranking_enabled=True)
+    settings = _settings(tmp_path)
     note = _write_note(
         settings.memory_root,
         "Notes/Beta Cache.md",
@@ -624,7 +537,7 @@ def test_contradiction_survives_whitespace_and_updated_bump(tmp_path: Path) -> N
     )
     build_index(settings, force=True)
     packet = RetrievalEngine(settings).search("default cache ttl 300 seconds", limit=5)
-    assert _hit(packet, "mem-beta-cache").signals["feedback_delta"] < 0.0
+    assert "contradicted by external evidence" in _hit(packet, "mem-beta-cache").reasons
 
     _write_note(
         settings.memory_root,
@@ -635,7 +548,7 @@ def test_contradiction_survives_whitespace_and_updated_bump(tmp_path: Path) -> N
     )
     build_index(settings, force=True)
     cleared = RetrievalEngine(settings).search("default cache ttl seconds", limit=5)
-    assert _hit(cleared, "mem-beta-cache").signals.get("feedback_delta", 0.0) >= 0.0
+    assert "contradicted by external evidence" not in _hit(cleared, "mem-beta-cache").reasons
 
 
 def test_contradiction_recorded_before_indexing_gets_hash_and_clears(
@@ -652,7 +565,7 @@ def test_contradiction_recorded_before_indexing_gets_hash_and_clears(
 
     build_index(settings, force=True)
     packet = RetrievalEngine(settings).search("default cache ttl 300 seconds", limit=5)
-    assert _hit(packet, "mem-beta-cache").signals["feedback_delta"] < 0.0
+    assert "contradicted by external evidence" in _hit(packet, "mem-beta-cache").reasons
 
     _write_note(
         settings.memory_root,
@@ -663,7 +576,7 @@ def test_contradiction_recorded_before_indexing_gets_hash_and_clears(
     )
     build_index(settings, force=True)
     cleared = RetrievalEngine(settings).search("default cache ttl seconds", limit=5)
-    assert _hit(cleared, "mem-beta-cache").signals.get("feedback_delta", 0.0) >= 0.0
+    assert "contradicted by external evidence" not in _hit(cleared, "mem-beta-cache").reasons
 
 
 def test_pin_cli_help_runs() -> None:

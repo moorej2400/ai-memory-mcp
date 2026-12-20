@@ -10,6 +10,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ai_memory_mcp.config import Settings  # noqa: E402
+from ai_memory_mcp.evidence_check import (  # noqa: E402
+    contains_whole_value,
+    has_affirmative_value,
+    response_execution_ok,
+    strip_headings,
+)
 from ai_memory_mcp.service import MemoryService  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -44,6 +50,34 @@ def retrieval_cases() -> tuple[tuple[str, str], ...]:
     return tuple(cases)
 
 
+def response_matches_marker(response: object, expected: str) -> tuple[bool, str]:
+    """Verify execution, non-empty citations, and whole-value affirmative evidence text."""
+    exec_ok, exec_detail = response_execution_ok(response)
+    if not exec_ok:
+        return False, exec_detail or "execution incomplete"
+    citations = list(getattr(response, "citations", ()) or ())
+    if not citations:
+        return False, "missing citations"
+    cited_ids = {
+        str(getattr(citation, "memory_id", "") or "")
+        for citation in citations
+        if getattr(citation, "memory_id", None)
+    }
+    if not cited_ids:
+        return False, "citations missing memory_id"
+    evidence = list(getattr(response, "evidence", ()) or ())
+    for item in evidence:
+        body = strip_headings(str(getattr(item, "text", "") or ""))
+        if not body:
+            continue
+        memory_id = str(getattr(item, "memory_id", "") or "")
+        if not memory_id or memory_id not in cited_ids:
+            continue
+        if has_affirmative_value(body, expected) and contains_whole_value(body, expected):
+            return True, ""
+    return False, "marker missing from cited affirmative evidence body"
+
+
 def main() -> int:
     load_environment(repository_root())
     settings = Settings.from_env()
@@ -57,18 +91,11 @@ def main() -> int:
     failures: list[str] = []
     for index, (question, expected) in enumerate(cases, start=1):
         response = service.recall(question, limit=5)
-        evidence = json.dumps(
-            {
-                "evidence": [
-                    item.model_dump(mode="json") for item in response.evidence
-                ],
-                "citations": [
-                    item.model_dump(mode="json") for item in response.citations
-                ],
-            }
-        )
-        if expected not in evidence:
-            failures.append(f"Retrieval case {index} did not return its marker.")
+        matched, detail = response_matches_marker(response, expected)
+        if not matched:
+            failures.append(
+                f"Retrieval case {index} did not return its marker ({detail})."
+            )
 
     status = service.status()
     summary = {

@@ -7,7 +7,7 @@ import json
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -466,8 +466,10 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         )
         if result.get("applied") is False:
             raise ValueError(
-                f"{result['reason']} Current slice {result['slice_id']} has "
-                f"slice_sha256={result['current_slice_sha256']}."
+                f"expected_sha256 does not match the current slice {result['slice_id']}. "
+                "Nothing was written. Read the slice with memory_read and retry "
+                f"memory_upsert with expected_sha256={result['current_slice_sha256']}, "
+                "or call memory_remember to append or supersede a slice."
             )
         if result.get("changed"):
             try:
@@ -492,7 +494,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=True,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     def memory_read(
         identity: Annotated[
@@ -536,7 +538,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=True,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     def memory_remember(
         claim: Annotated[
@@ -672,7 +674,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=False,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     def memory_feedback(
         memory_id: Annotated[
@@ -691,7 +693,6 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 "helpful",
                 "contradicted",
                 "stale",
-                "superseded",
             ]
             | None,
             Field(
@@ -728,36 +729,12 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 description="Optional slice identifier inside the target memory.",
             ),
         ] = None,
-        query: Annotated[
-            str | None,
-            Field(
-                min_length=1,
-                max_length=500,
-                description="Optional recall query associated with this feedback.",
-            ),
-        ] = None,
         session_id: Annotated[
             str | None,
             Field(
                 min_length=1,
                 max_length=200,
                 description="Optional session identifier for episode deduplication.",
-            ),
-        ] = None,
-        actor: Annotated[
-            Literal["agent", "user"],
-            Field(
-                description=(
-                    "Ignored. This tool records all feedback as actor 'agent'."
-                ),
-            ),
-        ] = "agent",
-        superseded_by: Annotated[
-            str | None,
-            Field(
-                min_length=1,
-                max_length=200,
-                description="Replacement memory or slice identifier when signal is 'superseded'.",
             ),
         ] = None,
         items: Annotated[
@@ -770,8 +747,6 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         """Record immediate validation or correction feedback for a memory."""
         from .feedback import record_feedback
 
-        del query  # Accepted for caller context; not stored in raw feedback rollups.
-
         def _record_one(
             *,
             item_memory_id: str | None,
@@ -780,8 +755,6 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             item_evidence_uri: str | None,
             item_slice_id: str | None,
             item_session_id: str | None,
-            item_actor: str,
-            item_superseded_by: str | None,
         ) -> dict[str, Any]:
             if not item_memory_id or not item_signal:
                 raise ValueError(
@@ -794,21 +767,22 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                     "The memory_feedback tool cannot pin or unpin a memory. "
                     "A user must run the ai-memory-pin command."
                 )
+            if norm_signal == "superseded":
+                raise ValueError(
+                    "The memory_feedback tool does not record 'superseded'. "
+                    "Supersede a claim in Markdown frontmatter or with memory_remember."
+                )
             # These signals need an external evidence_uri. A free-text reason
-            # or the successor id is never evidence.
+            # is never evidence.
             if norm_signal in {
                 "validated",
                 "confirmed",
                 "contradicted",
                 "stale",
-                "superseded",
             }:
                 evidence_text = item_evidence_uri
             else:
                 evidence_text = item_evidence_uri or item_reason
-            resolved_superseded_by = (
-                item_superseded_by if norm_signal == "superseded" else None
-            )
             # An unknown memory ID raises here, before the server records it.
             target = _read_note(settings, str(item_memory_id))
             contents = [str(target["content"])]
@@ -827,14 +801,10 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 outcome=str(item_signal),
                 slice_id=item_slice_id,
                 evidence=evidence_text,
-                superseded_by=resolved_superseded_by,
+                reason=item_reason,
                 session_id=item_session_id,
                 actor="agent",
             )
-            with suppress(FileNotFoundError, ValueError):
-                if rollup.superseded_by:
-                    note = _read_note(settings, rollup.superseded_by.split("#", 1)[0])
-                    contents.append(str(note["content"]))
             return note_masker(*contents)(asdict(rollup))
 
         if items is not None:
@@ -852,8 +822,6 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                         else entry.get("evidence"),
                         item_slice_id=entry.get("slice_id"),
                         item_session_id=entry.get("session_id", session_id),
-                        item_actor=str(entry.get("actor", actor)),
-                        item_superseded_by=entry.get("superseded_by"),
                     )
                 except (ValueError, LookupError, FileNotFoundError) as exc:
                     raise ValueError(
@@ -871,8 +839,6 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             item_evidence_uri=evidence_uri,
             item_slice_id=slice_id,
             item_session_id=session_id,
-            item_actor=actor,
-            item_superseded_by=superseded_by,
         )
 
     @mcp.tool(
@@ -882,7 +848,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=True,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     def memory_briefing(
         scope: Annotated[
@@ -908,7 +874,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=True,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     def memory_artifact_read(
         reference: Annotated[
@@ -987,7 +953,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=False,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     async def memory_sync(
         wait_seconds: Annotated[
@@ -1021,7 +987,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=True,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     def memory_status(
         compact: Annotated[
@@ -1035,6 +1001,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         if compact:
             return {
                 "ok": status.ok,
+                "warnings": list(status.warnings),
                 "generation_id": status.generation.generation_id,
                 "generation_consistent": status.generation.consistent,
                 "index_available": status.index.available,
@@ -1062,7 +1029,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             idempotentHint=True,
             openWorldHint=False,
         ),
-        structured_output=True,
+        structured_output=False,
     )
     def memory_sync_status(
         job_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")],

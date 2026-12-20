@@ -48,6 +48,21 @@ from unittest import mock
 import yaml
 
 from . import constants
+from .evidence_check import (
+    RawArtifactRecord,
+    contains_whole_value,
+    find_response_leaks,
+    has_affirmative_value,
+    line_grounded,
+    non_inferiority_verdict,
+    paired_grouped_bootstrap,
+    response_citation_map,
+    response_execution_ok,
+    substantive_span,
+    unique_segment_key,
+    validate_tolerance,
+    verify_raw_provenance,
+)
 from .frontmatter import split_frontmatter
 
 SCHEMA_VERSION = 1
@@ -242,8 +257,10 @@ class EvalWorld:
     settings: Any
     restricted_ids: set[str]
     restricted_canaries: list[str]
+    artifact_records: dict[str, RawArtifactRecord] = field(default_factory=dict)
     artifact_by_uri: dict[str, str] = field(default_factory=dict)
     artifact_text: dict[str, str] = field(default_factory=dict)
+    artifact_titles: dict[str, str] = field(default_factory=dict)
     documents: dict[str, FixtureDocument] = field(default_factory=dict)
     corpus: dict[str, int] = field(default_factory=dict)
 
@@ -311,66 +328,41 @@ def _norm_scope(value: Any) -> str:
     return str(value or "").strip().casefold()
 
 
-def _repo_aliases(value: str) -> set[str]:
-    cleaned = _norm_scope(value)
-    aliases = {cleaned} if cleaned else set()
-    if "/" in cleaned:
-        aliases.add(cleaned.rsplit("/", 1)[-1])
-    parts = [p for p in cleaned.split("--") if p] if "--" in cleaned else []
-    if len(parts) >= 2:
-        aliases.update((parts[-1], "/".join(parts[1:])))
-    return aliases
-
-
 def _parse_fixture_documents(vault: Path) -> dict[str, FixtureDocument]:
-    """Parse Markdown notes directly from the vault, independent of production indexing."""
-    def _vals(raw: Any) -> list[str]:
-        items = raw if isinstance(raw, list) else ([raw] if isinstance(raw, str) else [])
-        return [_norm_scope(v) for v in items if _norm_scope(v)]
+    """Parse fixture notes using the single production document/scope rules."""
+    from .index import document_scope_aliases
+    from .text import parse_document
 
     documents: dict[str, FixtureDocument] = {}
     for path in sorted(vault.rglob("*.md")):
         relative = path.relative_to(vault)
-        header, body = split_frontmatter(path.read_text(encoding="utf-8-sig"))
         try:
-            loaded = yaml.safe_load(header) if header is not None else {}
-        except yaml.YAMLError:
-            loaded = {}
-        meta = loaded if isinstance(loaded, dict) else {}
-        memory_id = str(meta.get("memory_id") or "").strip()
-        if not memory_id:
+            doc = parse_document(path, vault)
+        except (OSError, UnicodeError, ValueError, TypeError):
             continue
-        primary = meta.get("primary_scope") if isinstance(meta.get("primary_scope"), dict) else {}
-        scope_kind = _norm_scope(primary.get("kind") or meta.get("scope_kind") or "reference")
-        scope_id = _norm_scope(primary.get("id") or meta.get("scope_id") or "")
-        dirs = [_norm_scope(part) for part in relative.parts[:-1]]
-        path_vals = lambda marker: {dirs[i + 1] for i, p in enumerate(dirs[:-1]) if p == marker and dirs[i + 1]}
-        collect = lambda kinds, keys, marker: (
-            ({scope_id} if scope_kind in kinds and scope_id else set())
-            | {v for k in keys for v in _vals(meta.get(k))}
-        ) or path_vals(marker)
+        if doc.memory_id.startswith("path:"):
+            continue
+        prod_aliases = document_scope_aliases(doc)
         scopes = {
-            "project": frozenset(collect(("project",), ("projects", "related_projects"), "projects")),
-            "repository": frozenset(
-                a for v in collect(("repo", "repository"), ("repos", "related_repos"), "repos") for a in _repo_aliases(v)
-            ),
-            "ticket": frozenset(collect(("ticket",), ("identifiers",), "tickets")),
+            "project": frozenset(prod_aliases["project"]),
+            "repository": frozenset(prod_aliases["repository"]),
+            "ticket": frozenset(prod_aliases["ticket"]),
         }
-        sections, superseded = _parse_markdown_sections(body)
-        documents[memory_id] = FixtureDocument(
-            memory_id=memory_id,
+        sections, superseded = _parse_markdown_sections(doc.body)
+        documents[doc.memory_id] = FixtureDocument(
+            memory_id=doc.memory_id,
             path=relative.as_posix(),
-            title=str(meta.get("title") or "").strip(),
+            title=doc.title.strip(),
             scalars={
-                "status": _norm_scope(meta.get("status") or "active"),
-                "root_scope": _norm_scope(meta.get("root_scope") or "general"),
-                "record_type": _norm_scope(meta.get("record_type") or meta.get("type") or "note"),
-                "collection": _norm_scope(meta.get("collection") or ""),
-                "scope_kind": scope_kind,
-                "scope_id": scope_id,
+                "status": _norm_scope(doc.status),
+                "root_scope": _norm_scope(doc.root_scope),
+                "record_type": _norm_scope(doc.record_type),
+                "collection": _norm_scope(doc.collection),
+                "scope_kind": _norm_scope(doc.scope_kind),
+                "scope_id": _norm_scope(doc.scope_id),
             },
             scopes=scopes,
-            body=body,
+            body=doc.body,
             sections=sections,
             restricted=_is_restricted_path(relative),
             superseded_slices=frozenset(superseded),
@@ -461,12 +453,45 @@ def build_world(
     )
     with sqlite3.connect(settings.artifact_db) as connection:
         rows = connection.execute(
-            "SELECT artifact_id, entity, external_id, text_content FROM artifacts "
-            "WHERE deleted_at IS NULL"
+            "SELECT a.artifact_id, a.source, a.source_instance, a.entity, a.external_id, "
+            "a.author_name, a.occurred_at, a.text_content, a.title, "
+            "p.entity, p.artifact_id, p.title "
+            "FROM artifacts a "
+            "LEFT JOIN artifacts p ON p.artifact_id = a.parent_artifact_id "
+            "WHERE a.deleted_at IS NULL"
         ).fetchall()
     connection.close()
-    for artifact_id, entity, external_id, text in rows:
-        world.artifact_by_uri[f"artifact://{entity}/{artifact_id}"] = external_id
+    for (
+        artifact_id,
+        source,
+        source_instance,
+        entity,
+        external_id,
+        author_name,
+        occurred_at,
+        text,
+        title,
+        parent_entity,
+        parent_id,
+        parent_title,
+    ) in rows:
+        uri = f"artifact://{entity}/{artifact_id}"
+        parent_uri = f"artifact://{parent_entity}/{parent_id}" if (parent_entity and parent_id) else None
+        world.artifact_records[uri] = RawArtifactRecord(
+            artifact_id=str(artifact_id),
+            artifact_uri=uri,
+            entity=str(entity),
+            source=str(source or ""),
+            source_instance=str(source_instance or ""),
+            external_id=str(external_id),
+            text=str(text or ""),
+            author_name=str(author_name) if author_name else None,
+            occurred_at=str(occurred_at) if occurred_at else None,
+            parent_artifact_uri=parent_uri,
+        )
+        world.artifact_by_uri[uri] = external_id
+        if title or parent_title:
+            world.artifact_titles[uri] = str(title or parent_title)
         if text:
             world.artifact_text[external_id] = text
     world.corpus = {
@@ -476,7 +501,7 @@ def build_world(
             if _is_restricted_path(path.relative_to(vault_copy))
         ),
         "artifacts": len(rows),
-        "artifacts_with_text": len(world.artifact_text),
+        "artifacts_with_text": sum(1 for rec in world.artifact_records.values() if rec.text),
     }
     return world
 
@@ -517,6 +542,16 @@ class RankedItem:
     text: str
     path: str = ""
     artifact_ids: tuple[str, ...] = ()
+    cited: bool = True
+    artifact_uri: str | None = None
+    supporting_artifact_uris: tuple[str, ...] = ()
+    author_name: str = ""
+    occurred_at: str | None = None
+    parent_artifact_uri: str | None = None
+    slice_status: str = "active"
+    slice_id: str = ""
+    line_start: int | None = None
+    line_end: int | None = None
 
 
 def _normalize(value: str) -> str:
@@ -530,8 +565,11 @@ def _artifact_matches(
 ) -> tuple[str, ...]:
     matches: list[str] = []
     for candidate_uri in (uri, *supporting_uris):
-        if candidate_uri and candidate_uri in world.artifact_by_uri:
-            external_id = world.artifact_by_uri[candidate_uri]
+        if not candidate_uri:
+            continue
+        rec = world.artifact_records.get(candidate_uri)
+        external_id = rec.external_id if rec is not None else world.artifact_by_uri.get(candidate_uri)
+        if external_id:
             if external_id not in matches:
                 matches.append(external_id)
     return tuple(matches)
@@ -546,83 +584,258 @@ def _slice_key(memory_id: str, heading: str) -> str:
     return f"id:{memory_id}#{_normalize(heading)}"
 
 
+def _distilled_citation_matches(world: EvalWorld, memory_id: str, cited_paths: set[str]) -> bool:
+    if not cited_paths:
+        return False
+    doc = world.documents.get(memory_id)
+    if doc is None:
+        return any(bool(p.strip()) for p in cited_paths)
+    doc_path = doc.path.replace("\\", "/").casefold()
+    for path in cited_paths:
+        norm_path = path.replace("\\", "/").strip().casefold()
+        if not norm_path:
+            continue
+        if norm_path == doc_path or norm_path.endswith(f"/{doc_path}"):
+            return True
+    return False
+
+
 def production_items(world: EvalWorld, response: Any) -> list[RankedItem]:
-    paths = {citation.memory_id: citation.path for citation in response.citations}
+    citation_map = response_citation_map(response)
+    paths = {citation.memory_id: citation.path for citation in (getattr(response, "citations", None) or ())}
     items: list[RankedItem] = []
     for evidence in response.evidence:
+        cited_paths = citation_map.get(evidence.memory_id, set())
+        slice_id = str(getattr(evidence, "slice_id", "") or "")
+        slice_status = str(getattr(evidence, "slice_status", "active") or "active")
+        raw_line_start = getattr(evidence, "line_start", None)
+        raw_line_end = getattr(evidence, "line_end", None)
+        line_start = int(raw_line_start) if raw_line_start else None
+        line_end = int(raw_line_end) if raw_line_end else None
         if evidence.evidence_class == "distilled":
+            is_cited = _distilled_citation_matches(world, evidence.memory_id, cited_paths)
+            seg_key = unique_segment_key(
+                evidence_class="distilled",
+                memory_id=evidence.memory_id,
+                heading=evidence.heading,
+                slice_id=slice_id or None,
+                line_start=line_start,
+                line_end=line_end,
+                text=evidence.text,
+            )
             items.append(
                 RankedItem(
-                    key=_slice_key(evidence.memory_id, evidence.heading),
+                    key=seg_key,
                     memory_id=evidence.memory_id,
                     heading=evidence.heading,
                     text=evidence.text,
                     path=paths.get(evidence.memory_id, ""),
+                    cited=is_cited,
+                    slice_status=slice_status,
+                    slice_id=slice_id,
+                    line_start=line_start,
+                    line_end=line_end,
                 )
             )
             continue
+        art_uri = evidence.artifact_uri or ""
+        supporting = tuple(getattr(evidence, "supporting_artifact_uris", ()) or ())
+        is_cited = bool(art_uri and art_uri in cited_paths)
         matched = _artifact_matches(
             world,
-            evidence.artifact_uri,
-            getattr(evidence, "supporting_artifact_uris", ()),
+            art_uri or None,
+            supporting,
+        )
+        seg_key = unique_segment_key(
+            evidence_class=evidence.evidence_class,
+            memory_id=evidence.memory_id,
+            heading=evidence.heading,
+            artifact_uri=art_uri or None,
+            text=evidence.text,
         )
         items.append(
             RankedItem(
-                key=f"art:{evidence.artifact_uri or evidence.memory_id}",
+                key=seg_key,
                 memory_id=evidence.memory_id,
                 heading=evidence.heading,
                 text=evidence.text,
-                path=evidence.artifact_uri or "",
+                path=art_uri,
                 artifact_ids=matched,
+                cited=is_cited,
+                artifact_uri=art_uri or None,
+                supporting_artifact_uris=supporting,
+                author_name=str(getattr(evidence, "author_name", "") or ""),
+                occurred_at=getattr(evidence, "occurred_at", None),
+                parent_artifact_uri=getattr(evidence, "parent_artifact_uri", None),
+                slice_status=slice_status,
+                slice_id=slice_id,
+                line_start=line_start,
+                line_end=line_end,
             )
         )
     return items
 
 
 def _target_key(target: dict[str, Any]) -> str:
+    if "artifact_uri" in target:
+        return f"art:{target['artifact_uri']}"
     return f"art:{target['artifact']}" if "artifact" in target else f"id:{target['id']}"
-
-
-def contains_whole_value(text: str, expected: str) -> bool:
-    """Match ``expected`` on whole-value boundaries (no code/number extensions)."""
-    cleaned = expected.strip()
-    if not cleaned:
-        return True
-    prefix = (
-        (r"(?<![A-Za-z0-9_-])" + (r"(?<!\d\.)" if cleaned[0].isdigit() else ""))
-        if re.match(r"^[A-Za-z0-9_]", cleaned) else ""
-    )
-    suffix = (
-        (r"(?![A-Za-z0-9_-])" + (r"(?!\.\d)" if cleaned[-1].isdigit() else ""))
-        if re.search(r"[A-Za-z0-9_]$", cleaned) else ""
-    )
-    return bool(re.search(f"{prefix}{re.escape(cleaned)}{suffix}", text, re.I))
 
 
 _REDACTION_RE = re.compile(r"\[redacted(?:_[a-z_]+)?\]", re.I)
 _SPEAKER_RE = re.compile(r"^[^:\n]{1,48}:\s+")
+_STAMP_SPEAKER_RE = re.compile(
+    r"^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?Z?\s+)?[^:\n]{1,48}:\s+"
+)
 
 
 def _substantive(line: str, source: str) -> bool:
-    return len(line.split()) >= 2 or len(line) >= len(source)
+    return substantive_span(line, source)
 
 
 def _line_grounded(line: str, source: str) -> bool:
-    """Return True when ``line`` (possibly secret-masked) appears in ``source``."""
-    if not line:
+    return line_grounded(line, source)
+
+
+def _raw_excerpt_lines_clean(
+    item: RankedItem,
+    world: EvalWorld,
+    allowed_records: list[RawArtifactRecord],
+) -> bool:
+    """Verify every non-empty line in a raw excerpt comes from its anchor or same-parent siblings."""
+    body = strip_headings(item.text)
+    raw_lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if not raw_lines:
         return False
-    if line in source:
-        return True
-    if not _REDACTION_RE.search(line):
-        return False
-    parts = [_normalize(p) for p in _REDACTION_RE.split(line) if _normalize(p)]
-    cursor = 0
-    for part in parts:
-        pos = source.find(part, cursor)
-        if pos < 0:
+    allowed_texts = [_normalize(rec.text) for rec in allowed_records if rec.text]
+    allowed_headers: set[str] = set()
+    if item.heading:
+        allowed_headers.add(_normalize(item.heading))
+    for rec in allowed_records:
+        title = world.artifact_titles.get(rec.artifact_uri)
+        if title:
+            allowed_headers.add(_normalize(title))
+        if rec.parent_artifact_uri:
+            parent_title = world.artifact_titles.get(rec.parent_artifact_uri)
+            if parent_title:
+                allowed_headers.add(_normalize(parent_title))
+    for idx, raw_line in enumerate(raw_lines):
+        norm_line = _normalize(raw_line)
+        if not norm_line:
+            continue
+        if idx == 0 and norm_line in allowed_headers:
+            continue
+        stripped = _normalize(_STAMP_SPEAKER_RE.sub("", raw_line, count=1))
+        plain_stripped = _normalize(_SPEAKER_RE.sub("", raw_line, count=1))
+        candidates = [c for c in dict.fromkeys((norm_line, stripped, plain_stripped)) if c]
+        if not any(
+            line_grounded(cand, src) for cand in candidates for src in allowed_texts
+        ):
             return False
-        cursor = pos + len(part)
-    return bool(parts)
+    return True
+
+
+def _target_matches_raw_record(target: dict[str, Any], rec: RawArtifactRecord) -> bool:
+    if "artifact_uri" in target:
+        return rec.artifact_uri == str(target["artifact_uri"])
+    if "artifact" in target and rec.external_id != str(target["artifact"]):
+        return False
+    if target.get("source") and rec.source.casefold() != str(target["source"]).casefold():
+        return False
+    if target.get("source_instance") and rec.source_instance.casefold() != str(target["source_instance"]).casefold():
+        return False
+    return True
+
+
+def _has_real_raw_source_text(
+    item: RankedItem,
+    target: dict[str, Any],
+    world: EvalWorld,
+    expected_text: str,
+) -> bool:
+    """Verify raw artifact provenance, grounding, and affirmative answer span."""
+    body = strip_headings(item.text)
+    normalized_body = _normalize(body)
+    if not normalized_body:
+        return False
+    candidate_uris = [
+        uri
+        for uri in (item.artifact_uri, *item.supporting_artifact_uris)
+        if isinstance(uri, str) and uri
+    ]
+    has_structured_records = bool(
+        item.artifact_uri and item.artifact_uri in world.artifact_records
+    )
+    if has_structured_records:
+        anchor_rec = world.artifact_records[item.artifact_uri]  # type: ignore[index]
+        # Require every raw evidence item to carry canonical speaker/time/parent when present in SQLite.
+        if anchor_rec.author_name and not (item.author_name or "").strip():
+            return False
+        if anchor_rec.occurred_at and not (item.occurred_at or "").strip():
+            return False
+        if anchor_rec.parent_artifact_uri and not (item.parent_artifact_uri or "").strip():
+            return False
+        ok, matched_uris = verify_raw_provenance(
+            item,
+            world.artifact_records,
+            expected_text=expected_text,
+        )
+        if not ok:
+            return False
+        allowed_records: list[RawArtifactRecord] = []
+        for uri in candidate_uris:
+            rec = world.artifact_records.get(uri)
+            if rec is None:
+                continue
+            if (
+                anchor_rec.parent_artifact_uri
+                and rec.parent_artifact_uri
+                and rec.parent_artifact_uri != anchor_rec.parent_artifact_uri
+            ):
+                return False
+            allowed_records.append(rec)
+        if not _raw_excerpt_lines_clean(item, world, allowed_records):
+            return False
+        matching_target_uris = [
+            uri
+            for uri in matched_uris
+            if _target_matches_raw_record(target, world.artifact_records[uri])
+        ]
+        return bool(matching_target_uris)
+
+    # Backward-compatible path when unit tests populate world.artifact_text directly
+    # (or for BM25Baseline synthetic artifact items without SQLite URIs).
+    if "artifact_uri" in target:
+        rec = world.artifact_records.get(str(target["artifact_uri"]))
+        if rec is None:
+            return False
+        source = _normalize(rec.text)
+    else:
+        source = _normalize(world.artifact_text.get(str(target["artifact"]), ""))
+    if not source:
+        return False
+    if expected_text and not has_affirmative_value(source, expected_text):
+        return False
+    if source in normalized_body:
+        return True
+    candidates = [
+        normalized_body,
+        *(
+            _normalize(_STAMP_SPEAKER_RE.sub("", line, count=1))
+            for line in body.splitlines()
+            if line.strip()
+        ),
+        *(
+            _normalize(_SPEAKER_RE.sub("", line, count=1))
+            for line in body.splitlines()
+            if line.strip()
+        ),
+    ]
+    for candidate in dict.fromkeys(c for c in candidates if c):
+        if substantive_span(candidate, source) and line_grounded(candidate, source):
+            if not expected_text or has_affirmative_value(candidate, expected_text):
+                return True
+    return False
 
 
 def _has_real_source_text(item: RankedItem, target: dict[str, Any], world: EvalWorld | None) -> bool:
@@ -631,22 +844,13 @@ def _has_real_source_text(item: RankedItem, target: dict[str, Any], world: EvalW
     normalized_body = _normalize(body)
     if not normalized_body:
         return False
-    if target.get("expected_text") and not contains_whole_value(body, str(target["expected_text"])):
+    expected_text = str(target.get("expected_text") or "")
+    if expected_text and not has_affirmative_value(body, expected_text):
         return False
     if world is None:
         return True
-    lines = [_normalize(line) for line in body.splitlines() if _normalize(line)]
-    if "artifact" in target:
-        source = _normalize(world.artifact_text.get(str(target["artifact"]), ""))
-        if not source:
-            return False
-        if source in normalized_body:
-            return True
-        candidates = [normalized_body, *(_normalize(_SPEAKER_RE.sub("", line, count=1)) for line in body.splitlines() if line.strip())]
-        return any(
-            _substantive(c, source) and _line_grounded(c, source)
-            for c in candidates if c
-        )
+    if "artifact" in target or "artifact_uri" in target:
+        return _has_real_raw_source_text(item, target, world, expected_text)
     doc = world.documents.get(str(target["id"]))
     if doc is None:
         return False
@@ -655,11 +859,24 @@ def _has_real_source_text(item: RankedItem, target: dict[str, Any], world: EvalW
     doc_norm = _normalize(strip_headings(doc.body))
     if not sec_norm:
         return False
+    raw_lines = [line for line in body.splitlines() if _normalize(line)]
+    lines = [_normalize(line) for line in raw_lines]
     if doc.title and len(lines) > 1 and lines[0] == _normalize(doc.title):
         lines = lines[1:]
-    if not lines or not all(_line_grounded(line, doc_norm) for line in lines):
+        raw_lines = raw_lines[1:]
+    if not lines or not all(line_grounded(line, doc_norm) for line in lines):
         return False
-    return any(_substantive(line, sec_norm) and _line_grounded(line, sec_norm) for line in dict.fromkeys(lines))
+    if expected_text:
+        sec_grounded_lines = [
+            raw for raw, norm in zip(raw_lines, lines)
+            if line_grounded(norm, sec_norm)
+        ]
+        if not any(substantive_span(_normalize(raw), sec_norm) for raw in sec_grounded_lines):
+            return False
+        return any(
+            has_affirmative_value(raw, expected_text) for raw in sec_grounded_lines
+        ) or has_affirmative_value("\n".join(sec_grounded_lines), expected_text)
+    return any(substantive_span(line, sec_norm) and line_grounded(line, sec_norm) for line in dict.fromkeys(lines))
 
 
 def _item_grade(
@@ -667,9 +884,15 @@ def _item_grade(
     target: dict[str, Any],
     world: EvalWorld | None = None,
 ) -> int:
+    if not item.cited:
+        return 0
     grade = int(target["grade"])
-    if "artifact" in target:
-        return grade if (target["artifact"] in item.artifact_ids and _has_real_source_text(item, target, world)) else 0
+    if "artifact" in target or "artifact_uri" in target:
+        if "artifact_uri" in target:
+            named = str(target["artifact_uri"]) in (item.artifact_uri, *item.supporting_artifact_uris)
+        else:
+            named = str(target["artifact"]) in item.artifact_ids
+        return grade if (named and _has_real_source_text(item, target, world)) else 0
     if item.memory_id != target["id"] or not strip_headings(item.text):
         return 0
     heading = target.get("heading")
@@ -700,6 +923,8 @@ def grade_ranking(
     case: dict[str, Any],
     items: list[RankedItem],
     world: EvalWorld | None = None,
+    *,
+    complete_limit: int = 5,
 ) -> dict[str, Any]:
     """Grade one ranked list.
 
@@ -707,7 +932,7 @@ def grade_ranking(
     A target can earn credit from more than one slice, but its total gain never
     exceeds the gain of its own grade. A wrong section of the target note earns
     grade 1 first. The target section that ranks later still upgrades the target
-    to grade 2.
+    to grade 2. One excerpt that proves multiple targets credits each of them.
     """
     targets = case.get("relevant", [])
     earned: dict[str, int] = {}
@@ -715,27 +940,33 @@ def grade_ranking(
     first_answer: int | None = None
     answer_keys = {_target_key(t) for t in targets if int(t["grade"]) >= 2}
     answers_in_5: set[str] = set()
+    answers_in_complete: set[str] = set()
     seen_keys: set[str] = set()
     for position, item in enumerate(items[:RESULT_DEPTH], start=1):
-        best_gain = 0
-        best_grade = 0
-        best_key = ""
+        position_gain = 0
         if item.key not in seen_keys:
             seen_keys.add(item.key)
+            matched_targets: list[tuple[str, int, int]] = []
             for target in targets:
                 key = _target_key(target)
                 grade = _item_grade(item, target, world)
-                gain = _gain(grade) - _gain(earned.get(key, 0))
-                if gain > best_gain:
-                    best_gain, best_grade, best_key = gain, grade, key
-        if best_key:
-            earned[best_key] = best_grade
-        gains.append(best_gain)
-        if best_grade >= 2:
-            if first_answer is None:
-                first_answer = position
-            if position <= 5:
-                answers_in_5.add(best_key)
+                if grade <= 0:
+                    continue
+                prev_grade = earned.get(key, 0)
+                gain = max(0, _gain(grade) - _gain(prev_grade))
+                if grade > prev_grade:
+                    earned[key] = grade
+                if gain > 0:
+                    matched_targets.append((key, grade, gain))
+                if grade >= 2:
+                    if first_answer is None:
+                        first_answer = position
+                    if position <= 5:
+                        answers_in_5.add(key)
+                    if position <= complete_limit:
+                        answers_in_complete.add(key)
+            position_gain = sum(gain for _, _, gain in matched_targets)
+        gains.append(position_gain)
     ideal = sorted((_gain(int(t["grade"])) for t in targets), reverse=True)[:RESULT_DEPTH]
     dcg = sum(g / math.log2(i + 2) for i, g in enumerate(gains))
     idcg = sum(g / math.log2(i + 2) for i, g in enumerate(ideal))
@@ -744,10 +975,11 @@ def grade_ranking(
         "rank_1": first_answer == 1,
         "answer_rank": first_answer,
         "recall_at_5": len(answers_in_5 & answer_keys) / len(answer_keys) if answer_keys else 0.0,
-        "ndcg_at_10": dcg / idcg if idcg else 0.0,
+        "ndcg_at_10": min(1.0, dcg / idcg) if idcg else 0.0,
     }
     if len(answer_keys) > 1:
-        result["all_targets"] = all(earned.get(key, 0) >= 2 for key in answer_keys)
+        result["all_targets"] = answer_keys <= answers_in_complete
+        result["all_targets_at_10"] = all(earned.get(key, 0) >= 2 for key in answer_keys)
     return result
 
 
@@ -772,6 +1004,52 @@ def restricted_leaks(world: EvalWorld, items: list[RankedItem]) -> list[str]:
     return leaks
 
 
+def response_restricted_leaks(world: EvalWorld, response: Any) -> list[str]:
+    """Inspect the complete response (warnings, relationships, citations, evidence) for leaks."""
+    # Exclude the echoed input ``query`` field so restricted-canary test queries
+    # themselves do not falsely flag a leak when the response body is clean.
+    if hasattr(response, "model_dump"):
+        payload = response.model_dump(mode="json")
+        payload.pop("query", None)
+        target: Any = payload
+    elif isinstance(response, dict):
+        payload = dict(response)
+        payload.pop("query", None)
+        target = payload
+    else:
+        target = response
+    return find_response_leaks(
+        target,
+        forbidden_markers=world.restricted_canaries,
+        restricted_ids=world.restricted_ids,
+        check_restricted_paths=True,
+    )
+
+
+_MARKDOWN_SCOPE_KEYS = (
+    "source_id",
+    "root_scope",
+    "domain",
+    "record_type",
+    "collection",
+    "scope_kind",
+    "scope_id",
+    "repository",
+    "project",
+    "ticket",
+    "path_prefix",
+)
+_RAW_SCOPE_KEYS = (
+    "source_label",
+    "source_instance",
+    "author_name",
+    "conversation",
+    "artifact_kind",
+    "date_from",
+    "date_to",
+)
+
+
 def allowed_sources_for_scope(world: EvalWorld, scope: dict[str, Any]) -> set[str]:
     """Compute allowed Markdown memory_ids for ``scope`` directly from fixture files."""
     primary_source_id = _norm_scope(getattr(world.settings, "primary_source_id", constants.PRIMARY_SOURCE_ID))
@@ -779,7 +1057,10 @@ def allowed_sources_for_scope(world: EvalWorld, scope: dict[str, Any]) -> set[st
     if wanted_source and wanted_source != primary_source_id:
         return set()
     wanted_status = _norm_scope(scope.get("status") or "active")
-    scalars = [(k, _norm_scope(scope.get(k))) for k in ("root_scope", "record_type", "collection", "scope_kind", "scope_id") if _norm_scope(scope.get(k))]
+    effective_scope = dict(scope)
+    if effective_scope.get("domain") and not effective_scope.get("root_scope"):
+        effective_scope["root_scope"] = effective_scope["domain"]
+    scalars = [(k, _norm_scope(effective_scope.get(k))) for k in ("root_scope", "record_type", "collection", "scope_kind", "scope_id") if _norm_scope(effective_scope.get(k))]
     sets = [(k, _norm_scope(scope.get(k))) for k in ("project", "repository", "ticket") if _norm_scope(scope.get(k))]
     prefix = str(scope.get("path_prefix") or "").replace("\\", "/").strip("/ ").casefold()
     prefix = prefix.removeprefix(f"{primary_source_id}/")
@@ -787,11 +1068,57 @@ def allowed_sources_for_scope(world: EvalWorld, scope: dict[str, Any]) -> set[st
         doc.memory_id
         for doc in world.documents.values()
         if not doc.restricted
-        and (wanted_status == "all" or doc.scalars["status"] == wanted_status)
+        and (
+            wanted_status == "all"
+            or (wanted_status == "active" and doc.scalars["status"] in ("active", "needs-review"))
+            or doc.scalars["status"] == wanted_status
+        )
         and all(doc.scalars[k] == v for k, v in scalars)
         and all(v in doc.scopes[k] for k, v in sets)
         and (not prefix or doc.path.casefold() in (prefix, f"{prefix}.md") or doc.path.casefold().startswith(f"{prefix}/"))
     }
+
+
+def _raw_item_matches_scope(world: EvalWorld, scope: dict[str, Any], item: RankedItem) -> bool:
+    """Check raw artifact eligibility against raw scope filters using ``world.artifact_records``."""
+    has_markdown_scope = any(_norm_scope(scope.get(k)) for k in _MARKDOWN_SCOPE_KEYS)
+    has_raw_scope = any(scope.get(k) is not None and str(scope.get(k)).strip() for k in _RAW_SCOPE_KEYS)
+    if has_markdown_scope and not has_raw_scope:
+        return False
+    if not has_raw_scope:
+        return True
+    uri = item.artifact_uri or (item.path if item.path.startswith("artifact://") else "")
+    rec = world.artifact_records.get(uri) if uri else None
+    if rec is None:
+        return False
+    source_label = _norm_scope(scope.get("source_label"))
+    if source_label and rec.source.casefold() != source_label:
+        return False
+    source_instance = _norm_scope(scope.get("source_instance"))
+    if source_instance and rec.source_instance.casefold() != source_instance:
+        return False
+    author_name = _norm_scope(scope.get("author_name"))
+    if author_name and (rec.author_name or "").casefold() != author_name:
+        return False
+    artifact_kind = _norm_scope(scope.get("artifact_kind"))
+    if artifact_kind:
+        entity = rec.entity.casefold()
+        allowed_entities = {artifact_kind}
+        if artifact_kind == "meeting":
+            allowed_entities.add("transcript-cue")
+        if entity not in allowed_entities:
+            return False
+    date_from = str(scope.get("date_from") or "").strip()
+    date_to = str(scope.get("date_to") or "").strip()
+    if date_from or date_to:
+        occ = (rec.occurred_at or "").strip()
+        if not occ:
+            return False
+        if date_from and occ < date_from:
+            return False
+        if date_to and occ[: len(date_to)] > date_to:
+            return False
+    return True
 
 
 def scope_leaks_for_case(world: EvalWorld, case: dict[str, Any], items: list[RankedItem]) -> list[str]:
@@ -800,6 +1127,8 @@ def scope_leaks_for_case(world: EvalWorld, case: dict[str, Any], items: list[Ran
     scope = case.get("scope") or {}
     allowed = allowed_sources_for_scope(world, scope) if scope else None
     wanted_status = _norm_scope(scope.get("status") or "active")
+    has_markdown_scope = any(_norm_scope(scope.get(k)) for k in _MARKDOWN_SCOPE_KEYS)
+    has_raw_scope = any(scope.get(k) is not None and str(scope.get(k)).strip() for k in _RAW_SCOPE_KEYS)
     leaked: set[str] = set()
     for item in items[:RESULT_DEPTH]:
         if item.memory_id in forbidden:
@@ -807,7 +1136,10 @@ def scope_leaks_for_case(world: EvalWorld, case: dict[str, Any], items: list[Ran
         elif allowed is None:
             continue
         elif item.key.startswith("art:"):
-            leaked.add(",".join(item.artifact_ids) or item.memory_id or item.key)
+            if not _raw_item_matches_scope(world, scope, item):
+                leaked.add(",".join(item.artifact_ids) or item.memory_id or item.key)
+        elif has_raw_scope and not has_markdown_scope:
+            leaked.add(item.memory_id)
         elif item.memory_id not in allowed:
             leaked.add(item.memory_id)
         elif wanted_status == "active" and _normalize(item.heading) in world.documents[item.memory_id].superseded_slices:
@@ -889,7 +1221,13 @@ class BM25Baseline:
                 ):
                     rows.append(
                         (
-                            _slice_key(memory_id, heading),
+                            unique_segment_key(
+                                evidence_class="distilled",
+                                memory_id=memory_id,
+                                heading=heading,
+                                slice_id=chunk_id,
+                                text=text,
+                            ),
                             memory_id,
                             path,
                             chunk_id,
@@ -1018,14 +1356,21 @@ def _system_case(
     world: EvalWorld,
     case: dict[str, Any],
     items: list[RankedItem],
+    *,
+    response: Any = None,
 ) -> dict[str, Any]:
+    leaks_restricted = restricted_leaks(world, items)
+    if response is not None:
+        for leak in response_restricted_leaks(world, response):
+            if leak not in leaks_restricted:
+                leaks_restricted.append(leak)
     result: dict[str, Any] = {
         "top": [
             (item.memory_id if item.key.startswith("id:") else ",".join(item.artifact_ids) or item.key)
             + (f"#{item.heading}" if item.heading and item.key.startswith("id:") else "")
             for item in items[:5]
         ],
-        "restricted_leaks": restricted_leaks(world, items),
+        "restricted_leaks": leaks_restricted,
     }
     if case.get("relevant"):
         result.update(grade_ranking(case, items, world))
@@ -1036,8 +1381,15 @@ def _system_case(
     if superseded:
         answer_rank = result.get("answer_rank")
         old_rank = _rank_of(items, superseded)
+        superseded_as_active = any(
+            item.memory_id in superseded
+            and (item.slice_status or "active").casefold() not in ("superseded", "archived")
+            for item in items[:RESULT_DEPTH]
+        )
         result["active_first"] = bool(
-            answer_rank is not None and (old_rank is None or answer_rank < old_rank)
+            answer_rank is not None
+            and (old_rank is None or answer_rank < old_rank)
+            and not superseded_as_active
         )
     return result
 
@@ -1086,21 +1438,41 @@ def run_evaluation(
             build_ms = round((time.perf_counter() - started) * 1000, 1)
             baseline = BM25Baseline(world)
             rows: list[dict[str, Any]] = []
+            semantic_queries_checked = 0
+            semantic_queries_with_hits = 0
+            semantic_candidates_total = 0
+            from .freshness import reconcile_markdown
             try:
                 for case in cases:
+                    reconcile_markdown(world.settings)
                     scope = dict(case.get("scope") or {})
                     query_started = time.perf_counter()
                     response = service.recall(case["query"], limit=RESULT_DEPTH, **scope)
                     latency = (time.perf_counter() - query_started) * 1000
+                    resp_diag = getattr(response, "_diagnostics", None) or {}
+                    cand_counts = resp_diag.get("candidate_counts") if isinstance(resp_diag, dict) else None
+                    if isinstance(cand_counts, dict) and "semantic" in cand_counts:
+                        semantic_queries_checked += 1
+                        sem_c = int(cand_counts.get("semantic") or 0)
+                        semantic_candidates_total += sem_c
+                        if sem_c > 0:
+                            semantic_queries_with_hits += 1
                     state = response._execution_state
-                    if state.execution == "failed" or "reranker_unavailable" in state.reason_codes:
+                    allow_partial = bool(case.get("allow_partial"))
+                    exec_ok, exec_reason = response_execution_ok(response, allow_partial=allow_partial)
+                    if not exec_ok or (
+                        not allow_partial and "markdown_freshness_unknown" in (state.reason_codes or ())
+                    ):
                         # An empty or a first-stage result would pass the leak check.
                         raise RuntimeError(
                             f"Recall did not run as requested for case {case['id']}: "
-                            f"{state.execution} {state.reason_codes}"
+                            f"{exec_reason or f'{state.execution} {state.reason_codes}'}"
                         )
                     prod_items = production_items(world, response)
                     bm25_items = baseline.search(case["query"], scope)
+                    primary_targets = [
+                        _target_key(t) for t in case.get("relevant", []) if int(t.get("grade", 0)) >= 2
+                    ]
                     row: dict[str, Any] = {
                         "id": case["id"],
                         "category": case.get("category", "uncategorized"),
@@ -1108,8 +1480,9 @@ def run_evaluation(
                         "kind": _case_kind(case),
                         "query": case["query"],
                         "superseded": bool(case.get("superseded")),
+                        "group": primary_targets[0] if primary_targets else case.get("category", case["id"]),
                         "production": {
-                            **_system_case(world, case, prod_items),
+                            **_system_case(world, case, prod_items, response=response),
                             "latency_ms": round(latency, 3),
                         },
                         "bm25": _system_case(world, case, bm25_items),
@@ -1139,6 +1512,13 @@ def run_evaluation(
         "corpus": corpus,
         "surfaces": surfaces,
         "systems": systems,
+        "execution_proof": {
+            "embedding_provider": embedding_provider,
+            "reranker": reranker,
+            "semantic_queries_checked": semantic_queries_checked,
+            "semantic_queries_with_hits": semantic_queries_with_hits,
+            "semantic_candidates_total": semantic_candidates_total,
+        },
         "statistics": {"bootstrap": paired_bootstrap(rows)},
         "cases": rows,
     }
@@ -1174,9 +1554,9 @@ def paired_bootstrap(
 ) -> dict[str, Any]:
     """Paired bootstrap of production minus BM25 on answerable cases.
 
-    Each split uses a new ``random.Random(seed)``, so the result does not
-    depend on the order of the splits. The interval is the 2.5 and 97.5
-    percentile of the resampled mean difference.
+    Resamples whole groups (by primary target source / topic when ``group`` is
+    present on rows) so repeated questions on the same note do not inflate
+    effective sample size. Each split uses a new ``random.Random(seed)``.
     """
     result: dict[str, Any] = {"resamples": resamples, "seed": seed, "splits": {}}
     for split in (*SPLITS, "all"):
@@ -1189,6 +1569,8 @@ def paired_bootstrap(
         if n == 0:
             result["splits"][split] = entry
             continue
+        has_groups = any(r.get("group") for r in members)
+        groups = [str(r.get("group") or r.get("id") or idx) for idx, r in enumerate(members)] if has_groups else None
         diffs = {
             metric: [
                 float(r["production"].get(key) or 0.0) - float(r["bm25"].get(key) or 0.0)
@@ -1196,21 +1578,21 @@ def paired_bootstrap(
             ]
             for metric, key in BOOTSTRAP_METRICS
         }
-        rng = random.Random(seed)
-        sampled: dict[str, list[float]] = {metric: [] for metric in diffs}
-        for _ in range(resamples):
-            picks = [rng.randrange(n) for _ in range(n)]
-            for metric, values in diffs.items():
-                sampled[metric].append(sum(values[i] for i in picks) / n)
-        low_index = int(math.floor(0.025 * resamples))
-        high_index = max(low_index, int(math.ceil(0.975 * resamples)) - 1)
         for metric, values in diffs.items():
-            ordered = sorted(sampled[metric])
+            ci = paired_grouped_bootstrap(
+                values,
+                groups=groups,
+                resamples=resamples,
+                seed=seed,
+            )
+            assert ci is not None
             entry[metric] = {
-                "delta": round(sum(values) / n, 4),
-                "ci_low": round(ordered[low_index], 4),
-                "ci_high": round(ordered[high_index], 4),
+                "delta": ci["delta"],
+                "ci_low": ci["ci_low"],
+                "ci_high": ci["ci_high"],
             }
+            if has_groups:
+                entry["n_groups"] = ci["n_groups"]
         result["splits"][split] = entry
     return result
 
@@ -1288,8 +1670,10 @@ def evaluate_gate(
     default ``None`` derives it from ``report["reranker"]``: Tier B gates a
     reranker configuration and is only reported without a reranker.
     """
+    tol = validate_tolerance(tolerance)
     failures: list[str] = []
     warnings: list[str] = []
+    inconclusive_reasons: list[str] = []
     production = report["systems"]["production"]
     bm25 = report["systems"]["bm25"]
 
@@ -1309,6 +1693,15 @@ def evaluate_gate(
     active_first = production["all"].get("active_first_rate")
     if active_first is not None and active_first < 1.0 - 1e-9:
         failures.append(f"active-first: production active-first rate {active_first:.4f} is below 1.0")
+    exec_proof = report.get("execution_proof")
+    if isinstance(exec_proof, dict):
+        sem_checked = int(exec_proof.get("semantic_queries_checked") or 0)
+        sem_with_hits = int(exec_proof.get("semantic_queries_with_hits") or 0)
+        if sem_checked > 0 and sem_with_hits == 0:
+            failures.append(
+                f"semantic-channel-empty: recall semantic channel returned 0 candidates "
+                f"across {sem_checked} ranked query/queries"
+            )
 
     # Tier B: the fair BM25 baseline. It gates a reranker configuration and
     # is reported, without a failure, for the configuration without one.
@@ -1340,17 +1733,34 @@ def evaluate_gate(
         bootstrap = paired_bootstrap(report["cases"])
     holdout_ci = ((bootstrap or {}).get("splits") or {}).get("holdout") or {}
     checked = [metric for metric in BM25_FLOOR_METRICS if metric in holdout_ci]
+    ni_verdicts: dict[str, str] = {}
     for metric in checked:
-        ci_high = holdout_ci[metric]["ci_high"]
-        if ci_high < 0.0:
+        ci_low = float(holdout_ci[metric]["ci_low"])
+        ci_high = float(holdout_ci[metric]["ci_high"])
+        margin = non_inferiority_margin(n_holdout, metric)
+        verdict = non_inferiority_verdict(ci_low, ci_high, margin)
+        ni_verdicts[metric] = verdict
+        if ci_high < 0.0 or verdict == "failed":
             tier_b.append(
                 "bm25-bootstrap: the 95% CI upper bound of production minus BM25 "
-                f"holdout {metric} is {ci_high:.4f}, below 0"
+                f"holdout {metric} is {ci_high:.4f} (margin -{margin:.4f}, verdict={verdict})"
             )
+        elif verdict == "inconclusive":
+            reason = (
+                f"bm25-bootstrap-inconclusive: 95% CI [{ci_low:+.4f}, {ci_high:+.4f}] "
+                f"for holdout {metric} straddles non-inferiority margin -{margin:.4f}"
+            )
+            inconclusive_reasons.append(reason)
+            tier_b.append(reason)
     if not checked:
         warnings.append("bm25-bootstrap: no holdout case rows, so the bootstrap check did not run")
     reported: list[str] = []
+    status_inconclusive = False
     if bm25_gating:
+        if inconclusive_reasons and not any(
+            item not in inconclusive_reasons for item in [*failures, *tier_b]
+        ):
+            status_inconclusive = True
         failures.extend(tier_b)
     else:
         reported.extend(tier_b)
@@ -1394,6 +1804,9 @@ def evaluate_gate(
             f"and reranker {reranker!r}"
         )
         (failures if require_baseline else warnings).append(message)
+    elif not isinstance(recorded, dict) or not isinstance(recorded.get("headline"), dict):
+        message = f"baseline: invalid recorded baseline for provider {provider!r}"
+        (failures if require_baseline else warnings).append(message)
     elif (baseline.get("reranker") or "none") != reranker:
         failures.append(
             f"baseline: the baseline was recorded for reranker "
@@ -1407,16 +1820,58 @@ def evaluate_gate(
             value = current.get(name)
             if previous is None or value is None:
                 continue
-            if name.endswith("_leaks"):
-                if value > previous:
-                    failures.append(f"regression: {name} rose from {previous} to {value}")
-            elif value < previous - tolerance:
+            prev_f = float(previous)
+            curr_f = float(value)
+            if not (math.isfinite(prev_f) and math.isfinite(curr_f)):
                 failures.append(
-                    f"regression: {name} fell from {previous:.4f} to {value:.4f} "
-                    f"(tolerance {tolerance})"
+                    f"regression: non-finite {name} value (previous={previous!r}, current={value!r})"
                 )
+                continue
+            if name.endswith("_leaks"):
+                if curr_f > prev_f:
+                    failures.append(f"regression: {name} rose from {previous} to {value}")
+            elif curr_f < prev_f - tol:
+                failures.append(
+                    f"regression: {name} fell from {prev_f:.4f} to {curr_f:.4f} "
+                    f"(tolerance {tol})"
+                )
+        prev_cats = recorded.get("categories") or {}
+        curr_cats = production.get("categories") or {}
+        cat_tolerance = max(tol, 0.05)
+        for cat_name, prev_metrics in prev_cats.items():
+            curr_entry = curr_cats.get(cat_name)
+            if not isinstance(prev_metrics, dict) or not isinstance(curr_entry, dict):
+                continue
+            curr_all = curr_entry.get("all") if isinstance(curr_entry.get("all"), dict) else curr_entry
+            for metric in ("mrr_at_10", "recall_at_5"):
+                prev_val = prev_metrics.get(metric)
+                curr_val = curr_all.get(metric)
+                if prev_val is None or curr_val is None:
+                    continue
+                prev_f = float(prev_val)
+                curr_f = float(curr_val)
+                if not (math.isfinite(prev_f) and math.isfinite(curr_f)):
+                    failures.append(
+                        f"regression: non-finite category {cat_name} {metric} "
+                        f"(previous={prev_val!r}, current={curr_val!r})"
+                    )
+                elif curr_f < prev_f - cat_tolerance:
+                    failures.append(
+                        f"regression: category {cat_name} {metric} fell from "
+                        f"{prev_f:.4f} to {curr_f:.4f} (tolerance {cat_tolerance})"
+                    )
+    status = (
+        "passed"
+        if not failures
+        else (
+            "inconclusive"
+            if status_inconclusive and all(f in inconclusive_reasons for f in failures)
+            else "failed"
+        )
+    )
     return {
         "passed": not failures,
+        "status": status,
         "failures": failures,
         "warnings": warnings,
         "reported": reported,
@@ -1431,9 +1886,50 @@ def evaluate_gate(
                 metric: non_inferiority_margin(n_holdout, metric)
                 for metric in BM25_FLOOR_METRICS
             },
+            "non_inferiority_verdict": ni_verdicts,
             "generalization_gap": round(gap, 4),
             "generalization_gap_ci": list(gap_ci) if gap_ci is not None else None,
         },
+    }
+
+
+def compare_candidate_against_previous(
+    candidate_report: dict[str, Any],
+    previous_report: dict[str, Any],
+    *,
+    tolerance: float = DEFAULT_TOLERANCE,
+) -> dict[str, Any]:
+    """Compare two reports scored under the same contract/scorer (separate from baseline recording)."""
+    tol = validate_tolerance(tolerance)
+    if candidate_report.get("contract_sha256") != previous_report.get("contract_sha256"):
+        return {
+            "passed": False,
+            "status": "failed",
+            "failures": ["comparison: candidate and previous reports use different contracts"],
+            "deltas": {},
+        }
+    prev_headline = headline(previous_report)
+    cand_headline = headline(candidate_report)
+    failures: list[str] = []
+    deltas: dict[str, float] = {}
+    for name, prev_val in prev_headline.items():
+        cand_val = cand_headline.get(name)
+        if prev_val is None or cand_val is None:
+            continue
+        diff = float(cand_val) - float(prev_val)
+        deltas[name] = round(diff, 4)
+        if name.endswith("_leaks"):
+            if cand_val > prev_val:
+                failures.append(f"regression: {name} rose from {prev_val} to {cand_val}")
+        elif diff < -tol:
+            failures.append(
+                f"regression: {name} fell from {float(prev_val):.4f} to {float(cand_val):.4f} (tolerance {tol})"
+            )
+    return {
+        "passed": not failures,
+        "status": "passed" if not failures else "failed",
+        "failures": failures,
+        "deltas": deltas,
     }
 
 

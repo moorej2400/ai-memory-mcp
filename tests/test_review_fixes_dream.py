@@ -296,7 +296,12 @@ def test_rollback_never_overwrites_later_user_edits(tmp_path: Path) -> None:
     # Unedited outputs were still undone, and nothing was deleted.
     assert not (settings.memory_root / "Briefings" / "alpha.md").exists()
     assert (
-        settings.memory_root / "Archive" / "RolledBack" / report.run_id / "Briefings" / "alpha.md"
+        settings.state_dir
+        / "dream-runs"
+        / report.run_id
+        / "rolled-back"
+        / "Briefings"
+        / "alpha.md"
     ).is_file()
     assert placeholder.read_text(encoding="utf-8") == placeholder_text
 

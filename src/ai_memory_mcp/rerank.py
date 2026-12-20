@@ -14,7 +14,7 @@ import re
 import threading
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
@@ -23,9 +23,10 @@ from .constants import (
     GTE_RERANKER_MODEL as DEFAULT_GTE_MODEL,
     RERANK_DOCUMENT_MAX_CHARS as DOCUMENT_MAX_CHARACTERS,
     RERANK_MODEL_MAX_TOKENS as MODEL_MAX_LENGTH,
+    RERANK_PAIR_SPECIAL_TOKENS as PAIR_SPECIAL_TOKENS,
 )
 from .models import SearchHit
-from .text import query_identifiers, tokenize
+from .text import FTS_STOPWORDS, query_identifiers, tokenize
 
 RERANKER_CHOICES = ("none", "gte")
 _PIN_PREFIXES = ("exact identifier", "exact phrase")
@@ -207,6 +208,13 @@ class CrossEncoderReranker:
         self._probability = True
         self._lock = threading.Lock()
 
+    @property
+    def tokenizer(self) -> Any | None:
+        """Return the model's tokenizer without loading model weights if cached."""
+        if self._model is not None:
+            return getattr(self._model, "tokenizer", None)
+        return _cached_tokenizer(self.model_name)
+
     def _load(self):
         with self._lock:
             if self._model is None:
@@ -266,7 +274,48 @@ class CrossEncoderReranker:
 
 _CACHE: dict[tuple[str, ...], Reranker] = {}
 _CACHE_LOCK = threading.Lock()
+_TOKENIZER_CACHE: dict[str, Any] = {}
+_TOKENIZER_LOCK = threading.Lock()
 MODEL_HOST_CHOICES = ("auto", "off")
+
+
+def _cached_tokenizer(model_name: str, *, errors: list[str] | None = None) -> Any | None:
+    """Load and cache the local Hugging Face tokenizer without loading weights."""
+    target = (model_name or DEFAULT_GTE_MODEL).strip()
+    with _TOKENIZER_LOCK:
+        if target in _TOKENIZER_CACHE:
+            return _TOKENIZER_CACHE[target]
+    try:
+        cached_path = _resolve_cached_model_path(target)
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(cached_path, local_files_only=True)
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"tokenizer load fallback: {type(exc).__name__}: {exc}")
+        return None
+    with _TOKENIZER_LOCK:
+        _TOKENIZER_CACHE[target] = tokenizer
+    return tokenizer
+
+
+def _reranker_tokenizer(
+    reranker: Reranker,
+    *,
+    errors: list[str] | None = None,
+) -> tuple[Any | None, int]:
+    """Return ``(tokenizer, max_tokens)`` for ``reranker`` when available."""
+    max_tokens = int(getattr(reranker, "max_length", MODEL_MAX_LENGTH) or MODEL_MAX_LENGTH)
+    tokenizer = getattr(reranker, "tokenizer", None)
+    if tokenizer is None:
+        model_name = getattr(reranker, "model_name", None)
+        if isinstance(model_name, str) and getattr(reranker, "name", "none") != "none":
+            tokenizer = _cached_tokenizer(model_name, errors=errors)
+    if tokenizer is not None and not getattr(tokenizer, "is_fast", True):
+        if errors is not None:
+            errors.append("tokenizer fallback: slow tokenizer without offset mapping")
+        return None, max_tokens
+    return tokenizer, max_tokens
 
 
 def _configured_name(settings: Any) -> tuple[str, str]:
@@ -346,18 +395,197 @@ def _order_by_score(hits: list[SearchHit], scores: Sequence[float]) -> list[Sear
     return [hit for _, hit in sorted(zip(scores, hits), key=lambda pair: -pair[0])]
 
 
-def document_text(hit: SearchHit) -> str:
-    """Return the text that the model scores for one item."""
+def _format_occurred_at(value: str | None, *, body: str = "") -> str:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return ""
+    date_part = cleaned[:10]
+    if date_part and re.search(rf"(?:^|\n){re.escape(date_part)}T\d{{2}}:\d{{2}}", body):
+        return ""
+    return f"{cleaned}\n"
+
+
+def _best_match_position(body: str, query: str, cluster_radius: int) -> int | None:
+    """Return the character offset of the strongest query match cluster in ``body``."""
+    if not query or not query.strip():
+        return None
+    anchors: list[int] = []
+    for identifier in query_identifiers(query):
+        anchors.extend(m.start() for m in re.finditer(re.escape(identifier), body, re.IGNORECASE))
+    content_tokens = [token for token in tokenize(query) if token not in FTS_STOPWORDS]
+    query_terms = content_tokens or tokenize(query)
+    seen_terms: set[str] = set()
+    for term in query_terms:
+        if term in seen_terms:
+            continue
+        seen_terms.add(term)
+        matches = [m.start() for m in re.finditer(re.escape(term), body, re.IGNORECASE)]
+        if not matches and len(term) >= 5:
+            # Match inflectional variants (e.g. "releases" -> "release") in dense tables.
+            stem = term[: max(4, len(term) - 2)]
+            matches = [m.start() for m in re.finditer(re.escape(stem), body, re.IGNORECASE)]
+        anchors.extend(matches)
+    if not anchors:
+        return None
+    # Sliding-window cluster selection in O(A log A).
+    anchors.sort()
+    best_pos = anchors[0]
+    best_score = -1
+    left = 0
+    right = 0
+    n = len(anchors)
+    for center_idx, pos in enumerate(anchors):
+        while right < n and anchors[right] <= pos + cluster_radius:
+            right += 1
+        while left < center_idx and anchors[left] < pos - cluster_radius:
+            left += 1
+        window_weight = right - left
+        if window_weight > best_score or (window_weight == best_score and pos > best_pos):
+            best_score = window_weight
+            best_pos = pos
+    return best_pos
+
+
+def _snap_window_start(body: str, start: int, end: int, anchor: int) -> int:
+    """Advance a mid-text window start to the next newline before ``anchor``."""
+    if start <= 0:
+        return 0
+    nl = body.find("\n", start, min(end, anchor))
+    if nl != -1 and nl + 1 < anchor:
+        return nl + 1
+    return start
+
+
+def _char_match_window(body: str, query: str, budget: int) -> str:
+    """Return a character-bounded slice of ``body`` centered on the best query match."""
+    if len(body) <= budget:
+        return body
+    best_pos = _best_match_position(body, query, budget // 2)
+    if best_pos is None or best_pos < budget // 2:
+        return body[:budget]
+    start = max(0, best_pos - budget // 2)
+    end = min(len(body), start + budget)
+    start = max(0, end - budget)
+    start = _snap_window_start(body, start, end, best_pos)
+    return body[start:end]
+
+
+def _tokenize_with_offsets(tokenizer: Any, text: str) -> tuple[int, list[tuple[int, int]]]:
+    """Return ``(token_count, char_offsets)`` for ``text`` without truncation."""
+    if not text:
+        return 0, []
+    encoded = tokenizer(
+        text,
+        add_special_tokens=False,
+        return_offsets_mapping=True,
+        truncation=False,
+    )
+    offsets = [
+        (int(span[0]), int(span[1]))
+        for span in encoded.get("offset_mapping", ())
+        if span[1] > span[0]
+    ]
+    return len(encoded["input_ids"]), offsets
+
+
+def _token_count(tokenizer: Any, text: str) -> int:
+    if not text:
+        return 0
+    encoded = tokenizer(text, add_special_tokens=False, truncation=False)
+    return len(encoded["input_ids"])
+
+
+def _token_match_window(
+    body: str,
+    query: str,
+    tokenizer: Any,
+    token_budget: int,
+) -> str:
+    """Center a long ``body`` around the strongest query match using token offsets."""
+    if token_budget <= 0 or not body:
+        return ""
+    count, offsets = _tokenize_with_offsets(tokenizer, body)
+    if count <= token_budget:
+        return body
+    if not offsets:
+        raise ValueError("tokenizer returned no offset_mapping for over-budget body")
+    window_half_chars = max(1, int(len(body) * (token_budget / count) / 2))
+    best_pos = _best_match_position(body, query, window_half_chars)
+    if best_pos is None:
+        return body
+    anchor_tok = 0
+    for index, (start_c, end_c) in enumerate(offsets):
+        if end_c > best_pos:
+            anchor_tok = index
+            break
+    else:
+        anchor_tok = len(offsets) - 1
+    tok_start = max(0, anchor_tok - token_budget // 2)
+    tok_end = min(len(offsets), tok_start + token_budget)
+    tok_start = max(0, tok_end - token_budget)
+    char_start = offsets[tok_start][0]
+    char_end = offsets[tok_end - 1][1]
+    char_start = _snap_window_start(body, char_start, char_end, best_pos)
+    return body[char_start:char_end]
+
+
+def document_text(
+    hit: SearchHit,
+    *,
+    query: str = "",
+    tokenizer: Any | None = None,
+    max_tokens: int = MODEL_MAX_LENGTH,
+    neighbor_sections: Sequence[str] = (),
+    errors: list[str] | None = None,
+) -> str:
+    """Return the text that the model scores for one item.
+
+    When ``tokenizer`` is available, long matched bodies are centered around
+    the query match using token offsets; neighbor sections are appended in note
+    order and the CrossEncoder's own ``max_length`` truncation cuts the tail.
+    """
     if hit.evidence_class == "distilled":
-        parts = [hit.title, hit.heading, hit.text]
+        header_parts = [part.strip() for part in (hit.title, hit.heading) if part and part.strip()]
+        header = "\n".join(header_parts)
+        body = (hit.text or "").strip()
+        matched_slice: str | None = None
+        if tokenizer is not None:
+            try:
+                query_tokens = _token_count(tokenizer, query) if query else 0
+                header_tokens = _token_count(tokenizer, header + "\n") if header else 0
+                body_budget = max(1, max_tokens - query_tokens - header_tokens - PAIR_SPECIAL_TOKENS)
+                matched_slice = _token_match_window(body, query, tokenizer, body_budget).strip()
+            except Exception as exc:
+                if errors is not None:
+                    errors.append(f"tokenizer window fallback: {type(exc).__name__}: {exc}")
+        if matched_slice is None:
+            header_len = len(header) + 1 if header else 0
+            body_budget = max(1, DOCUMENT_MAX_CHARACTERS - header_len)
+            matched_slice = _char_match_window(body, query, body_budget).strip()
+        assembled = "\n".join(part for part in (header, matched_slice) if part)
+        extra = [section.strip() for section in neighbor_sections if section and section.strip()]
+        if extra:
+            assembled = f"{assembled}\n\n" + "\n\n".join(extra) if assembled else "\n\n".join(extra)
+        return assembled[:DOCUMENT_MAX_CHARACTERS] if tokenizer is None else assembled
     elif "\n" in hit.text:
         # Multi-line conversation/meeting excerpt already includes speakers and title.
-        parts = [hit.text]
+        raw_body = hit.text.strip()
+        prefix = _format_occurred_at(hit.occurred_at, body=raw_body)
+        body = f"{prefix}{raw_body}"
     else:
         author = f"{hit.author_name}: " if hit.author_name else ""
-        parts = [f"{author}{hit.text}"]
-    text = "\n".join(part.strip() for part in parts if part and part.strip())
-    return text[:DOCUMENT_MAX_CHARACTERS]
+        raw_body = f"{author}{hit.text.strip()}"
+        prefix = _format_occurred_at(hit.occurred_at, body=raw_body)
+        body = f"{prefix}{raw_body}"
+    if tokenizer is not None:
+        try:
+            query_tokens = _token_count(tokenizer, query) if query else 0
+            doc_budget = max(1, max_tokens - query_tokens - PAIR_SPECIAL_TOKENS)
+            return _token_match_window(body, query, tokenizer, doc_budget)
+        except Exception as exc:
+            if errors is not None:
+                errors.append(f"tokenizer window fallback: {type(exc).__name__}: {exc}")
+    return _char_match_window(body, query, DOCUMENT_MAX_CHARACTERS)
 
 
 @dataclass(slots=True)
@@ -367,6 +595,7 @@ class RerankOutcome:
     scored: int
     pinned: int
     latency_ms: float
+    warnings: list[str] = field(default_factory=list)
 
 
 def rerank_hits(
@@ -376,6 +605,7 @@ def rerank_hits(
     *,
     depth: int,
     limit: int,
+    neighbor_sections_by_key: dict[tuple[str, str], list[str]] | None = None,
 ) -> RerankOutcome:
     """Reorder the top ``depth`` hits with ``reranker`` and cut to ``limit``.
 
@@ -394,7 +624,12 @@ def rerank_hits(
     pinned = [hit for hit in window if is_pinned(hit)]
     rest = [hit for hit in window if not is_pinned(hit)]
     free = [hit for hit in rest if not is_anchored(hit)]
-    rank_pinned = len(pinned) > 1 and not _is_bare_lookup(query)
+    distinct_pinned_notes = {
+        hit.memory_id for hit in pinned if hit.evidence_class == "distilled"
+    }
+    rank_pinned = len(pinned) > 1 and (
+        not _is_bare_lookup(query) or len(distinct_pinned_notes) > limit
+    )
     started = time.perf_counter()
     to_score: list[SearchHit] = []
     if rank_pinned:
@@ -402,9 +637,23 @@ def rerank_hits(
     if len(free) > 1:
         to_score.extend(free)
     scored = len(to_score)
+    warnings: list[str] = []
     if scored:
+        tokenizer, max_tokens = _reranker_tokenizer(reranker, errors=warnings)
+        section_map = neighbor_sections_by_key or {}
+        documents = [
+            document_text(
+                hit,
+                query=query,
+                tokenizer=tokenizer,
+                max_tokens=max_tokens,
+                neighbor_sections=section_map.get((hit.memory_id, hit.segment_id), ()),
+                errors=warnings,
+            )
+            for hit in to_score
+        ]
         scores = _checked_scores(
-            reranker.score(query, [document_text(hit) for hit in to_score]), scored
+            reranker.score(query, documents), scored
         )
         offset = 0
         if rank_pinned:
@@ -417,4 +666,11 @@ def rerank_hits(
     middle = [hit if is_anchored(hit) else next(reordered) for hit in rest]
     ranked = pinned + middle + tail
     fixed_pinned = 0 if rank_pinned else len(pinned)
-    return RerankOutcome(ranked[:limit], bool(scored), scored, fixed_pinned, latency_ms)
+    return RerankOutcome(
+        ranked[:limit],
+        bool(scored),
+        scored,
+        fixed_pinned,
+        latency_ms,
+        warnings=warnings,
+    )

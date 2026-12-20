@@ -52,17 +52,30 @@ def pin_main() -> None:
     )
     parser.add_argument("--reason", default=None, help="Optional short reason.")
     args = parser.parse_args()
-    from .feedback import record_feedback
+    from .feedback import canonicalize_slice_id, record_feedback
 
+    settings = Settings.from_env()
+    resolved_slice_id = (
+        canonicalize_slice_id(settings, args.memory_id, args.slice_id)
+        if args.slice_id
+        else None
+    )
     rollup = record_feedback(
-        Settings.from_env(),
+        settings,
         target_id=args.memory_id,
         outcome="unpin" if args.unpin else "pin",
-        slice_id=args.slice_id,
+        slice_id=resolved_slice_id,
         evidence=args.reason,
+        reason=args.reason,
         actor="user",
     )
-    print(json.dumps({"memory_id": rollup.target_id, "pinned": rollup.pinned}, indent=2))
+    payload: dict[str, object] = {
+        "memory_id": rollup.target_id,
+        "pinned": rollup.pinned,
+    }
+    if rollup.slice_id:
+        payload["slice_id"] = rollup.slice_id
+    print(json.dumps(payload, indent=2))
 
 
 def _format_bytes(count: int) -> str:

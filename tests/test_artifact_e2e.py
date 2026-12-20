@@ -287,7 +287,8 @@ def test_batch_to_distilled_markdown_recall_is_idempotent(
     assert missing_source not in recalled.evidence[0].supporting_artifact_uris
     assert any("unavailable source reference" in warning for warning in recalled.warnings)
     exact = service.recall("mem-release-control-review")
-    assert exact.intent == "exact"
+    # When raw artifacts also match, recall searches both notes and raw chat rather than dropping artifacts.
+    assert exact.evidence[0].memory_id == "mem-release-control-review"
     assert exact.evidence[0].supporting_artifact_uris == recalled.evidence[0].supporting_artifact_uris
     assert any("unavailable source reference" in warning for warning in exact.warnings)
 

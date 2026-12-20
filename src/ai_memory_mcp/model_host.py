@@ -1124,6 +1124,8 @@ class HostedReranker:
 
     def __init__(self, settings: Any, *, client: ModelHostClient | None = None) -> None:
         self.name = (getattr(settings, "reranker", "none") or "none").strip().casefold()
+        self.model_name = (getattr(settings, "reranker_model", "") or "").strip()
+        self.max_length = constants.RERANK_MODEL_MAX_TOKENS
         self.client = client or ModelHostClient(settings)
 
     def score(self, query: str, documents: list[str]) -> list[float]:

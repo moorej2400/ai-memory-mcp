@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -20,38 +19,32 @@ from typing import Any, Literal
 from .artifacts.schema import ClosingSQLiteConnection
 from .audit import file_lock
 from .config import Settings
-from .constants import (
-    FEEDBACK_MAX_POSITIVE_BOOST,
-    FEEDBACK_RELEVANCE_GATE_MIN as RELEVANCE_GATE_MIN,
-)
 from .recall_masking import reject_masked_references
 
 FeedbackOutcome = Literal[
     "used",
     "validated",
     "contradicted",
-    "superseded",
     "pin",
     "unpin",
 ]
 
 VALID_OUTCOMES = frozenset(
-    {"used", "validated", "contradicted", "superseded", "pin", "unpin"}
+    {"used", "validated", "contradicted", "pin", "unpin"}
 )
 _SELF_CITATION_RE = re.compile(
-    r"memory://|\bmem-[a-z0-9]|\[\[[^\]]+\]\]",
+    r"memory://|\[\[[^\]]+\]\]|(?<![A-Za-z0-9_./:-])\bmem-[a-z0-9][a-z0-9_-]*(?![A-Za-z0-9_./:-])",
     re.IGNORECASE,
 )
 ROLLING_DEDUP_SECONDS = 86400.0
-FEEDBACK_SUPERSEDED_PENALTY = -0.15
-FEEDBACK_CONTRADICTED_PENALTY = -0.12
+CONTRADICTION_REASON = "contradicted by external evidence"
 
 
 @dataclass(frozen=True, slots=True)
 class FeedbackRollup:
     target_id: str
     slice_id: str
-    status: str  # unconfirmed | confirmed | contradicted | superseded
+    status: str  # unconfirmed | confirmed | contradicted
     validated_episodes: int
     used_episodes: int
     contradicted_count: int
@@ -106,6 +99,7 @@ def init_feedback_db(settings: Settings) -> Path:
                 content_hash TEXT,
                 outcome TEXT NOT NULL,
                 evidence TEXT,
+                reason TEXT,
                 superseded_by TEXT,
                 actor TEXT NOT NULL DEFAULT 'agent',
                 episode_key TEXT NOT NULL
@@ -131,19 +125,23 @@ def init_feedback_db(settings: Settings) -> Path:
             );
             """
         )
+        columns = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(feedback_events)").fetchall()
+        }
+        if "reason" not in columns:
+            conn.execute("ALTER TABLE feedback_events ADD COLUMN reason TEXT")
         conn.commit()
     return path
 
 
-EVIDENCE_REQUIRED_OUTCOMES = frozenset({"validated", "contradicted", "superseded"})
+EVIDENCE_REQUIRED_OUTCOMES = frozenset({"validated", "contradicted"})
 
 
 def _validate_evidence(
     outcome: str,
     evidence: str | None,
     actor: str,
-    *,
-    superseded_by: str | None = None,
 ) -> str | None:
     cleaned = (evidence or "").strip()
     if outcome in EVIDENCE_REQUIRED_OUTCOMES:
@@ -155,12 +153,6 @@ def _validate_evidence(
             raise ValueError(
                 "Circular memory self-citation is rejected; cite external ground truth "
                 "(code path, command output, artifact:// URI, or user confirmation)."
-            )
-        successor = _wikilink_destination(superseded_by or "")
-        if successor and _same_reference(cleaned, successor):
-            raise ValueError(
-                "The superseded_by value is not evidence. Cite external ground truth "
-                "that shows the successor replaces this memory."
             )
     if outcome in {"pin", "unpin"} and actor != "user":
         raise ValueError("Only actor='user' may pin or unpin a memory.")
@@ -177,24 +169,6 @@ def _parse_event_timestamp(raw: str | None) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
-
-
-def _same_reference(evidence: str, successor: str) -> bool:
-    """Return True when the evidence text only names the successor note."""
-
-    def forms(value: str) -> set[str]:
-        cleaned = _wikilink_destination(value).strip().strip("/").casefold()
-        if not cleaned:
-            return set()
-        result = {cleaned}
-        if cleaned.endswith(".md"):
-            result.add(cleaned[:-3])
-        result.add(cleaned.rsplit("/", 1)[-1])
-        if cleaned.endswith(".md"):
-            result.add(cleaned[:-3].rsplit("/", 1)[-1])
-        return result
-
-    return bool(forms(evidence) & forms(successor))
 
 
 def count_distinct_episodes(
@@ -254,7 +228,7 @@ def _recompute_rollup(
 ) -> FeedbackRollup:
     rows = conn.execute(
         """
-        SELECT outcome, session_id, episode_key, content_hash, superseded_by, timestamp
+        SELECT outcome, session_id, episode_key, content_hash, timestamp
         FROM feedback_events
         WHERE target_id = ? AND slice_id = ?
         ORDER BY event_id ASC
@@ -267,9 +241,9 @@ def _recompute_rollup(
     contradicted_count = 0
     contradicted_active = False
     pinned = False
-    superseded_by: str | None = None
     last_content_hash: str | None = None
     last_contradicted_hash: str | None = None
+    validated_hash: str | None = None
 
     for row in rows:
         outcome = str(row["outcome"])
@@ -285,8 +259,31 @@ def _recompute_rollup(
             # it becomes the new baseline instead of clearing the contradiction.
             last_contradicted_hash = ch
         if ch:
+            if (
+                last_content_hash
+                and ch != last_content_hash
+                and _hash_kind(ch) == _hash_kind(last_content_hash)
+            ):
+                validated_counter = _EpisodeCounter()
+                validated_hash = ch
+                if (
+                    contradicted_active
+                    and last_contradicted_hash
+                    and ch != last_contradicted_hash
+                ):
+                    contradicted_active = False
+            elif validated_hash is None:
+                validated_hash = ch
             last_content_hash = ch
         if outcome == "validated":
+            if (
+                ch
+                and validated_hash
+                and ch != validated_hash
+                and _hash_kind(ch) == _hash_kind(validated_hash)
+            ):
+                validated_counter = _EpisodeCounter()
+                validated_hash = ch
             validated_counter.add(row["session_id"], row["timestamp"])
             if contradicted_active and ch and ch != last_contradicted_hash:
                 contradicted_active = False
@@ -296,8 +293,6 @@ def _recompute_rollup(
             contradicted_count += 1
             last_contradicted_hash = ch if ch else last_content_hash
             contradicted_active = True
-        elif outcome == "superseded" and row["superseded_by"]:
-            superseded_by = str(row["superseded_by"])
         elif outcome == "pin":
             pinned = True
         elif outcome == "unpin":
@@ -310,13 +305,12 @@ def _recompute_rollup(
         contradicted_active
         and last_content_hash
         and last_contradicted_hash
+        and _hash_kind(last_content_hash) == _hash_kind(last_contradicted_hash)
         and last_content_hash != last_contradicted_hash
     ):
         contradicted_active = False
 
-    if superseded_by:
-        status = "superseded"
-    elif contradicted_active:
+    if contradicted_active:
         status = "contradicted"
     elif validated_episodes > 0:
         status = "confirmed"
@@ -349,7 +343,7 @@ def _recompute_rollup(
             used_episodes,
             contradicted_count,
             1 if pinned else 0,
-            superseded_by,
+            None,
             last_content_hash,
             last_contradicted_hash,
             now_iso,
@@ -363,7 +357,7 @@ def _recompute_rollup(
         used_episodes=used_episodes,
         contradicted_count=contradicted_count,
         pinned=pinned,
-        superseded_by=superseded_by,
+        superseded_by=None,
         last_content_hash=last_content_hash,
         last_contradicted_hash=last_contradicted_hash,
         last_updated=now_iso,
@@ -382,13 +376,6 @@ def note_body_hash(body: str) -> str:
     normalized = " ".join(body.split())
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
     return f"{BODY_HASH_PREFIX}{digest}"
-
-
-def _wikilink_destination(value: str) -> str:
-    cleaned = value.strip()
-    if cleaned.startswith("[[") and cleaned.endswith("]]"):
-        cleaned = cleaned[2:-2]
-    return cleaned.split("|", 1)[0].strip().replace("\\", "/")
 
 
 def _path_candidates(value: str) -> list[str]:
@@ -456,58 +443,165 @@ def _open_current_index(settings: Settings) -> sqlite3.Connection | None:
     return conn
 
 
-def _superseding_target_exists(settings: Settings, value: str) -> bool:
-    """Return True when the successor is a real note in the index or the vault.
+def _identity_matches_document(
+    document: Any,
+    wanted_id: str,
+    paths: set[str],
+    relative: str,
+    source_id: str,
+) -> bool:
+    if document.memory_id == wanted_id:
+        return True
+    return (
+        relative.casefold() in paths
+        or f"{source_id}/{relative}".casefold() in paths
+    )
 
-    The successor must match a memory_id or a note path. A title or a file
-    stem also counts when exactly one note has it.
-    """
-    from .index import _normalized_alias
 
-    destination = _wikilink_destination(value)
-    note_part = destination.split("#", 1)[0].strip()
-    if not note_part:
-        return False
-    candidates = [
-        alias
-        for alias in (
-            _normalized_alias(candidate) for candidate in _path_candidates(note_part)
-        )
-        if alias
-    ]
+def _find_note_via_index(settings: Settings, identity: str) -> Any | None:
+    """Resolve a single note file from the SQLite index and parse it from disk."""
+    from .capture import safe_memory_path
+    from .text import parse_document
+
+    wanted_id = identity.strip()
+    if not wanted_id:
+        return None
     conn = _open_current_index(settings)
-    if conn is not None:
-        try:
-            with conn:
-                for alias in candidates:
-                    rows = conn.execute(
-                        """
-                        SELECT DISTINCT memory_id, priority
-                        FROM document_identity_aliases
-                        WHERE identity = ? COLLATE NOCASE AND priority <= 3
-                        """,
-                        (alias,),
-                    ).fetchall()
-                    if any(int(row[1]) <= 1 for row in rows):
-                        return True
-                    if len({str(row[0]) for row in rows}) == 1 and rows:
-                        return True
-        except sqlite3.Error:
-            pass
-    return _find_note_on_disk(settings, note_part) is not None
+    if conn is None:
+        return None
+
+    candidates = _path_candidates(wanted_id)
+    paths = {candidate.casefold() for candidate in candidates}
+    source_map = {source.source_id: source for source in settings.memory_sources}
+    prefixed_candidates: list[str] = []
+    for candidate in candidates:
+        norm_candidate = candidate.replace("\\", "/")
+        prefixed_candidates.append(norm_candidate)
+        for source_id in source_map:
+            prefix = f"{source_id}/"
+            if not norm_candidate.startswith(prefix):
+                prefixed_candidates.append(f"{prefix}{norm_candidate}")
+
+    row = None
+    try:
+        with conn:
+            row = conn.execute(
+                "SELECT source_id, path FROM documents WHERE memory_id = ?",
+                (wanted_id,),
+            ).fetchone()
+            if row is None and prefixed_candidates:
+                unique_paths = list(dict.fromkeys(prefixed_candidates))
+                placeholders = ", ".join("?" for _ in unique_paths)
+                row = conn.execute(
+                    f"SELECT source_id, path FROM documents "
+                    f"WHERE path COLLATE NOCASE IN ({placeholders}) LIMIT 1",
+                    unique_paths,
+                ).fetchone()
+    except sqlite3.Error:
+        return None
+
+    if row is None:
+        return None
+    source_id = str(row[0])
+    indexed_path = str(row[1])
+    source = source_map.get(source_id)
+    if source is None or not source.root.is_dir():
+        return None
+    try:
+        disk_path = safe_memory_path(
+            source.root,
+            indexed_path,
+            primary_source_id=source_id,
+        )
+    except ValueError:
+        return None
+    if not disk_path.is_file():
+        return None
+    try:
+        document = parse_document(disk_path, source.root.resolve(), source_id)
+        relative = disk_path.relative_to(source.root.resolve()).as_posix()
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if _identity_matches_document(document, wanted_id, paths, relative, source_id):
+        return document
+    return None
 
 
-def _lookup_current_content_hash(
+def _resolve_note_document(settings: Settings, identity: str) -> Any | None:
+    """Resolve a note using index-first single-file disk read, with full scan fallback."""
+    document = _find_note_via_index(settings, identity)
+    if document is not None:
+        return document
+    return _find_note_on_disk(settings, identity)
+
+
+def _canonicalize_slice_id_with_document(
+    target_id: str,
+    slice_id: str | None,
+    document: Any | None,
+) -> str:
+    clean_slice = (slice_id or "").strip()
+    if not clean_slice:
+        return ""
+    norm_target = target_id.strip()
+    if document is not None:
+        from .slices import _find_matching_slice, parse_markdown_slices
+
+        slices = parse_markdown_slices(
+            document.memory_id,
+            document.title,
+            document.body,
+            default_status=document.status,
+        )
+        matched = _find_matching_slice(slices, clean_slice)
+        if matched is not None:
+            return matched.slice_id
+    if clean_slice.startswith("#"):
+        return f"{norm_target}{clean_slice}"
+    if "#" not in clean_slice:
+        return f"{norm_target}#{clean_slice}"
+    return clean_slice
+
+
+def canonicalize_slice_id(
+    settings: Settings,
+    target_id: str,
+    slice_id: str | None,
+) -> str:
+    """Normalize a slice identifier to the canonical key used across feedback and briefings."""
+    clean_slice = (slice_id or "").strip()
+    if not clean_slice:
+        return ""
+    norm_target = target_id.strip()
+    document = _resolve_note_document(settings, norm_target)
+    return _canonicalize_slice_id_with_document(norm_target, clean_slice, document)
+
+
+def _lookup_current_content_hash_with_document(
     settings: Settings,
     target_id: str,
     slice_id: str | None = None,
+    *,
+    document: Any | None = None,
 ) -> str | None:
-    """Look up a note's or slice's current hash for edit auto-clear.
-
-    Document-level feedback uses the normalized body hash. When the index
-    does not list the note yet, the hash comes from the note on disk.
-    """
     clean_slice = (slice_id or "").strip()
+    if document is not None:
+        if clean_slice:
+            from .slices import _find_matching_slice, parse_markdown_slices
+
+            slices = parse_markdown_slices(
+                document.memory_id,
+                document.title,
+                document.body,
+                default_status=document.status,
+            )
+            matched = _find_matching_slice(slices, clean_slice)
+            if matched is None:
+                bare = clean_slice.lstrip("#")
+                selector = bare if "#" in bare else f"{document.memory_id}#{bare}"
+                matched = _find_matching_slice(slices, selector)
+            return matched.slice_sha256 if matched is not None else None
+        return note_body_hash(document.body)
     conn = _open_current_index(settings)
     if conn is not None:
         try:
@@ -536,25 +630,24 @@ def _lookup_current_content_hash(
                     return note_body_hash(str(row[0] or ""))
         except sqlite3.Error:
             pass
-    document = _find_note_on_disk(settings, target_id)
-    if document is None:
-        return None
-    if clean_slice:
-        from .slices import _find_matching_slice, parse_markdown_slices
+    return None
 
-        bare = clean_slice.lstrip("#")
-        selector = bare if "#" in bare else f"{document.memory_id}#{bare}"
-        matched = _find_matching_slice(
-            parse_markdown_slices(
-                document.memory_id,
-                document.title,
-                document.body,
-                default_status=document.status,
-            ),
-            selector,
-        )
-        return matched.slice_sha256 if matched is not None else None
-    return note_body_hash(document.body)
+
+def _lookup_current_content_hash(
+    settings: Settings,
+    target_id: str,
+    slice_id: str | None = None,
+) -> str | None:
+    """Look up a note's or slice's current hash for edit auto-clear.
+
+    Resolves the note path from the SQLite index first and parses that single
+    file from disk so pre-sync feedback hashes the latest Markdown bytes,
+    falling back to a disk scan or SQLite body only if needed.
+    """
+    document = _resolve_note_document(settings, target_id)
+    return _lookup_current_content_hash_with_document(
+        settings, target_id, slice_id=slice_id, document=document
+    )
 
 
 def record_feedback(
@@ -565,13 +658,13 @@ def record_feedback(
     slice_id: str | None = None,
     content_hash: str | None = None,
     evidence: str | None = None,
-    superseded_by: str | None = None,
+    reason: str | None = None,
     session_id: str | None = None,
     actor: str = "agent",
     now: datetime | None = None,
 ) -> FeedbackRollup:
     """Record one feedback event immediately (no memory_sync required)."""
-    reject_masked_references(target_id, slice_id, superseded_by)
+    reject_masked_references(target_id, slice_id)
     normalized_outcome = outcome.strip().casefold()
     alias_map = {"confirmed": "validated", "helpful": "used", "stale": "contradicted"}
     normalized_outcome = alias_map.get(normalized_outcome, normalized_outcome)
@@ -579,34 +672,29 @@ def record_feedback(
         raise ValueError(
             f"Unsupported outcome '{outcome}'. Expected one of {sorted(VALID_OUTCOMES)}."
         )
-    if normalized_outcome == "superseded":
-        successor = (superseded_by or "").strip()
-        if not successor:
-            raise ValueError("Outcome 'superseded' requires superseded_by.")
-        successor_note = _wikilink_destination(successor).split("#", 1)[0].strip()
-        if successor_note.casefold() == target_id.strip().casefold():
-            raise ValueError("A memory cannot be superseded by itself.")
-        if not _superseding_target_exists(settings, successor):
-            raise ValueError(
-                f"Outcome 'superseded' requires an existing successor note. "
-                f"The superseded_by value '{successor}' does not match a "
-                f"memory_id or note path."
-            )
     cleaned_evidence = _validate_evidence(
         normalized_outcome,
         evidence,
         actor,
-        superseded_by=superseded_by if normalized_outcome == "superseded" else None,
     )
+    cleaned_reason = (reason or "").strip() or None
 
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     now_iso = ts.isoformat()
     utc_day = ts.strftime("%Y-%m-%d")
     norm_target = target_id.strip()
-    norm_slice = (slice_id or "").strip()
+    clean_slice = (slice_id or "").strip()
+    resolved_doc = (
+        _resolve_note_document(settings, norm_target)
+        if (clean_slice or content_hash is None)
+        else None
+    )
+    norm_slice = _canonicalize_slice_id_with_document(
+        norm_target, slice_id, resolved_doc
+    )
     if content_hash is None:
-        content_hash = _lookup_current_content_hash(
-            settings, norm_target, slice_id=norm_slice
+        content_hash = _lookup_current_content_hash_with_document(
+            settings, norm_target, slice_id=norm_slice, document=resolved_doc
         )
     # 24-hour distinct-episode deduplication key
     episode_key = f"{utc_day}:{(session_id or '').strip() or 'default'}"
@@ -619,9 +707,9 @@ def record_feedback(
                 """
                 INSERT INTO feedback_events (
                     timestamp, utc_day, session_id, target_id, slice_id,
-                    content_hash, outcome, evidence, superseded_by, actor,
+                    content_hash, outcome, evidence, reason, superseded_by, actor,
                     episode_key
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now_iso,
@@ -632,7 +720,8 @@ def record_feedback(
                     content_hash,
                     normalized_outcome,
                     cleaned_evidence,
-                    (superseded_by or "").strip() or None,
+                    cleaned_reason,
+                    None,
                     actor,
                     episode_key,
                 ),
@@ -647,7 +736,7 @@ def record_feedback(
             "content_hash": content_hash,
             "outcome": normalized_outcome,
             "evidence": cleaned_evidence,
-            "superseded_by": (superseded_by or "").strip() or None,
+            "reason": cleaned_reason,
             "actor": actor,
             "episode_key": episode_key,
         }
@@ -685,62 +774,60 @@ def load_feedback_rollups(settings: Settings) -> dict[tuple[str, str], FeedbackR
     return result
 
 
-def compute_feedback_adjustment(
+def is_contradiction_active(
     rollup: FeedbackRollup | None,
-    *,
-    relevance_score: float,
-    current_content_hash: str | None = None,
-    enabled: bool = False,
-) -> tuple[float, list[str]]:
-    """Compute a bounded, relevance-gated ranking adjustment with edit auto-clear.
-
-    The adjustment is 0.0 unless the caller passes enabled=True. Retrieval
-    passes Settings.feedback_ranking_enabled, which is off by default.
-
-    Safety rules:
-    1. Passive recall has 0.0 weight (not stored here).
-    2. Relevance gate: positive boosts require relevance_score >= RELEVANCE_GATE_MIN (0.45).
-    3. Bounded cap: max positive boost <= 0.05 (below exact ID/phrase bonuses).
-    4. Edit auto-clear: if current_content_hash != last_contradicted_hash,
-       prior contradiction penalties automatically clear.
-    """
-    if not enabled or rollup is None:
-        return 0.0, []
-
-    reasons: list[str] = []
-    # Rule 4: Edit auto-clear for stale/contradicted penalties
-    contradicted_active = rollup.status == "contradicted"
+    current_content_hash: str | None,
+) -> bool:
+    """Return True when a contradiction rollup is still active for the current content."""
+    if rollup is None or rollup.status != "contradicted":
+        return False
     if (
-        contradicted_active
-        and current_content_hash
+        current_content_hash
         and rollup.last_contradicted_hash
+        and _hash_kind(current_content_hash) == _hash_kind(rollup.last_contradicted_hash)
         and current_content_hash != rollup.last_contradicted_hash
     ):
-        contradicted_active = False
+        return False
+    return True
 
-    if rollup.status == "superseded" and rollup.superseded_by:
-        reasons.append(f"superseded by {rollup.superseded_by}")
-        return FEEDBACK_SUPERSEDED_PENALTY, reasons
 
-    if contradicted_active:
-        reasons.append("contradicted by external evidence")
-        return FEEDBACK_CONTRADICTED_PENALTY, reasons
+def contradiction_reason(
+    rollup: FeedbackRollup | None,
+    current_content_hash: str | None,
+) -> str | None:
+    """Return the contradiction reason label when active, otherwise None."""
+    if is_contradiction_active(rollup, current_content_hash):
+        return CONTRADICTION_REASON
+    return None
 
-    # Rule 3: Relevance gate for positive boosts
-    if relevance_score < RELEVANCE_GATE_MIN:
-        return 0.0, reasons
-    gate = min(1.0, (relevance_score - RELEVANCE_GATE_MIN) / 0.30)
 
-    effective_mass = float(rollup.validated_episodes) + min(
-        1.5, 0.35 * float(rollup.used_episodes)
-    )
-    boost = 0.035 * min(1.0, math.log1p(effective_mass) / math.log(6.0))
-    if rollup.pinned:
-        boost += 0.015
-        reasons.append("pinned")
-    if rollup.validated_episodes > 0:
-        reasons.append(f"validated ({rollup.validated_episodes} episodes)")
-    return round(gate * min(FEEDBACK_MAX_POSITIVE_BOOST, boost), 6), reasons
+def resolve_feedback_rollup(
+    rollups: dict[tuple[str, str], FeedbackRollup],
+    memory_id: str,
+    slice_id: str | None = None,
+) -> FeedbackRollup | None:
+    """Resolve the most specific feedback rollup for a note or slice."""
+    norm_memory = memory_id.strip()
+    clean_slice = (slice_id or "").strip()
+    if clean_slice:
+        candidates: list[str] = [clean_slice]
+        if "#" in clean_slice:
+            short_slug = clean_slice.split("#", 1)[1].strip()
+            if short_slug:
+                candidates.extend(
+                    (short_slug, f"#{short_slug}", f"{norm_memory}#{short_slug}")
+                )
+        else:
+            candidates.extend((f"#{clean_slice}", f"{norm_memory}#{clean_slice}"))
+        seen: set[str] = set()
+        for candidate in candidates:
+            if not candidate or candidate in seen:
+                continue
+            seen.add(candidate)
+            found = rollups.get((norm_memory, candidate))
+            if found is not None:
+                return found
+    return rollups.get((norm_memory, ""))
 
 
 def offline_exposure_counts_from_audit(

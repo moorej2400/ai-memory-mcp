@@ -77,6 +77,75 @@ def slugify_heading(text: str) -> str:
     return slug or "section"
 
 
+def _sanitize_heading(raw: str) -> str:
+    """Normalize a section heading to one clean line without Markdown markers."""
+    cleaned = " ".join(raw.replace("\r", " ").replace("\n", " ").split())
+    cleaned = re.sub(r"^(?:#+|%%)\s*", "", cleaned).strip()
+    cleaned = cleaned.replace("%%", "").strip()
+    cleaned = " ".join(cleaned.split())
+    return cleaned
+
+
+def _sanitize_slice_id(raw: str, *, default_memory_id: str) -> str:
+    """Canonicalize an explicit slice_id so metadata comments round-trip verbatim."""
+    text = " ".join(raw.replace("\r", " ").replace("\n", " ").split()).strip()
+    bare = text.lstrip("#")
+    if not bare:
+        return ""
+    if "#" in bare:
+        owner, frag = bare.split("#", 1)
+        owner_clean = owner.strip()
+        frag_clean = (
+            PREFACE_SLICE_ANCHOR
+            if frag.strip() == PREFACE_SLICE_ANCHOR
+            else slugify_heading(frag)
+        )
+        return f"{owner_clean or default_memory_id}#{frag_clean}"
+    frag_clean = (
+        PREFACE_SLICE_ANCHOR
+        if bare == PREFACE_SLICE_ANCHOR
+        else slugify_heading(bare)
+    )
+    return f"{default_memory_id}#{frag_clean}"
+
+
+def _sanitize_claim(claim: str) -> str:
+    """Demote H2/H3 headings outside code fences and reject raw slice markers."""
+    lines = claim.strip().splitlines()
+    out: list[str] = []
+    in_fence_char: str | None = None
+    in_fence_len = 0
+    for line in lines:
+        fence_match = FENCE_RE.match(line)
+        if fence_match is not None:
+            marker = fence_match.group(1)
+            char = marker[0]
+            length = len(marker)
+            if in_fence_char is None:
+                in_fence_char = char
+                in_fence_len = length
+            elif (
+                char == in_fence_char
+                and length >= in_fence_len
+                and line[fence_match.end() :].strip() == ""
+            ):
+                in_fence_char = None
+                in_fence_len = 0
+            out.append(line)
+            continue
+        if in_fence_char is None:
+            if SLICE_COMMENT_RE.match(line) or re.match(r"^\s*%%\s*slice:", line):
+                raise ValueError(
+                    "Claim text cannot contain raw '%% slice:' metadata markers."
+                )
+            heading_match = HEADING_RE.match(line)
+            if heading_match is not None and len(heading_match.group(1)) in SLICE_BOUNDARY_LEVELS:
+                out.append(f"#### {heading_match.group(2).strip()}")
+                continue
+        out.append(line)
+    return "\n".join(out).strip()
+
+
 def parse_slice_comment(line: str) -> dict[str, str]:
     match = SLICE_COMMENT_RE.match(line)
     if not match:
@@ -100,8 +169,9 @@ def format_slice_comment(
     if superseded_by:
         parts.append(f"superseded_by={superseded_by}")
     if source_ref:
-        safe_ref = re.sub(r"\s+", "_", source_ref.strip())
-        parts.append(f"source={safe_ref}")
+        safe_ref = re.sub(r"\s+", "_", source_ref.replace("%%", "").strip())
+        if safe_ref:
+            parts.append(f"source={safe_ref}")
     return f"%% slice: {' '.join(parts)} %%"
 
 
@@ -419,6 +489,109 @@ def _find_unindexed_memory_id(
     return None
 
 
+def _find_existing_primary_note(
+    settings: Settings,
+    *,
+    memory_id: str,
+    title: str,
+) -> str | None:
+    """Find an existing unique primary-vault note by memory_id or title."""
+    from .capture import recent_capture_path
+    from .frontmatter import split_frontmatter
+    from .index import _eligible_markdown, current_index_path
+
+    root = settings.memory_root.resolve()
+    prefix = f"{settings.primary_source_id}/"
+    folded_title = title.strip().casefold()
+
+    recent = recent_capture_path(root, memory_id)
+    if recent is not None:
+        return recent.relative_to(root).as_posix()
+
+    index_path = current_index_path(settings, any_schema=True)
+    if index_path is not None and index_path.is_file():
+        try:
+            with sqlite3.connect(
+                index_path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=5.0,
+                factory=ClosingSQLiteConnection,
+            ) as conn:
+                conn.row_factory = sqlite3.Row
+                by_id = conn.execute(
+                    "SELECT path FROM documents WHERE source_id = ? AND memory_id = ?",
+                    (settings.primary_source_id, memory_id),
+                ).fetchall()
+                valid_id: list[str] = []
+                for row in by_id:
+                    rel = str(row["path"])
+                    rel_local = rel[len(prefix) :] if rel.startswith(prefix) else rel
+                    cand = (root / rel_local).resolve()
+                    if cand.is_file() and cand.is_relative_to(root):
+                        valid_id.append(cand.relative_to(root).as_posix())
+                if len(valid_id) == 1:
+                    return valid_id[0]
+                by_title = conn.execute(
+                    "SELECT path FROM documents WHERE source_id = ? AND lower(title) = ?",
+                    (settings.primary_source_id, folded_title),
+                ).fetchall()
+                valid_title: list[str] = []
+                for row in by_title:
+                    rel = str(row["path"])
+                    rel_local = rel[len(prefix) :] if rel.startswith(prefix) else rel
+                    cand = (root / rel_local).resolve()
+                    if cand.is_file() and cand.is_relative_to(root):
+                        valid_title.append(cand.relative_to(root).as_posix())
+                if len(valid_title) == 1:
+                    return valid_title[0]
+        except sqlite3.Error:
+            pass
+
+    if not root.is_dir():
+        return None
+    id_matches: list[str] = []
+    title_matches: list[str] = []
+    scanned = 0
+    for path in _eligible_markdown(root):
+        scanned += 1
+        if scanned > _FALLBACK_SCAN_MAX_FILES:
+            break
+        try:
+            raw = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            continue
+        header, _ = split_frontmatter(raw)
+        if header is None:
+            continue
+        try:
+            metadata = yaml.safe_load(header) or {}
+        except yaml.YAMLError:
+            continue
+        if not isinstance(metadata, dict):
+            continue
+        rel = path.relative_to(root).as_posix()
+        if str(metadata.get("memory_id") or "") == memory_id:
+            id_matches.append(rel)
+        elif str(metadata.get("title") or "").strip().casefold() == folded_title:
+            title_matches.append(rel)
+    if len(id_matches) == 1:
+        return id_matches[0]
+    if len(title_matches) == 1:
+        return title_matches[0]
+    return None
+
+
+def _doc_rollup_hash(rollup: Any, body_hash: str, doc_sha: str) -> str:
+    from .feedback import BODY_HASH_PREFIX
+
+    ref = getattr(rollup, "last_contradicted_hash", None) or getattr(
+        rollup, "last_content_hash", None
+    )
+    if isinstance(ref, str) and not ref.startswith(BODY_HASH_PREFIX):
+        return doc_sha
+    return body_hash
+
+
 def read_memory_note(
     settings: Settings,
     *,
@@ -561,6 +734,21 @@ def read_memory_note(
         line_offset=body_start,
     )
 
+    from .feedback import (
+        is_contradiction_active,
+        load_feedback_rollups,
+        note_body_hash,
+        resolve_feedback_rollup,
+    )
+
+    rollups = load_feedback_rollups(settings)
+    body_hash = note_body_hash(doc.body)
+    doc_rollup = resolve_feedback_rollup(rollups, doc.memory_id, None)
+    doc_contradicted = is_contradiction_active(
+        doc_rollup, _doc_rollup_hash(doc_rollup, body_hash, doc_sha)
+    )
+    contradiction_warning = "This memory is contradicted by external evidence."
+
     # In a note with sections, the preface is not a section. Its ID opens the
     # complete note.
     wants_preface = (slice_id or "").strip().rpartition("#")[2] == PREFACE_SLICE_ANCHOR
@@ -570,7 +758,16 @@ def read_memory_note(
             raise SliceNotFoundError(
                 f"Slice '{slice_id}' not found in '{doc.memory_id}'."
             )
-        return {
+        matched_rollup = resolve_feedback_rollup(rollups, doc.memory_id, matched.slice_id)
+        matched_hash = (
+            matched.slice_sha256
+            if matched_rollup is not None and matched_rollup.slice_id
+            else _doc_rollup_hash(matched_rollup, body_hash, doc_sha)
+        )
+        matched_contradicted = (
+            is_contradiction_active(matched_rollup, matched_hash) or doc_contradicted
+        )
+        payload: dict[str, Any] = {
             "memory_id": doc.memory_id,
             "source_id": source_id,
             "path": f"{source_id}/{rel_path}",
@@ -587,8 +784,37 @@ def read_memory_note(
             "line_end": matched.line_end,
             "content": matched.body,
         }
+        if matched_contradicted:
+            payload["contradicted"] = True
+            payload["warnings"] = [contradiction_warning]
+        return payload
 
-    return {
+    any_slice_contradicted = False
+    slice_entries: list[dict[str, Any]] = []
+    for s in slices:
+        s_rollup = resolve_feedback_rollup(rollups, doc.memory_id, s.slice_id)
+        s_is_slice_rollup = s_rollup is not None and bool(s_rollup.slice_id)
+        s_contradicted = (
+            is_contradiction_active(s_rollup, s.slice_sha256)
+            if s_is_slice_rollup
+            else False
+        )
+        if s_contradicted:
+            any_slice_contradicted = True
+        entry: dict[str, Any] = {
+            "slice_id": s.slice_id,
+            "heading": s.heading,
+            "kind": s.kind,
+            "status": s.status,
+            "line_start": s.line_start,
+            "line_end": s.line_end,
+            "slice_sha256": s.slice_sha256,
+        }
+        if s_contradicted:
+            entry["contradicted"] = True
+        slice_entries.append(entry)
+
+    full_payload: dict[str, Any] = {
         "memory_id": doc.memory_id,
         "source_id": source_id,
         "path": f"{source_id}/{rel_path}",
@@ -597,19 +823,12 @@ def read_memory_note(
         "status": doc.status,
         "doc_sha256": doc_sha,
         "content": raw,
-        "slices": [
-            {
-                "slice_id": s.slice_id,
-                "heading": s.heading,
-                "kind": s.kind,
-                "status": s.status,
-                "line_start": s.line_start,
-                "line_end": s.line_end,
-                "slice_sha256": s.slice_sha256,
-            }
-            for s in slices
-        ],
+        "slices": slice_entries,
     }
+    if doc_contradicted or any_slice_contradicted:
+        full_payload["contradicted"] = True
+        full_payload["warnings"] = [contradiction_warning]
+    return full_payload
 
 
 RememberMode = Literal["append", "replace", "supersede"]
@@ -758,7 +977,7 @@ def _remember_slice_locked(
     from . import capture as _capture
 
     clean_topic = " ".join(topic.split())
-    clean_claim = claim.strip()
+    clean_claim = _sanitize_claim(claim)
     if not clean_topic or not clean_claim:
         raise ValueError("Both topic and claim must be non-empty.")
     if kind is not None and kind not in VALID_SLICE_KINDS:
@@ -767,6 +986,10 @@ def _remember_slice_locked(
         raise ValueError(
             f"Invalid mode '{mode}'. Expected one of {sorted(VALID_REMEMBER_MODES)}."
         )
+
+    clean_heading = _sanitize_heading(heading) if heading is not None else None
+    if heading is not None and not clean_heading:
+        raise ValueError("Heading must contain visible text.")
 
     reject_masked_references(slice_id, supersedes_slice_id, relative_path)
     explicit_slice_id = (slice_id or "").strip()
@@ -792,6 +1015,12 @@ def _remember_slice_locked(
             if note["source_id"] != settings.primary_source_id:
                 raise ValueError(f"The note {note['path']} is in a read-only source.")
             relative_path = str(note["relative_path"])
+    if not relative_path:
+        existing_rel = _find_existing_primary_note(
+            settings, memory_id=f"mem-{slug}", title=clean_topic
+        )
+        if existing_rel is not None:
+            relative_path = existing_rel
     if relative_path:
         norm_rel = relative_path.strip().replace("\\", "/")
         prefix = f"{settings.primary_source_id}/"
@@ -831,18 +1060,16 @@ def _remember_slice_locked(
             )
         effective_kind = kind or "fact"
         section_heading = (
-            heading.strip()
-            if heading
+            clean_heading
+            if clean_heading
             else target_slug.replace("-", " ").title()
             if target_slug
             else clean_topic
         )
         default_slice_id = f"{memory_id}#{slugify_heading(section_heading)}"
         resolved_slice_id = (
-            explicit_slice_id
-            if "#" in bare_explicit
-            else f"{memory_id}#{target_slug}"
-            if target_slug
+            _sanitize_slice_id(explicit_slice_id, default_memory_id=memory_id)
+            if bare_explicit
             else default_slice_id
         )
         needs_header = (
@@ -943,7 +1170,7 @@ def _remember_slice_locked(
     else:
         # A heading or topic match targets the current section only. A
         # superseded or archived section keeps its old text and status.
-        wanted_slug = slugify_heading(heading if heading else clean_topic)
+        wanted_slug = slugify_heading(clean_heading if clean_heading else clean_topic)
         matched_slice = next(
             (
                 s
@@ -982,6 +1209,49 @@ def _remember_slice_locked(
             if preface_target
             else "No matching section exists, so the claim was appended as a new section."
         )
+
+    # Idempotency: a repeated identical call does not append a duplicate section.
+    if (
+        (applied_mode == "append" or (applied_mode == "replace" and mode is None))
+        and not explicit_slice_id
+        and not expected_sha256
+    ):
+        desired_heading = clean_heading if clean_heading else clean_topic
+        norm_claim = " ".join(clean_claim.split())
+        norm_evidence = (
+            re.sub(r"\s+", "_", evidence.replace("%%", "").strip())
+            if evidence is not None
+            else None
+        )
+        identical_slice = next(
+            (
+                s
+                for s in existing_slices
+                if s.status not in _INACTIVE_SLICE_STATUSES
+                and not _is_preface_slice(s)
+                and s.heading.strip().casefold() == desired_heading.casefold()
+                and " ".join(s.body.split()) == norm_claim
+                and (kind is None or s.kind == kind)
+                and (norm_evidence is None or (s.source_ref or "") == norm_evidence)
+            ),
+            None,
+        )
+        if identical_slice is not None:
+            return {
+                "path": resolved_rel_path,
+                "memory_id": memory_id,
+                "sha256": current_sha,
+                "doc_sha256": current_sha,
+                "created": False,
+                "changed": False,
+                "indexed": False,
+                "slice_id": identical_slice.slice_id,
+                "slice_sha256": identical_slice.slice_sha256,
+                "kind": identical_slice.kind,
+                "mode": applied_mode,
+                "requested_mode": requested_mode,
+                "applied": True,
+            }
 
     allowed_shas = {current_sha}
     for candidate in (matched_slice, old_slice):
@@ -1027,6 +1297,8 @@ def _remember_slice_locked(
         if kind is not None
         else base_slice.kind
         if base_slice is not None
+        else old_slice.kind
+        if old_slice is not None
         else "fact"
     )
     effective_source_ref = (
@@ -1039,12 +1311,12 @@ def _remember_slice_locked(
     effective_verified = base_slice.verified_count if base_slice is not None else 0
 
     if base_slice is not None:
-        section_heading = heading.strip() if heading else base_slice.heading
+        section_heading = clean_heading if clean_heading else base_slice.heading
         resolved_slice_id = base_slice.slice_id
     else:
         section_heading = (
-            heading.strip()
-            if heading
+            clean_heading
+            if clean_heading
             else old_slice.heading
             if old_slice is not None
             else target_slug.replace("-", " ").title()
@@ -1059,8 +1331,8 @@ def _remember_slice_locked(
             and (applied_mode != "supersede" or bool(supersedes_slice_id))
         )
         if wants_explicit:
-            resolved_slice_id = (
-                explicit_slice_id if "#" in bare_explicit else f"{memory_id}#{target_slug}"
+            resolved_slice_id = _sanitize_slice_id(
+                explicit_slice_id, default_memory_id=memory_id
             )
             if resolved_slice_id in used_ids:
                 raise ValueError(

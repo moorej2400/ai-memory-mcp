@@ -9,7 +9,8 @@ import pytest
 
 from ai_memory_mcp.config import MemorySource, Settings
 from ai_memory_mcp.feedback import (
-    compute_feedback_adjustment,
+    contradiction_reason,
+    is_contradiction_active,
     load_feedback_rollups,
     record_feedback,
 )
@@ -30,7 +31,6 @@ def _settings(
     tmp_path: Path,
     *,
     retrieval_sources: tuple[MemorySource, ...] = (),
-    feedback_ranking_enabled: bool = False,
 ) -> Settings:
     vault = tmp_path / "vault"
     vault.mkdir(parents=True, exist_ok=True)
@@ -42,7 +42,6 @@ def _settings(
         audit_logging_enabled=False,
         log_dir=tmp_path / "logs",
         retrieval_sources=retrieval_sources,
-        feedback_ranking_enabled=feedback_ranking_enabled,
     )
 
 
@@ -130,7 +129,7 @@ def test_schema_v13_short_slices_stay_separate_strip_comments_and_filter_superse
         version = conn.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()["value"]
-        assert int(version) == SCHEMA_VERSION == 18
+        assert int(version) == SCHEMA_VERSION == 19
 
         # Composite PK (memory_id, slice_id) retains BOTH notes with id=shared-custom-id
         shared_rows = conn.execute(
@@ -219,7 +218,7 @@ def test_expand_context_does_not_duplicate_adjacent_hits(tmp_path: Path) -> None
 def test_slice_level_feedback_custom_ids_duplicate_headings_and_isolated_edit_autoclear(
     tmp_path: Path,
 ) -> None:
-    settings = _settings(tmp_path, feedback_ranking_enabled=True)
+    settings = _settings(tmp_path)
     _write_note(
         settings.memory_root,
         "Notes/Multi Slice.md",
@@ -264,9 +263,9 @@ def test_slice_level_feedback_custom_ids_duplicate_headings_and_isolated_edit_au
     assert set(by_slice) == {"mem-multi#notes", "mem-multi#notes-2", "custom-alpha-slice"}
 
     # #notes (first duplicate heading) must NOT inherit #notes-2's contradiction
-    assert by_slice["mem-multi#notes"].signals.get("feedback_delta", 0.0) == 0.0
-    assert by_slice["mem-multi#notes-2"].signals.get("feedback_delta", 0.0) < 0.0
-    assert by_slice["custom-alpha-slice"].signals.get("feedback_delta", 0.0) > 0.0
+    assert "contradicted by external evidence" not in by_slice["mem-multi#notes"].reasons
+    assert "contradicted by external evidence" in by_slice["mem-multi#notes-2"].reasons
+    assert "contradicted by external evidence" not in by_slice["custom-alpha-slice"].reasons
 
     # Edit slice #notes (a DIFFERENT slice) and re-index -> #notes-2 MUST stay contradicted!
     _write_note(
@@ -291,7 +290,7 @@ def test_slice_level_feedback_custom_ids_duplicate_headings_and_isolated_edit_au
     by_slice_2 = {
         h.slice_id: h for h in packet_after_other_edit.results if h.memory_id == "mem-multi"
     }
-    assert by_slice_2["mem-multi#notes-2"].signals.get("feedback_delta", 0.0) < 0.0
+    assert "contradicted by external evidence" in by_slice_2["mem-multi#notes-2"].reasons
 
     # Now edit #notes-2 itself -> its contradiction auto-clears!
     _write_note(
@@ -318,11 +317,11 @@ def test_slice_level_feedback_custom_ids_duplicate_headings_and_isolated_edit_au
         for h in packet_after_target_edit.results
         if h.memory_id == "mem-multi"
     }
-    assert by_slice_3["mem-multi#notes-2"].signals.get("feedback_delta", 0.0) >= 0.0
+    assert "contradicted by external evidence" not in by_slice_3["mem-multi#notes-2"].reasons
 
 
-def test_feedback_superseded_redirects_to_active_successor(tmp_path: Path) -> None:
-    settings = _settings(tmp_path, feedback_ranking_enabled=True)
+def test_feedback_superseded_outcome_is_rejected(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
     _write_note(
         settings.memory_root,
         "Notes/Old Guidance.md",
@@ -330,31 +329,16 @@ def test_feedback_superseded_redirects_to_active_successor(tmp_path: Path) -> No
         title="Old Guidance",
         body="Summary of legacy guidance.\n\n## Policy\nLegacy velvet token expiry is 12 hours.\n",
     )
-    _write_note(
-        settings.memory_root,
-        "Notes/New Guidance.md",
-        memory_id="mem-new-guide",
-        title="New Guidance",
-        body="Summary of modern guidance.\n\n## Policy\nModern session lifecycle uses rotating short-lived credentials.\n",
-    )
     build_index(settings, force=True)
-    build_memory_graph(settings, settings.state_dir)
 
-    # Mark superseded via memory_feedback ONLY (no frontmatter edit or sync needed!)
-    rollup = record_feedback(
-        settings,
-        target_id="mem-old-guide",
-        outcome="superseded",
-        superseded_by="mem-new-guide",
-        evidence="docs/changelog.md:3",
-    )
-    assert rollup.status == "superseded"
-
-    packet = RetrievalEngine(settings).search("Legacy velvet token expiry 12 hours", limit=5)
-    assert packet.results
-    assert packet.results[0].memory_id == "mem-new-guide"
-    assert "redirected from superseded note" in packet.results[0].reasons
-    assert all(h.memory_id != "mem-old-guide" for h in packet.results)
+    # Markdown frontmatter and slices are the sole authority for supersession.
+    with pytest.raises(ValueError, match="Unsupported outcome"):
+        record_feedback(
+            settings,
+            target_id="mem-old-guide",
+            outcome="superseded",
+            evidence="docs/changelog.md:3",
+        )
 
 
 def test_read_memory_note_security_bom_leading_hash_and_slice_not_found(
@@ -639,7 +623,7 @@ def test_memory_feedback_mcp_evidence_gate_self_citation_rolling_24h_batch_and_s
                 reason="looks good",
             )
 
-    # 2. The MCP tool cannot pin or unpin, even with actor='user'. Only the
+    # 2. The MCP tool cannot pin or unpin. Only the
     # ai-memory-pin CLI (a user path) can pin.
     for pin_signal in ("pin", "unpin"):
         with pytest.raises(ValueError, match="ai-memory-pin"):
@@ -647,7 +631,6 @@ def test_memory_feedback_mcp_evidence_gate_self_citation_rolling_24h_batch_and_s
                 memory_id="mem-auth-svc",
                 signal=pin_signal,
                 reason="core runbook",
-                actor="user",
             )
     with pytest.raises(ValueError, match="actor='user'"):
         record_feedback(settings, target_id="mem-auth-svc", outcome="pin")
@@ -778,12 +761,6 @@ def test_memory_feedback_mcp_evidence_gate_self_citation_rolling_24h_batch_and_s
         now=t4 + timedelta(days=4),
     )
     assert recovered.status == "confirmed"
-    delta, reasons = compute_feedback_adjustment(
-        recovered,
-        relevance_score=0.80,
-        current_content_hash=recovered.last_content_hash,
-        enabled=True,
-    )
-    assert delta > 0.0
-    assert "contradicted by external evidence" not in reasons
+    assert is_contradiction_active(recovered, recovered.last_content_hash) is False
+    assert contradiction_reason(recovered, recovered.last_content_hash) is None
     assert load_feedback_rollups(settings)[("mem-billing-svc", "")].status == "confirmed"

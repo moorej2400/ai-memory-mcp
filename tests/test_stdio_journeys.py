@@ -7,6 +7,7 @@ between two tools that a test of one function cannot find.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -32,7 +33,12 @@ def journey(settings: Settings, steps: Callable[[Call], Awaitable[None]]) -> Non
                 result = await session.call_tool(tool, arguments)
                 if result.isError:
                     return {"error": result.content[0].text}
-                data = result.structuredContent or {}
+                if result.structuredContent is not None:
+                    data = result.structuredContent
+                elif result.content:
+                    data = json.loads(result.content[0].text)
+                else:
+                    data = {}
                 return data["result"] if set(data) == {"result"} else data
 
             await steps(call)

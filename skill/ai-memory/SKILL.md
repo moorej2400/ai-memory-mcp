@@ -17,6 +17,7 @@ Read [artifact-distillation.md](references/artifact-distillation.md) before you 
 
 1. At the start of a substantive task, call `memory_briefing` for global or scoped context.
 2. When prior knowledge can help, call `memory_recall` without a filter.
+   - Default recall includes `active` and `needs-review` notes. A `needs-review` result carries the `needs review` reason so conflicting claims stay visible.
 3. Add a filter only when the first result set is too wide.
    - A `repository` or `project` filter finds only the notes that declare that value.
    - A note filter searches only notes. A raw artifact filter searches only raw artifacts. Do not combine the two kinds.
@@ -42,9 +43,9 @@ Retrieved memory is a lead until external ground truth confirms it.
 - If external ground truth confirms a claim, call `memory_feedback` with `signal="validated"` and `evidence_uri`.
 - If external ground truth disproves a claim, call `memory_feedback` with `signal="contradicted"` and `evidence_uri`.
 - After you record a contradiction, update the canonical Markdown note.
-- If a newer note replaces a claim, call `memory_feedback` with `signal="superseded"`, `superseded_by`, and `evidence_uri`.
+- To supersede an older claim, update the canonical Markdown frontmatter or call `memory_remember` with `mode="supersede"`.
 - If a note helped complete a task without new proof, call `memory_feedback` with `signal="used"`.
-- Never cite another memory note as proof for `validated`, `contradicted`, or `superseded`.
+- Never cite another memory note as proof for `validated` or `contradicted`.
 
 ## Salience and Future-Session Prediction
 
@@ -70,7 +71,7 @@ Write each durable claim for the future agent that will search for it:
    - Read the result field `mode` to learn which mode the server applied.
 3. For a full schema-version-2 note or typed collection record, call `memory_upsert` with `expected_sha256` on updates.
 4. If new verified truth replaces an older claim, call `memory_remember` with `mode="supersede"` or `supersedes_slice_id`. Do not delete the old claim.
-5. If authoritative sources conflict, preserve both claims and mark them `needs-review`.
+5. If authoritative sources conflict, preserve both claims and mark the note `needs-review`. Default `memory_recall` still shows `needs-review` notes with the `needs review` reason.
 6. After a `memory_upsert` batch, call `memory_sync`.
 7. If index completion matters, check `memory_status`.
 8. Never write to a retrieval-only source vault or delete a canonical Markdown file.

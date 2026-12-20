@@ -462,7 +462,7 @@ MIGRATION_1_STATEMENTS = (
         external_id,
         content='artifacts',
         content_rowid='rowid',
-        tokenize='unicode61 remove_diacritics 2 tokenchars ''_-:/#'''
+        tokenize='unicode61 remove_diacritics 2 tokenchars ''_-:/#+'''
     )
     """,
     """

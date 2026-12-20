@@ -25,7 +25,7 @@ Safety model for `--apply`:
   * Rollback restores a file only if it still has the sha256 that dream wrote.
     A file that changed after the run is a reported conflict and stays as is.
   * Dream never deletes a file. Rollback moves created files to
-    `Archive/RolledBack/<run_id>/`.
+    `<state>/dream-runs/<run_id>/rolled-back/`.
 """
 
 from __future__ import annotations
@@ -48,7 +48,6 @@ from .artifacts.distillation import (
     mark_no_durable_memory,
 )
 from .artifacts.schema import connect_artifact_db
-from .artifacts.identity import parse_artifact_uri
 from .briefing import (
     generate_global_memory_index,
     generate_scoped_briefing,
@@ -58,12 +57,16 @@ from .briefing import (
 from .config import Settings
 from .feedback import (
     FeedbackRollup,
+    is_contradiction_active,
     load_feedback_rollups,
+    note_body_hash,
     offline_exposure_counts_from_audit,
 )
+from .frontmatter import split_frontmatter
 from .index import _eligible_markdown
 from .intake import inspect_markdown, inspect_vault
 from .service import MemoryService
+from .slices import parse_markdown_slices
 from .text import parse_document
 
 _PLACEHOLDER_MARKERS = (
@@ -492,8 +495,8 @@ def _atomic_write_bytes(target: Path, data: bytes, run_id: str) -> None:
     os.replace(temporary, target)
 
 
-def _archive_destination(root: Path, run_id: str, rel: str) -> Path:
-    base = root / "Archive" / "RolledBack" / run_id / rel
+def _archive_destination(run_dir: Path, rel: str) -> Path:
+    base = run_dir / "rolled-back" / rel
     if not base.exists():
         return base
     counter = 2
@@ -502,6 +505,81 @@ def _archive_destination(root: Path, run_id: str, rel: str) -> Path:
         if not candidate.exists():
             return candidate
         counter += 1
+
+
+def _mark_markdown_archived(raw_bytes: bytes) -> bytes:
+    """Set frontmatter `status: archived` on a demoted Markdown note."""
+    text = raw_bytes.decode("utf-8-sig")
+    has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+    header, body = split_frontmatter(text)
+    if header is not None:
+        lines = header.splitlines()
+        replaced = False
+        for idx, line in enumerate(lines):
+            if re.match(r"^status\s*:", line):
+                lines[idx] = "status: archived"
+                replaced = True
+                break
+        if not replaced:
+            lines.append("status: archived")
+        updated_text = "---\n" + "\n".join(lines) + "\n---\n\n" + body
+    else:
+        updated_text = "---\nstatus: archived\n---\n\n" + text
+    encoded = updated_text.encode("utf-8")
+    return (b"\xef\xbb\xbf" + encoded) if has_bom else encoded
+
+
+def _format_contradicted_target(rollup: FeedbackRollup) -> str:
+    if not rollup.slice_id:
+        return rollup.target_id
+    if "#" in rollup.slice_id:
+        return rollup.slice_id
+    return f"{rollup.target_id}#{rollup.slice_id}"
+
+
+def _active_contradicted_targets(
+    root: Path,
+    source_id: str,
+    rollups: dict[tuple[str, str], FeedbackRollup],
+) -> list[str]:
+    """Return sorted target labels whose contradictions are still active on disk."""
+    docs_by_id: dict[str, tuple[str, dict[str, str]]] = {}
+    if root.is_dir():
+        for path in _eligible_markdown(root):
+            try:
+                doc = parse_document(path, root, source_id=source_id)
+            except Exception:
+                continue
+            body_hash = note_body_hash(doc.body)
+            slice_hashes: dict[str, str] = {}
+            for item in parse_markdown_slices(
+                doc.memory_id, doc.title, doc.body, default_status=doc.status
+            ):
+                slice_hashes[item.slice_id] = item.slice_sha256
+                if "#" in item.slice_id:
+                    slug = item.slice_id.split("#", 1)[1]
+                    if slug:
+                        slice_hashes.setdefault(slug, item.slice_sha256)
+                        slice_hashes.setdefault(f"#{slug}", item.slice_sha256)
+            docs_by_id[doc.memory_id] = (body_hash, slice_hashes)
+
+    active_targets: set[str] = set()
+    for rollup in rollups.values():
+        if rollup.status != "contradicted":
+            continue
+        doc_info = docs_by_id.get(rollup.target_id)
+        if doc_info is None:
+            continue
+        body_hash, slice_hashes = doc_info
+        if rollup.slice_id:
+            current_hash = slice_hashes.get(rollup.slice_id)
+            if current_hash is None:
+                continue
+        else:
+            current_hash = body_hash
+        if is_contradiction_active(rollup, current_hash):
+            active_targets.add(_format_contradicted_target(rollup))
+    return sorted(active_targets)
 
 
 class _DreamConflict(RuntimeError):
@@ -520,10 +598,12 @@ class _PlannedDemotion:
     rel: str
     demoted_rel: str
     before_sha256: str
+    archived_content: bytes
 
 
 def _rollback_file_entry(
     root: Path,
+    run_dir: Path,
     backup_dir: Path,
     run_id: str,
     item: dict[str, Any],
@@ -556,12 +636,13 @@ def _rollback_file_entry(
             return "skipped", rel
         if current != dream_sha:
             return "conflict", f"{rel}: changed after the dream run"
-        archived = _archive_destination(root, run_id, rel)
+        archived = _archive_destination(run_dir, rel)
         archived.parent.mkdir(parents=True, exist_ok=True)
         os.replace(orig, archived)
         return "restored", rel
     if action == "demoted":
-        demoted = root / str(item.get("demoted") or "")
+        demoted_rel = str(item.get("demoted") or "")
+        demoted = root / demoted_rel
         orig_sha = _sha256_file(orig)
         demoted_sha = _sha256_file(demoted)
         if orig_sha is not None:
@@ -570,8 +651,13 @@ def _rollback_file_entry(
             return "conflict", f"{rel}: a file exists at the original path"
         if demoted_sha != dream_sha:
             return "conflict", f"{rel}: demoted copy is missing or changed"
-        orig.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(demoted, orig)
+        bkp = backup_dir / str(item.get("backup") or rel)
+        if _sha256_file(bkp) != before_sha:
+            return "conflict", f"{rel}: backup copy is missing or damaged"
+        _atomic_write_bytes(orig, bkp.read_bytes(), run_id)
+        archived = _archive_destination(run_dir, demoted_rel)
+        archived.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(demoted, archived)
         return "restored", rel
     return "conflict", f"{rel}: unknown manifest action {action!r}"
 
@@ -591,7 +677,7 @@ def _rollback_entries(
                 outcome, detail = _undo_no_durable_memory_mark(settings, item)
             else:
                 outcome, detail = _rollback_file_entry(
-                    settings.memory_root, backup_dir, run_id, item
+                    settings.memory_root, run_dir, backup_dir, run_id, item
                 )
         except Exception as exc:  # report and continue with other entries
             outcome, detail = "conflict", f"{item.get('original') or item.get('artifact_id')}: {exc}"
@@ -712,10 +798,10 @@ def run_dream(
     )
     report.stage1_transcripts_scanned = scanned_count
     report.stage1_substantive_turns = substantive_turns
-    report.stage1_contradicted_targets = sorted(
-        f"{r.target_id}#{r.slice_id}" if r.slice_id else r.target_id
-        for r in rollups.values()
-        if r.status == "contradicted"
+    report.stage1_contradicted_targets = _active_contradicted_targets(
+        root,
+        settings.primary_source_id,
+        rollups,
     )
     empty_artifacts = _find_empty_pending_artifacts(settings)
     report.stage2_empty_artifacts_marked = len(empty_artifacts)
@@ -756,16 +842,21 @@ def run_dream(
             reserved: set[str] = set()
             for src in placeholder_paths:
                 rel = src.relative_to(root).as_posix()
-                src_sha = _sha256_file(src)
-                if src_sha is None:
+                try:
+                    raw_bytes = src.read_bytes()
+                except OSError:
                     continue
+                src_sha = _sha256_bytes(raw_bytes)
                 dst = _unique_demoted_destination(demoted_root, rel, run_id)
                 dst_rel = dst.relative_to(root).as_posix()
                 if dst_rel in reserved:
                     report.errors.append(f"plan:{rel}: demotion target collides")
                     continue
                 reserved.add(dst_rel)
-                demotions.append(_PlannedDemotion(rel, dst_rel, src_sha))
+                archived_bytes = _mark_markdown_archived(raw_bytes)
+                demotions.append(
+                    _PlannedDemotion(rel, dst_rel, src_sha, archived_bytes)
+                )
                 report.stage3_demoted_files.append(rel)
     except Exception as exc:
         report.ok = False
@@ -887,6 +978,7 @@ def run_dream(
             bkp.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, bkp)
             report.stage5_backup_dir = str(backup_dir)
+            dream_sha = _sha256_bytes(demotion.archived_content)
             manifest.append(
                 {
                     "action": "demoted",
@@ -894,12 +986,13 @@ def run_dream(
                     "demoted": demotion.demoted_rel,
                     "backup": demotion.rel,
                     "before_sha256": demotion.before_sha256,
-                    "dream_sha256": demotion.before_sha256,
+                    "dream_sha256": dream_sha,
                 }
             )
             _persist_manifest()
             dst.parent.mkdir(parents=True, exist_ok=True)
             os.replace(src, dst)
+            _atomic_write_bytes(dst, demotion.archived_content, run_id)
     except Exception as exc:
         report.ok = False
         if isinstance(exc, _DreamConflict):

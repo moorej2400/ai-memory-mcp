@@ -178,9 +178,11 @@ def test_a_note_with_only_superseded_sections_does_not_answer(service: MemorySer
     assert "Gone text" not in response.model_dump_json()
 
 
-def test_the_relationship_route_shows_no_superseded_section(service: MemoryService) -> None:
+def test_relationship_phrasing_uses_normal_search_without_superseded_sections(
+    service: MemoryService,
+) -> None:
     response = service.recall("relationship between Relay notes and Pilot notes")
-    assert response.intent == "relationship"
+    assert response.intent == "search"
     assert all("earlier drain window" not in item.text for item in response.evidence)
 
 

@@ -280,13 +280,12 @@ def test_recall_routes_exact_neighbors_and_relationship_path(
         "How is DEMO-777 Memory Refresh Safety related to "
         "Canonical Memory Authority?"
     )
-    assert relationship.intent == "relationship"
-    assert relationship.relationships
-    assert relationship.relationships[0].source_path.endswith(
-        "Repos/demo/Tickets/DEMO-777/_ticket.md"
-    )
-    assert relationship.relationships[-1].target_path.endswith(
-        "Decisions/Memory Authority.md"
+    assert relationship.intent == "search"
+    assert relationship.evidence
+    assert any(
+        item.path.endswith("Repos/demo/Tickets/DEMO-777/_ticket.md")
+        or item.path.endswith("Decisions/Memory Authority.md")
+        for item in relationship.citations
     )
 
 

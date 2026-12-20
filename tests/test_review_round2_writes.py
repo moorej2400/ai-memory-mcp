@@ -136,64 +136,30 @@ def _two_notes(settings: Settings) -> None:
     )
 
 
-def test_superseded_feedback_requires_evidence(tmp_path: Path) -> None:
+def test_superseded_feedback_is_rejected_in_favor_of_markdown(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     _two_notes(settings)
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="superseded"):
         record_feedback(
             settings,
             target_id="mem-deploy",
             outcome="superseded",
-            superseded_by="mem-new-guide",
-            evidence=None,
+            evidence="deploy/README.md:12 lists the new steps",
         )
-    # The successor reference itself is not evidence.
-    for circular in ("mem-new-guide", "Notes/New Guide.md", "[[New Guide]]"):
-        with pytest.raises(ValueError):
-            record_feedback(
-                settings,
-                target_id="mem-deploy",
-                outcome="superseded",
-                superseded_by="Notes/New Guide.md",
-                evidence=circular,
-            )
     assert ("mem-deploy", "") not in load_feedback_rollups(settings)
-    rollup = record_feedback(
-        settings,
-        target_id="mem-deploy",
-        outcome="superseded",
-        superseded_by="mem-new-guide",
-        evidence="deploy/README.md:12 lists the new steps",
-    )
-    assert rollup.status == "superseded"
 
 
-def test_mcp_superseded_feedback_requires_evidence_uri(tmp_path: Path) -> None:
+def test_mcp_superseded_feedback_is_rejected(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     _two_notes(settings)
     fb_tool = create_server(settings)._tool_manager._tools["memory_feedback"].fn
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="superseded"):
         fb_tool(
             memory_id="mem-deploy",
             signal="superseded",
-            reason="a newer guide exists",
-            superseded_by="mem-new-guide",
-        )
-    # evidence_uri is not reused as the successor.
-    with pytest.raises(ValueError, match="superseded_by"):
-        fb_tool(
-            memory_id="mem-deploy",
-            signal="superseded",
-            evidence_uri="mem-new-guide",
+            evidence_uri="deploy/README.md:12",
         )
     assert ("mem-deploy", "") not in load_feedback_rollups(settings)
-    result = fb_tool(
-        memory_id="mem-deploy",
-        signal="superseded",
-        superseded_by="mem-new-guide",
-        evidence_uri="deploy/README.md:12",
-    )
-    assert result["status"] == "superseded"
 
 
 # --- Finding 10: heading match ignores superseded slices ----------------------

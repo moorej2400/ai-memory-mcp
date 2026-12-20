@@ -82,7 +82,7 @@ def test_rerank_bonus_needs_the_whole_identifier() -> None:
     ("query", "longer", "same"),
     (
         ("EX-12", "Set EX-12_debug now.", "Set EX-12 now."),
-        ("v2.3", "Ship v2.3_beta now.", "Ship v2.3 now."),
+        ('"v2.3"', "Ship v2.3_beta now.", "Ship v2.3 now."),
         ("PR #42", "Merge PR #42beta now.", "Merge PR #42 now."),
     ),
 )
@@ -154,7 +154,6 @@ def test_a_quoted_identifier_matches_only_as_a_phrase_in_a_note(query: str, exac
 @pytest.mark.parametrize(
     ("query", "longer", "same"),
     (
-        ("PR 42", "PR 420 is ready.", "PR 42 is ready."),
         ('"PR 42"', "PR 420 is ready.", "PR 42 is ready."),
         ('"PR 42"', "merged PR 42beta", "merged PR 42."),
         ('"release v2.3"', "release v2.30; cancel v2.3", "release v2.3; cancel v2.30"),
@@ -187,9 +186,11 @@ def test_a_phrase_matches_only_at_identifier_boundaries(
     assert _raw_exact_reason(f'"{phrase}"', hits[1]) is not None
 
 
-def test_a_plain_phrase_stays_a_substring_match() -> None:
+def test_a_plain_phrase_requires_whole_word_boundaries() -> None:
     from ai_memory_mcp.text import phrase_in
 
-    assert phrase_in("retry budget", "the retry budgets")
+    assert not phrase_in("retry budget", "the retry budgets")
+    assert phrase_in("retry budget", "the retry budget is fixed")
+    assert not phrase_in("port", "how to export csv")
     assert phrase_in("src/a.py", "open ./src/a.py now")
     assert not phrase_in("src/a.py", "open x/src/a.py now")

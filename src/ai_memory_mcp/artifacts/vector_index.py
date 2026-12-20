@@ -466,13 +466,21 @@ def _load_records(
         record_ids: set[str] | None = None
         if previous_counter is not None and previous_counter != change_counter:
             journal_rows = connection.execute(
-                "SELECT artifact_id, affected_parent_id "
+                "SELECT artifact_id, affected_parent_id, operation "
                 "FROM artifact_change_journal "
                 "WHERE revision > ? AND revision <= ? "
                 "ORDER BY revision, ordinal",
                 (previous_counter, change_counter),
             ).fetchall()
-            if journal_rows:
+            has_redaction = any(
+                str(row["operation"]) == "redact" for row in journal_rows
+            )
+            if has_redaction:
+                # Redaction must scrub redacted text from active immutable
+                # segments rather than hiding it behind a delta tombstone.
+                selected_anchors = None
+                record_ids = None
+            elif journal_rows:
                 changed_ids = {str(row["artifact_id"]) for row in journal_rows}
                 affected_ids = {
                     str(row["affected_parent_id"]) for row in journal_rows
@@ -1228,6 +1236,26 @@ def _compacted_prefix(settings: Settings, segments: list[Path]) -> list[Path]:
     return segments
 
 
+def _invalidate_compaction_cache(settings: Settings) -> None:
+    """Clear cached compaction references when rebuilding a clean base segment."""
+    from ai_memory_mcp.generation import _publish_json
+
+    cache_path = settings.state_dir / "artifact-compaction.json"
+    if not cache_path.is_file():
+        return
+    with file_lock(
+        settings.state_dir / "generation-retention.lock",
+        settings.index_lock_timeout_seconds,
+    ):
+        _publish_json(
+            cache_path,
+            {
+                "source_segments": [],
+                "compacted_segment": None,
+            },
+        )
+
+
 def _compact_segments(settings: Settings, snapshot: Path) -> list[Path]:
     from ai_memory_mcp.generation import _publish_json
 
@@ -1454,7 +1482,10 @@ def build_artifact_vector_index(
                         binding.name: binding
                         for binding in _manifest_segment_bindings(manifest_reader)
                     }
-        segments = _compacted_prefix(settings, segments)
+        if reuse_snapshot:
+            segments = _compacted_prefix(settings, segments)
+        else:
+            _invalidate_compaction_cache(settings)
         if len(segments) >= MAX_SEGMENT_FANOUT:
             segments = _compact_segments(settings, current)
         publication_mode = "immutable-delta" if reuse_snapshot else "immutable-base"

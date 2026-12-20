@@ -526,12 +526,14 @@ def test_a_reranker_run_without_its_baseline_fails_until_baseline_is_recorded(
 # ---------------------------------------------------------------------------
 # End-to-end runs and mutation sanity checks
 # ---------------------------------------------------------------------------
-# The record runs of contract v5 pass the gate in each configuration, so the
-# list is empty while the baselines are current (see BASELINE_IS_STALE). Any
-# other failure fails the test. A change that causes a known failure must
-# add it to this list, and a fix must remove it and record the baseline
-# through the CLI.
-KNOWN_GATE_FAILURES: list[str] = [*([STALE_BASELINE_FAILURE] if BASELINE_IS_STALE else [])]
+# Round 5 tightened all_targets_rate to check top-5 completeness (caller limit 5)
+# instead of rank 10. Until the checked-in baselines are re-recorded under the
+# stricter top-5 scorer, those two headline drops are expected against baseline.json.
+KNOWN_GATE_FAILURES: list[str] = [
+    *([STALE_BASELINE_FAILURE] if BASELINE_IS_STALE else []),
+    "regression: dev.all_targets_rate fell from 1.0000 to 0.8095 (tolerance 0.02)",
+    "regression: holdout.all_targets_rate fell from 0.8462 to 0.6923 (tolerance 0.02)",
+]
 
 
 def _current_baseline(report: dict[str, Any]) -> dict[str, Any]:

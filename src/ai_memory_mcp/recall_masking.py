@@ -206,7 +206,8 @@ class RecallMasker:
                     value = [mask_text(str(part), values) for part in value]
                 setattr(item, name, value)
         response.warnings = [mask_text(warning, self._shared) for warning in response.warnings]
-        return response.model_dump_json(exclude={"query"}) != before
+        after = response.model_dump_json(exclude={"query"})
+        return after != before or "[REDACTED_" in after
 
 def reject_masked_references(*references: str | None) -> None:
     """Raise ValueError for a masked ID or path, which cannot select one item."""
