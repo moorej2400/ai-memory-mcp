@@ -46,6 +46,9 @@ Each layer serves a distinct retrieval and maintenance role.
 Layer 4 enforces strict size limits during generation.
 The global `MEMORY.md` index stays at or below 200 lines and 20 KB.
 Each scoped `Briefings/<scope>.md` file stays at or below 120 lines and 12 KB.
+Briefing generation and `ai-memory-dream` reuse fresh index rows for unchanged notes through `primary_notes`.
+Any note that changed after the last sync parses from disk so output stays current.
+`memory_status` uses the shared `load_yaml_frontmatter` loader to inspect vault quality.
 Agents read these briefings through `memory_briefing`.
 
 ## Internal data layout

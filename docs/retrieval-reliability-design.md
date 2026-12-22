@@ -238,6 +238,8 @@ Stage timings and processed-record counters distinguish slow progress from liven
 Generation publication performs full integrity checks once.
 Normal recall checks generation identity and indexed change markers without walking every Markdown file or hashing the full graph.
 Background reconciliation detects missed filesystem changes.
+Server processes with the same source and hidden-path configuration share one hashed freshness marker (`markdown-freshness-<hash>.json`) and lock.
+Each server reconciles every 2 seconds, and at most one process per configuration scans the vault during each 2-second interval.
 Freshness state records the last reconciliation and known change backlog.
 
 ANN evaluation compares candidate recall with exact vector search on the same embeddings and scope filters.
@@ -256,8 +258,12 @@ The manifest binds each segment to its size and SHA-256.
 Readers validate each unchanged segment once per process.
 Queries consult at most eight segments.
 Background compaction starts at four segments and copies at most 512 rows per block.
-Compaction has a 120-second work budget and a 20-million-row limit.
-The next publication uses the compacted prefix and retains newer deltas.
+When the base segment is at least 16 MiB, tiered compaction merges smaller delta segments together instead of rewriting the base.
+Compaction rewrites a larger preceding tier when the newer tail reaches 25% of that tier's size or replaces 25% of base anchors.
+Compaction also rewrites any segment that is at least 7 days old when a newer segment replaces or deletes at least one of its rows.
+Compaction has a work budget of at least 120 seconds (scaled for multi-GiB full rewrites) and a 20-million-row limit.
+The compaction lock wait time is at least as long as the compaction work budget.
+The next publication replaces the compacted segment range and retains newer deltas.
 At eight segments, publication requires successful compaction before another delta.
 An indexed source-order table supports bounded predecessor and successor lookups.
 Intake updates this derived table in the canonical transaction.

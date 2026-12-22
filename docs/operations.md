@@ -469,6 +469,16 @@ A generation from before a redaction never survives in any retention slot.
 If a recall lease pins a pre-redaction generation during a redaction sync, that copy stays until the lease ends.
 After the lease ends, the next sync or `ai-memory-prune-generations --apply` removes that copy.
 
+Tiered compaction merges small delta segments together while keeping a large base segment unchanged.
+Recall hides deleted and edited rows immediately through newer segment tombstones.
+Compaction rewrites the base segment when delta segments reach 25% of the base size or replace 25% of base anchors.
+Compaction also rewrites any segment that is at least 7 days old when a newer segment replaces or deletes at least one of its rows.
+Deleted or edited text leaves active segment files at the first merge after 7 days.
+A merge runs only when new chat changes arrive.
+An append to an older conversation replaces that conversation anchor, so expect a full base rewrite about once each week.
+Older dated index copies can still hold pre-rewrite segments until retention removes those copies.
+Redaction still rebuilds the base immediately and removes redacted text from every active file at the next sync.
+
 After each successful publication, sync permanently deletes other unreferenced derived index files.
 Sync deletes derived files in the index directory and in any legacy `retired-generations` directory.
 Sync runs validation and deletion outside the retention lock so recall queries do not wait.

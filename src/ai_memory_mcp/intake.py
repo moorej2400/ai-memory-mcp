@@ -10,6 +10,7 @@ from typing import Any, Iterable
 import yaml
 
 from .frontmatter import split_frontmatter
+from .text import load_yaml_frontmatter
 from .wikilinks import (
     identity_keys,
     related_values,
@@ -48,7 +49,7 @@ def parse_markdown(raw: str) -> tuple[dict[str, Any], str, str | None]:
     if header is None:
         return {}, raw, "The YAML frontmatter is incomplete."
     try:
-        metadata = yaml.safe_load(header) or {}
+        metadata = load_yaml_frontmatter(header) or {}
     except yaml.YAMLError as exc:
         return {}, body, f"The YAML frontmatter is invalid: {exc}"
     if not isinstance(metadata, dict):

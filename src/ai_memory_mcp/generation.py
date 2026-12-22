@@ -176,6 +176,7 @@ def _is_known_non_derived_state_entry(entry: Path) -> bool:
         or name.startswith(".generation-lease-")
         or (name.startswith(".generation-") and name.endswith(".partial"))
         or (name.startswith("sync-job-") and name.endswith(".json"))
+        or (name.startswith("markdown-freshness-") and name.endswith(".json"))
     )
 
 

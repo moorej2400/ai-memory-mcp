@@ -39,6 +39,11 @@ from .search import MAX_EXACT_REPEAT_COPIES, MAX_EXACT_REPEAT_SCAN, _bounded_sea
 ARTIFACT_VECTOR_SCHEMA_VERSION = 7
 MAX_SEGMENT_FANOUT = 8
 COMPACTION_THRESHOLD = 4
+COMPACTION_BASE_REWRITE_RATIO = 0.25
+COMPACTION_MIN_BASE_BYTES = 16 * 1024 * 1024
+COMPACTION_BASE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+COMPACTION_MIN_BUDGET_SECONDS = 120.0
+COMPACTION_BYTES_PER_SECOND = 8 * 1024 * 1024
 COMPACTION_BLOCK_ROWS = 512
 _COMPACTION_THREADS: dict[str, threading.Thread] = {}
 _COMPACTION_LOCK = threading.Lock()
@@ -375,6 +380,44 @@ def _vector_block_scores(
     return [float(value) for value in scores]
 
 
+def _attach_segments(connection: sqlite3.Connection, segments: list[Path]) -> None:
+    for number, segment_path in enumerate(segments):
+        uri = segment_path.resolve().as_uri() + "?mode=ro"
+        connection.execute(f"ATTACH DATABASE ? AS s{number}", (uri,))
+    # Later segments replace an anchor completely, including deletion tombstones.
+    # Readers pin only the small manifest; its immutable segments never change.
+    for table, anchor in (
+        ("bursts", "r.anchor_artifact_uri"),
+        ("vector_candidates", "r.anchor_artifact_uri"),
+        ("representation_coverage", "r.artifact_uri"),
+        ("representation_dependencies", "b.anchor_artifact_uri"),
+    ):
+        parts = []
+        for number in range(len(segments)):
+            join = (f" JOIN s{number}.bursts b USING(burst_id)"
+                    if table == "representation_dependencies" else "")
+            conditions = [
+                f"NOT EXISTS (SELECT 1 FROM s{later}.updated_anchors u "
+                f"WHERE u.artifact_uri = {anchor})"
+                for later in range(number + 1, len(segments))
+            ]
+            compact = table == "vector_candidates"
+            if compact:
+                # An outer count over the full UNION view reads vector_blob
+                # from every arm. Project only covered columns after checking
+                # vector eligibility inside each arm; preserve all tombstones.
+                conditions.insert(0, "r.vector_blob IS NOT NULL")
+            where = " WHERE " + " AND ".join(conditions) if conditions else ""
+            projection = ", ".join(f"r.{column}" for column in _ANN_SCAN_COLUMNS) if compact else "r.*"
+            source_table = "bursts" if compact else table
+            parts.append(f"SELECT {projection} FROM s{number}.{source_table} r{join}{where}")
+        connection.execute(f"CREATE TEMP VIEW {table} AS " + " UNION ALL ".join(parts))
+    connection.execute(
+        "CREATE TEMP VIEW updated_anchors_union AS "
+        + " UNION ".join(f"SELECT artifact_uri FROM s{number}.updated_anchors" for number in range(len(segments)))
+    )
+
+
 def _connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     path = require_local_database_path(path)
     if read_only:
@@ -409,40 +452,13 @@ def _connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         if not 1 <= len(names) <= MAX_SEGMENT_FANOUT:
             connection.close()
             raise ValueError("The vector segment count is not valid.")
-        for number, name in enumerate(names):
+        segment_paths: list[Path] = []
+        for name in names:
             if Path(name).name != name or not name.startswith("artifact-segment-"):
                 connection.close()
                 raise ValueError("The vector segment path is not valid.")
-            uri = (path.parent / name).resolve().as_uri() + "?mode=ro"
-            connection.execute(f"ATTACH DATABASE ? AS s{number}", (uri,))
-        # Later segments replace an anchor completely, including deletion tombstones.
-        # Readers pin only the small manifest; its immutable segments never change.
-        for table, anchor in (
-            ("bursts", "r.anchor_artifact_uri"),
-            ("vector_candidates", "r.anchor_artifact_uri"),
-            ("representation_coverage", "r.artifact_uri"),
-            ("representation_dependencies", "b.anchor_artifact_uri"),
-        ):
-            parts = []
-            for number in range(len(names)):
-                join = (f" JOIN s{number}.bursts b USING(burst_id)"
-                        if table == "representation_dependencies" else "")
-                conditions = [
-                    f"NOT EXISTS (SELECT 1 FROM s{later}.updated_anchors u "
-                    f"WHERE u.artifact_uri = {anchor})"
-                    for later in range(number + 1, len(names))
-                ]
-                compact = table == "vector_candidates"
-                if compact:
-                    # An outer count over the full UNION view reads vector_blob
-                    # from every arm. Project only covered columns after checking
-                    # vector eligibility inside each arm; preserve all tombstones.
-                    conditions.insert(0, "r.vector_blob IS NOT NULL")
-                where = " WHERE " + " AND ".join(conditions) if conditions else ""
-                projection = ", ".join(f"r.{column}" for column in _ANN_SCAN_COLUMNS) if compact else "r.*"
-                source_table = "bursts" if compact else table
-                parts.append(f"SELECT {projection} FROM s{number}.{source_table} r{join}{where}")
-            connection.execute(f"CREATE TEMP VIEW {table} AS " + " UNION ALL ".join(parts))
+            segment_paths.append(path.parent / name)
+        _attach_segments(connection, segment_paths)
     elif connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'bursts'").fetchone():
         connection.execute(
             "CREATE TEMP VIEW vector_candidates AS SELECT " + ", ".join(_ANN_SCAN_COLUMNS)
@@ -1459,15 +1475,25 @@ def _segment_record(path: Path, *, expected: SegmentBinding | None = None) -> tu
     )
 
 
+def _find_segment_sublist(names: list[str], target: list[str]) -> int:
+    limit = len(names) - len(target)
+    if not target or limit < 0:
+        return -1
+    for index in range(limit + 1):
+        if names[index:index + len(target)] == target:
+            return index
+    return -1
+
+
 def _compacted_prefix(settings: Settings, segments: list[Path]) -> list[Path]:
     try:
         cached = json.loads((settings.state_dir / "artifact-compaction.json").read_text())
         source = cached["source_segments"]
         name = cached["compacted_segment"]
-        if (source and source == [path.name for path in segments[:len(source)]]
-                and Path(name).name == name and name.startswith("artifact-segment-")
+        pos = _find_segment_sublist([path.name for path in segments], source)
+        if (pos >= 0 and Path(name).name == name and name.startswith("artifact-segment-")
                 and (settings.state_dir / name).is_file()):
-            return [settings.state_dir / name, *segments[len(source):]]
+            return [*segments[:pos], settings.state_dir / name, *segments[pos + len(source):]]
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return segments
@@ -1493,21 +1519,104 @@ def _invalidate_compaction_cache(settings: Settings) -> None:
         )
 
 
+def _open_segment_slice(segments: list[Path]) -> sqlite3.Connection:
+    connection = sqlite3.connect("file::memory:", uri=True, factory=ClosingSQLiteConnection)
+    connection.row_factory = sqlite3.Row
+    try:
+        _attach_segments(connection, segments)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def _segment_created_at(path: Path) -> float | None:
+    try:
+        mtime = float(path.stat().st_mtime)
+    except OSError:
+        return None
+    built_at: float | None = None
+    try:
+        with sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True, factory=ClosingSQLiteConnection) as conn:
+            row = conn.execute("SELECT value FROM metadata WHERE key = 'built_at'").fetchone()
+            if row and row[0]:
+                built_at = datetime.fromisoformat(str(row[0])).timestamp()
+    except (OSError, sqlite3.DatabaseError, ValueError, TypeError):
+        pass
+    return min(mtime, built_at) if built_at is not None else mtime
+
+
+def _base_replacement_counts(segments: list[Path]) -> tuple[int, int]:
+    try:
+        with _open_segment_slice(segments) as connection:
+            base_anchors = int(connection.execute("SELECT count(*) FROM s0.representation_coverage").fetchone()[0])
+            if base_anchors <= 0:
+                return 0, 0
+            tail_union = " UNION ".join(
+                f"SELECT artifact_uri FROM s{number}.updated_anchors"
+                for number in range(1, len(segments))
+            )
+            replaced = int(connection.execute(
+                f"SELECT count(*) FROM s0.representation_coverage r WHERE r.artifact_uri IN ({tail_union})"
+            ).fetchone()[0])
+            return base_anchors, replaced
+    except (OSError, sqlite3.DatabaseError, ValueError):
+        return 0, 0
+
+
+def _select_compaction_range(
+    segments: list[Path], *, now: float | None = None
+) -> tuple[int, int]:
+    """Return `[start, end)` to compact: merge small tail tiers before rewriting a large base."""
+    count = len(segments)
+    if count <= 2:
+        return 0, count
+    sizes = [path.stat().st_size for path in segments]
+    if sizes[0] < COMPACTION_MIN_BASE_BYTES:
+        return 0, count
+    current_time = time.time() if now is None else now
+    for start in range(count - 1):
+        anchors, replaced = _base_replacement_counts(segments[start:])
+        if not replaced:
+            continue
+        if start == 0 and replaced >= anchors * COMPACTION_BASE_REWRITE_RATIO:
+            return 0, count
+        created_at = _segment_created_at(segments[start])
+        if created_at is not None and not 0 <= current_time - created_at < COMPACTION_BASE_MAX_AGE_SECONDS:
+            return start, count
+    for start in range(count - 2, 0, -1):
+        if sum(sizes[start:]) < sizes[start - 1] * COMPACTION_BASE_REWRITE_RATIO:
+            return start, count
+    return 0, count
+
+
+def _compaction_budget_seconds(total_bytes: int) -> float:
+    return max(COMPACTION_MIN_BUDGET_SECONDS, total_bytes / COMPACTION_BYTES_PER_SECOND)
+
+
 def _compact_segments(settings: Settings, snapshot: Path) -> list[Path]:
     from ai_memory_mcp.generation import _publish_json
 
-    with file_lock(settings.state_dir / "artifact-compaction.lock", 130.0):
+    try:
+        lock_bytes = sum(path.stat().st_size for path in artifact_segment_paths(snapshot))
+    except (OSError, sqlite3.DatabaseError, ValueError):
+        lock_bytes = 0
+    lock_timeout = _compaction_budget_seconds(lock_bytes) + 10.0
+    with file_lock(settings.state_dir / "artifact-compaction.lock", lock_timeout):
         segments = artifact_segment_paths(snapshot)
         reduced = _compacted_prefix(settings, segments)
         if len(reduced) < len(segments):
             return reduced
+        start, end = _select_compaction_range(segments)
+        selected = segments[start:end]
         started = time.monotonic()
-        deadline = started + 120.0
+        slice_bytes = sum(path.stat().st_size for path in selected)
+        deadline = started + _compaction_budget_seconds(slice_bytes)
         target = settings.state_dir / f"artifact-segment-compact-{time.time_ns()}.sqlite"
         temporary = target.with_name("." + target.name + ".partial")
         rows_copied = 0
         try:
-            with _connect(snapshot, read_only=True) as source, _connect(temporary) as dest:
+            with _open_segment_slice(selected) as source, _connect(temporary) as dest:
                 _create_schema(dest)
                 source.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
                 dest.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
@@ -1519,7 +1628,16 @@ def _compact_segments(settings: Settings, snapshot: Path) -> list[Path]:
                         placeholders = ",".join("?" for _ in rows[0])
                         dest.executemany(f"INSERT INTO {table} VALUES ({placeholders})", rows)
                         rows_copied += len(rows)
-                dest.execute("INSERT INTO updated_anchors SELECT artifact_uri FROM representation_coverage")
+                if start > 0:
+                    cursor = source.execute("SELECT artifact_uri FROM updated_anchors_union")
+                    while rows := cursor.fetchmany(COMPACTION_BLOCK_ROWS):
+                        dest.executemany("INSERT INTO updated_anchors VALUES (?)", rows)
+                else:
+                    dest.execute("INSERT INTO updated_anchors SELECT artifact_uri FROM representation_coverage")
+                dest.execute(
+                    "INSERT OR REPLACE INTO metadata(key, value) VALUES ('built_at', ?)",
+                    (datetime.now(timezone.utc).isoformat(),),
+                )
                 _create_ann_scan_index(dest)
                 dest.commit()
                 if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -1527,7 +1645,7 @@ def _compact_segments(settings: Settings, snapshot: Path) -> list[Path]:
             with file_lock(settings.state_dir / "generation-retention.lock", settings.index_lock_timeout_seconds):
                 _publish_snapshot_no_overwrite(temporary, target)
                 _publish_json(settings.state_dir / "artifact-compaction.json", {
-                    "source_segments": [path.name for path in segments],
+                    "source_segments": [path.name for path in selected],
                     "compacted_segment": target.name,
                     "rows_copied": rows_copied,
                     "block_rows": COMPACTION_BLOCK_ROWS,
@@ -1539,7 +1657,7 @@ def _compact_segments(settings: Settings, snapshot: Path) -> list[Path]:
             except OSError:
                 pass
             raise
-        return [target]
+        return [*segments[:start], target, *segments[end:]]
 
 
 def schedule_artifact_compaction(

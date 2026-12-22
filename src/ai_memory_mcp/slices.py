@@ -30,6 +30,7 @@ from .text import (
     HEADING_RE,
     _strip_slice_comments,
     content_hash,
+    load_yaml_frontmatter,
     query_identifiers,
 )
 
@@ -481,7 +482,7 @@ def _find_unindexed_memory_id(
             if header is None:
                 continue
             try:
-                metadata = yaml.safe_load(header) or {}
+                metadata = load_yaml_frontmatter(header) or {}
             except yaml.YAMLError:
                 continue
             if isinstance(metadata, dict) and str(metadata.get("memory_id") or "") == memory_id:
@@ -564,7 +565,7 @@ def _find_existing_primary_note(
         if header is None:
             continue
         try:
-            metadata = yaml.safe_load(header) or {}
+            metadata = load_yaml_frontmatter(header) or {}
         except yaml.YAMLError:
             continue
         if not isinstance(metadata, dict):

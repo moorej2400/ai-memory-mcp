@@ -21,6 +21,3 @@
 
 - **Growth to 50,000 notes.** Two expert code reviews replace a scale test. Fix the real
   problems that they find. Add an approximate vector index only if it is necessary.
-- **What the two reviews agree on, and what is still open, in order.** (1) The chat index
-  merge copies all rows each time and has a limit of 120 s. (2) Each server scans the vault
-  every 2 s. (3) Briefing, status and dream parse all notes.
