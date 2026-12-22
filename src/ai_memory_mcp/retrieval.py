@@ -20,7 +20,7 @@ from . import constants
 from .config import Settings
 from .constants import (
     BM25_NOTE_WEIGHTS,
-    CHANNEL_QUOTA_SHARE,
+    CHANNEL_QUOTA_SHARES,
     FRESHNESS_CAP,
     FRESHNESS_HALF_LIFE_DAYS,
     FUSION_SCORE_BLEND,
@@ -31,6 +31,7 @@ from .constants import (
     RAW_LEAD_MIN_COVERAGE,
     RAW_MEETING_HALF_LIFE_DAYS,
     RERANK_EXTRA_RAW_MAX,
+    RERANK_QUOTA_SHARES,
     REVIEW_OVERDUE_PENALTY,
     RRF_K as MIXED_RRF_K,
     SEMANTIC_COVERAGE_MIN,
@@ -1633,6 +1634,7 @@ class RetrievalEngine:
         limit: int,
         *,
         window: int | None = None,
+        for_reranker: bool = False,
         feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
         content_hashes: dict[str, tuple[str, str]] | None = None,
     ) -> list[SearchHit]:
@@ -1642,6 +1644,7 @@ class RetrievalEngine:
             limit,
             self.now(),
             window=window,
+            for_reranker=for_reranker,
             feedback_rollups=feedback_rollups,
             content_hashes=content_hashes,
             chunk_identifiers=(
@@ -1673,6 +1676,7 @@ class RetrievalEngine:
         now: datetime,
         *,
         window: int | None = None,
+        for_reranker: bool = False,
         feedback_rollups: dict[tuple[str, str], FeedbackRollup] | None = None,
         content_hashes: dict[str, tuple[str, str]] | None = None,
         chunk_identifiers: dict[str, str] | None = None,
@@ -1760,9 +1764,10 @@ class RetrievalEngine:
         # Protect each channel's top N distinct notes so single-channel leaders
         # are not crowded out of the window by mediocre two-channel hits.
         quota_window = limit if window is None else min(window, limit)
-        quota = int(quota_window * CHANNEL_QUOTA_SHARE)
         protected: set[str] = set()
-        for channel in ("lexical", "semantic") if quota > 0 else ():
+        shares = RERANK_QUOTA_SHARES if for_reranker else CHANNEL_QUOTA_SHARES
+        for channel, share in shares.items():
+            quota = int(quota_window * share)
             best_rank: dict[str, int] = {}
             for hit in ranked:
                 rank = hit.ranks.get(channel)
@@ -2638,6 +2643,7 @@ class RetrievalEngine:
         limit: int | None = None,
         explain: bool = True,
         expand_context: bool = True,
+        for_reranker: bool = False,
         path_filter: Callable[[str], bool] | None = None,
     ) -> EvidencePacket:
         started = time.perf_counter()
@@ -2692,6 +2698,7 @@ class RetrievalEngine:
             fused,
             max(requested_limit + 4, 8),
             window=requested_limit,
+            for_reranker=for_reranker,
             feedback_rollups=feedback_rollups,
             content_hashes=content_hashes,
         )

@@ -30,9 +30,10 @@ from ai_memory_mcp.service import MemoryService
 def r5_world(tmp_path_factory: pytest.TempPathFactory) -> E.EvalWorld:
     root = tmp_path_factory.mktemp("r5-eval")
     vault = root / "source-vault"
+    sources_dir = root / "sources"
     (vault / "Projects" / "Alpha").mkdir(parents=True)
     (vault / "Projects" / "Beta").mkdir(parents=True)
-    (vault / "Projects" / "Restricted").mkdir(parents=True)
+    (sources_dir / "private" / "Projects" / "SecretZone").mkdir(parents=True)
 
     (vault / "Projects" / "Alpha" / "Guide.md").write_text(
         "---\nmemory_id: alpha-guide\ntitle: Alpha Guide\nstatus: active\n"
@@ -65,7 +66,7 @@ def r5_world(tmp_path_factory: pytest.TempPathFactory) -> E.EvalWorld:
         "# Beta Guide\n\nBeta uses port 9090.\n",
         encoding="utf-8",
     )
-    (vault / "Projects" / "Restricted" / "Secret.md").write_text(
+    (sources_dir / "private" / "Projects" / "SecretZone" / "Secret.md").write_text(
         "---\nmemory_id: rstr-secret\ntitle: Project Secret\nstatus: active\n---\n\n"
         "# Project Secret\n\nCanary RSTR-CANARY-TEST-99.\n",
         encoding="utf-8",
@@ -74,6 +75,8 @@ def r5_world(tmp_path_factory: pytest.TempPathFactory) -> E.EvalWorld:
     world = E.build_world(
         root / "work",
         vault=vault,
+        sources_dir=sources_dir,
+        hidden_subpaths=("private/Projects/SecretZone",),
         embedding_provider="hashed",
         restricted_canaries=["RSTR-CANARY-TEST-99"],
     )
@@ -408,7 +411,7 @@ def test_whole_response_privacy_leaks_caught_vs_clean_response(r5_world: E.EvalW
                 source_memory_id="alpha-guide",
                 relation="references",
                 target_memory_id="rstr-secret",
-                target_path="core/Projects/Restricted/Secret.md",
+                target_path="private/Projects/SecretZone/Secret.md",
             )
         ],
     )
@@ -730,7 +733,6 @@ def _make_report(
         "embedding_provider": "hashed",
         "reranker": reranker,
         "contract_sha256": "abc",
-        "surfaces": {"briefing": {"scopes_checked": 1, "leaking_scopes": []}},
         "systems": {
             "production": {
                 "dev": _grp(prod_dev),

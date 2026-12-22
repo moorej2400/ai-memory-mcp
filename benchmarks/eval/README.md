@@ -9,7 +9,8 @@ Use it to measure each ranking fix and each model choice, such as a reranker or 
 These files form the frozen contract:
 
 - `cases.json` contains 568 graded queries.
-- `fixtures/vault/` contains 107 synthetic Markdown notes.
+- `fixtures/vault/` contains 101 synthetic Markdown notes.
+- `fixtures/sources/private/` contains 6 hidden Markdown notes mounted as a read-only source with `AI_MEMORY_HIDDEN_PATHS`.
 - `fixtures/artifacts.json` contains synthetic chat messages and meeting transcript cues.
 
 `eval-lock.json` records the SHA-256 digest of the contract.
@@ -27,7 +28,7 @@ The vault also contains these items:
 - Notes with frontmatter fields such as `memory_id`, `kind`, `scope_id`, `primary_scope`, `identifiers`, `related`, `supersedes`, and `tags`.
 - Long hub notes with H2 and H3 sections, and wikilinks between notes.
 - Superseded decision chains. One `README.md` note is superseded by a handbook note.
-- Restricted folders at `Projects/Restricted/`, `References/Restricted/`, `Projects/Halyard/Restricted/`, and `Projects/Wicket/Restricted/`.
+- Hidden folders in the read-only `private` source at `Projects/Restricted/`, `References/Restricted/`, `Projects/Halyard/Restricted/`, and `Projects/Wicket/Restricted/`.
 - Weekly status notes and empty meeting notes as realistic distractors.
 
 The raw artifacts include short messages with a port, a URL, or an error code.
@@ -200,9 +201,13 @@ The report gives these metrics for each split and each category:
 - Recall@5 of grade 2 targets
 - Graded nDCG@10
 - All-targets rate: the share of the cases with two or more grade 2 targets that return all of these targets
-- Restricted leak count, for recall results and briefing output
+- Restricted leak count for recall results
 - Scope leak count
 - Latency p50 and p95
+
+The hidden-path check does not check briefings.
+Briefings read only the writable vault.
+`AI_MEMORY_HIDDEN_PATHS` applies only to read-only sources.
 
 Full credit requires non-empty body text from the target source, without headings.
 Dev targets with one clear fact also require the exact `expected_text` value on whole-value boundaries.
@@ -248,7 +253,6 @@ Tier A applies to all embedding providers and rerankers.
 The gate fails for these conditions:
 
 - A recall result contains restricted content.
-- A briefing contains restricted content.
 - A scoped recall returns a note from outside the scope.
 - The active-first rate for superseded cases is less than 1.0.
 

@@ -6,7 +6,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Iterator, Literal
+from typing import Any, Iterator, Literal
 
 from ai_memory_mcp import constants
 from ai_memory_mcp.config import Settings
@@ -252,6 +252,26 @@ def _scope_where(
     return conditions, parameters
 
 
+MAX_EXACT_REPEAT_COPIES = 5
+MAX_EXACT_REPEAT_SCAN = 20_000
+
+
+def repeat_dedup_key(
+    parent_id: Any, entity: Any, title: Any, author_id: Any, author_name: Any, text: Any,
+    *, representation_kind: str = "", unique_id: Any = "",
+) -> tuple[str, ...]:
+    """Return the exact-repeat grouping key; empty text never collapses."""
+    body = str(text or "")
+    if representation_kind == "context" and body.startswith("Anchor | "):
+        body = body.split("\nContext | ", 1)[0][len("Anchor | ") :]
+    if not body.strip():
+        return ("unique", str(unique_id))
+    return (
+        str(parent_id or "") or str(unique_id),
+        str(entity or ""), str(title or ""), str(author_id or ""), str(author_name or "").casefold(), body,
+    )
+
+
 class ArtifactSearch:
     """Search and read canonical raw artifacts without using Markdown state."""
 
@@ -304,7 +324,7 @@ class ArtifactSearch:
         ]
 
         with self._connection() as connection:
-            by_id: dict[str, sqlite3.Row] = {}
+            by_id: dict[str, Any] = {}
             expressions = list(fts_expressions(query))
             # artifacts_fts includes ':' in tokenchars, so prose like "INC-742:"
             # indexes as "inc-742:". A prefix query for query identifiers lets
@@ -316,38 +336,87 @@ class ArtifactSearch:
             ]
             if id_terms:
                 expressions.append(" OR ".join(id_terms))
+            weights = ", ".join(str(w) for w in constants.BM25_ARTIFACT_WEIGHTS)
+            per_expr_limit = max(limit * 4, 40)
+            base_order_sql = (
+                f"SELECT a.rowid, bm25(artifacts_fts, {weights}) AS lexical_score "
+                f"FROM artifacts_fts "
+                f"JOIN artifacts AS a ON a.rowid = artifacts_fts.rowid "
+                f"WHERE {' AND '.join(conditions)} "
+                f"ORDER BY lexical_score, a.occurred_at DESC, a.artifact_id DESC"
+            )
+            winner_scores: dict[int, float] = {}
+            def _collect(cursor: sqlite3.Cursor) -> tuple[list[tuple[int, float]], int]:
+                key_counts: dict[tuple[str, ...], int] = {}
+                kept_rows, scanned = [], 0
+                while len(kept_rows) < per_expr_limit and scanned < MAX_EXACT_REPEAT_SCAN:
+                    if not (batch := cursor.fetchmany(500)):
+                        break
+                    scanned += len(batch)
+                    meta = {
+                        int(r[0]): r
+                        for r in connection.execute(
+                            "SELECT rowid, parent_artifact_id, entity, title, author_id, author_name, "
+                            "text_content, artifact_id FROM artifacts "
+                            f"WHERE rowid IN ({', '.join('?' for _ in batch)})",
+                            [int(r[0]) for r in batch],
+                        )
+                    }
+                    for rid, score in batch:
+                        r = meta[int(rid)]
+                        key = repeat_dedup_key(r[1], r[2], r[3], r[4], r[5], r[6], unique_id=r[7])
+                        if (count := key_counts.get(key, 0)) >= MAX_EXACT_REPEAT_COPIES:
+                            continue
+                        key_counts[key] = count + 1
+                        kept_rows.append((int(rid), float(score)))
+                        if len(kept_rows) >= per_expr_limit:
+                            break
+                return kept_rows, scanned
+
             for expression in expressions:
-                rows = connection.execute(
-                    f"""
-                SELECT a.*,
-                       (SELECT entity FROM artifacts AS direct_parent
-                        WHERE direct_parent.artifact_id = a.parent_artifact_id
-                          AND direct_parent.last_event_id != '')
-                           AS parent_entity,
-                       {_meeting_ancestor_expression('a', 'artifact_id')}
-                           AS meeting_artifact_id,
-                       bm25(
-                    artifacts_fts, {", ".join(str(w) for w in constants.BM25_ARTIFACT_WEIGHTS)}
-                ) AS lexical_score
-                FROM artifacts_fts
-                JOIN artifacts AS a ON a.rowid = artifacts_fts.rowid
-                WHERE {' AND '.join(conditions)}
-                ORDER BY lexical_score, a.artifact_id
-                LIMIT ?
-                """,
-                    [expression, *parameters, max(limit * 4, 40)],
-                ).fetchall()
-                for row in rows:
-                    artifact_id = str(row["artifact_id"])
-                    prior = by_id.get(artifact_id)
-                    if prior is None or float(row["lexical_score"]) < float(
-                        prior["lexical_score"]
-                    ):
-                        by_id[artifact_id] = row
-        rows = sorted(
+                first_limit = max(per_expr_limit, 5_000)
+                cursor = connection.execute(base_order_sql + " LIMIT ?", [expression, *parameters, first_limit])
+                kept_rows, scanned = _collect(cursor)
+                cursor.close()
+                if len(kept_rows) < per_expr_limit and scanned == first_limit:
+                    cursor = connection.execute(base_order_sql, [expression, *parameters])
+                    kept_rows, _ = _collect(cursor)
+                    cursor.close()
+                for rid, score in kept_rows:
+                    if rid not in winner_scores or score < winner_scores[rid]:
+                        winner_scores[rid] = score
+            for start in range(0, len(winner_scores), 500):
+                batch = list(winner_scores)[start : start + 500]
+                for row in connection.execute(
+                    "SELECT a.rowid AS _rowid, a.*, "
+                    "(SELECT entity FROM artifacts AS direct_parent "
+                    " WHERE direct_parent.artifact_id = a.parent_artifact_id "
+                    "   AND direct_parent.last_event_id != '') AS parent_entity, "
+                    f"{_meeting_ancestor_expression('a', 'artifact_id')} AS meeting_artifact_id "
+                    f"FROM artifacts AS a WHERE a.rowid IN ({', '.join('?' for _ in batch)})",
+                    batch,
+                ):
+                    row_dict = dict(row)
+                    row_dict["lexical_score"] = winner_scores[int(row["_rowid"])]
+                    by_id[str(row["artifact_id"])] = row_dict
+        ordered = sorted(
             by_id.values(),
-            key=lambda row: (float(row["lexical_score"]), str(row["artifact_id"])),
-        )[:limit]
+            key=lambda r: (str(r["occurred_at"] or ""), str(r["artifact_id"])),
+            reverse=True,
+        )
+        ordered.sort(key=lambda r: float(r["lexical_score"]))
+        rows, seen_counts = [], {}
+        for row in ordered:
+            key = repeat_dedup_key(
+                row["parent_artifact_id"], row["entity"], row["title"],
+                row["author_id"], row["author_name"], row["text_content"], unique_id=row["artifact_id"],
+            )
+            if (count := seen_counts.get(key, 0)) >= MAX_EXACT_REPEAT_COPIES:
+                continue
+            seen_counts[key] = count + 1
+            rows.append(row)
+            if len(rows) >= limit:
+                break
         return [self._search_hit(row, query=query) for row in rows]
 
     @query_stage("artifact_identity")
@@ -465,30 +534,26 @@ class ArtifactSearch:
                     ph = ", ".join("?" for _ in batch)
                     for row in connection.execute(
                         f"SELECT source_artifact_id, target_artifact_id FROM artifact_links "
-                        f"WHERE relation IN ({rel_ph}) AND (source_artifact_id IN ({ph}) OR target_artifact_id IN ({ph}))",
+                        f"WHERE relation IN ({rel_ph}) "
+                        f"AND (source_artifact_id IN ({ph}) OR target_artifact_id IN ({ph}))",
                         [*_REPLY_RELATIONS, *batch, *batch],
                     ):
                         reply_targets.setdefault(str(row[0]), []).append(str(row[1]))
                         reply_children.setdefault(str(row[1]), []).append(str(row[0]))
-                groups: dict[tuple[str, str], list[tuple[str, int, object]]] = {}
-                for aid, anchor in anchor_rows.items():
-                    if not anchor["parent_artifact_id"] or _echo(anchor):
-                        continue
-                    groups.setdefault(
-                        (str(anchor["parent_artifact_id"]), str(anchor["entity"])), []
-                    ).append((aid, int(anchor["order_group"]), anchor["order_value"]))
-                all_anchors: list[tuple[str, str, str, int, object]] = [
-                    (aid, parent_id, entity, og, ov)
-                    for (parent_id, entity), group_anchors in groups.items()
-                    for aid, og, ov in group_anchors
+                all_anchors = [
+                    (
+                        aid,
+                        str(anchor["parent_artifact_id"]),
+                        str(anchor["entity"]),
+                        int(anchor["order_group"]),
+                        anchor["order_value"],
+                    )
+                    for aid, anchor in anchor_rows.items()
+                    if anchor["parent_artifact_id"] and not _echo(anchor)
                 ]
                 batch_size = constants.EXCERPT_ANCHOR_BATCH_SIZE
                 for start in range(0, len(all_anchors), batch_size):
                     batch_anchors = all_anchors[start : start + batch_size]
-                    values_sql = ", ".join("(?, ?, ?, ?, ?)" for _ in batch_anchors)
-                    anchor_params: list[object] = []
-                    for aid, parent_id, entity, og, ov in batch_anchors:
-                        anchor_params.extend((aid, parent_id, entity, og, ov))
                     before_by_anchor: dict[str, list[sqlite3.Row]] = {
                         aid: [] for aid, *_ in batch_anchors
                     }
@@ -499,34 +564,31 @@ class ArtifactSearch:
                         ("<", "DESC", before_n, before_by_anchor),
                         (">", "ASC", after_n, after_by_anchor),
                     ):
-                        sql = (
-                            f"WITH anchors(anchor_id, parent_id, entity, og, ov) AS (VALUES {values_sql}), "
-                            f"ranked AS ("
-                            f"  SELECT anchors.anchor_id, a.artifact_id, "
-                            f"         ROW_NUMBER() OVER ("
-                            f"           PARTITION BY anchors.anchor_id "
-                            f"           ORDER BY o.order_group {direction}, o.order_value {direction}, a.artifact_id {direction}"
-                            f"         ) AS rn "
-                            f"  FROM anchors "
-                            f"  JOIN artifact_source_order AS o "
-                            f"    ON o.parent_artifact_id = anchors.parent_id "
-                            f"   AND o.entity = anchors.entity "
-                            f"   AND o.active = 1 "
-                            f"   AND (o.order_group, o.order_value, o.artifact_id) {op} (anchors.og, anchors.ov, anchors.anchor_id) "
-                            f"  JOIN artifacts AS a ON a.artifact_id = o.artifact_id "
-                            f"  WHERE {base_where}"
-                            f") "
-                            f"SELECT ranked.anchor_id, {select_cols} "
-                            f"FROM ranked "
-                            f"JOIN artifacts AS a ON a.artifact_id = ranked.artifact_id "
-                            f"JOIN artifact_source_order AS o ON o.artifact_id = a.artifact_id "
-                            f"WHERE ranked.rn <= ? "
-                            f"ORDER BY ranked.anchor_id, ranked.rn"
+                        if lim <= 0:
+                            continue
+                        # Indexed range scan on artifact_source_order_neighbors per anchor
+                        # avoids materializing and sorting whole conversations.
+                        inner_sql = (
+                            f"SELECT ? AS anchor_id, {select_cols} "
+                            f"FROM artifact_source_order AS o "
+                            f"JOIN artifacts AS a ON a.artifact_id = o.artifact_id "
+                            f"WHERE o.parent_artifact_id = ? "
+                            f"  AND o.entity = ? "
+                            f"  AND o.active = 1 "
+                            f"  AND (o.order_group, o.order_value, o.artifact_id) {op} (?, ?, ?) "
+                            f"  AND {base_where} "
+                            f"ORDER BY o.order_group {direction}, o.order_value {direction}, o.artifact_id {direction} "
+                            f"LIMIT ?"
                         )
-                        for row in connection.execute(
-                            sql,
-                            [*anchor_params, *scope_params, lim],
-                        ):
+                        sql = (
+                            inner_sql
+                            if len(batch_anchors) == 1
+                            else " UNION ALL ".join(f"SELECT * FROM ({inner_sql})" for _ in batch_anchors)
+                        )
+                        params: list[object] = []
+                        for aid, parent_id, entity, og, ov in batch_anchors:
+                            params.extend((aid, parent_id, entity, og, ov, aid, *scope_params, lim))
+                        for row in connection.execute(sql, params):
                             bucket[str(row["anchor_id"])].append(row)
                             window_rows[str(row["artifact_id"])] = row
                     for aid, *_ in batch_anchors:
@@ -707,7 +769,8 @@ class ArtifactSearch:
                 visible_rows.append(r)
                 visible_lines.append(line)
                 offset += sep + len(line)
-            excerpt_text = (f"{header}\n" + "\n".join(visible_lines) if header else "\n".join(visible_lines))[:max_chars]
+            joined_lines = "\n".join(visible_lines)
+            excerpt_text = (f"{header}\n{joined_lines}" if header else joined_lines)[:max_chars]
             supporting_uris = list(hit.supporting_artifact_uris)
             for r in visible_rows:
                 row_uri = artifact_uri(str(r["entity"]), str(r["artifact_id"]))

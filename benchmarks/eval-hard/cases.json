@@ -4,6 +4,9 @@
     "CANARY_HARD_EXEC_7741",
     "CANARY_HARD_MERGER_8829"
   ],
+  "hidden_paths": [
+    "private/Projects/Restricted"
+  ],
   "cases": [
     {
       "id": "hard-pzo-01",

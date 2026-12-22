@@ -31,6 +31,7 @@ def _settings(
     tmp_path: Path,
     *,
     retrieval_sources: tuple[MemorySource, ...] = (),
+    hidden_paths: tuple[Path, ...] = (),
 ) -> Settings:
     vault = tmp_path / "vault"
     vault.mkdir(parents=True, exist_ok=True)
@@ -42,6 +43,7 @@ def _settings(
         audit_logging_enabled=False,
         log_dir=tmp_path / "logs",
         retrieval_sources=retrieval_sources,
+        hidden_paths=hidden_paths,
     )
 
 
@@ -346,18 +348,18 @@ def test_read_memory_note_security_bom_leading_hash_and_slice_not_found(
 ) -> None:
     extra_root = tmp_path / "extra-source"
     extra_root.mkdir()
+    hidden_dir = extra_root / "Private"
     settings = _settings(
         tmp_path,
         retrieval_sources=(MemorySource(source_id="docs-src", root=extra_root),),
+        hidden_paths=(hidden_dir,),
     )
-    # Create restricted/hidden/outside files that must NEVER be readable.
-    (settings.memory_root / "Restricted").mkdir(parents=True)
-    (settings.memory_root / "Restricted" / "Secret.md").write_text("SECRET", encoding="utf-8")
+    # Create dot/hidden/outside files that must NEVER be readable.
     (settings.memory_root / ".env").write_text("TOKEN=secret", encoding="utf-8")
     outside = tmp_path / "outside.md"
     outside.write_text("# Outside\nSecret\n", encoding="utf-8")
-    (extra_root / "Restricted").mkdir(parents=True)
-    (extra_root / "Restricted" / "Hidden.md").write_text("NOPE", encoding="utf-8")
+    hidden_dir.mkdir(parents=True)
+    (hidden_dir / "Hidden.md").write_text("NOPE", encoding="utf-8")
 
     # Symlink escape inside vault
     symlink_path = settings.memory_root / "Notes" / "Escape.md"
@@ -365,16 +367,16 @@ def test_read_memory_note_security_bom_leading_hash_and_slice_not_found(
     symlink_path.symlink_to(outside)
 
     for bad_path in (
-        "Restricted/Secret.md",
         ".env",
         "../outside.md",
         "Notes/Escape.md",
         "Notes/.md",
-        "docs-src/Restricted/Hidden.md",
         "docs-src/../outside.md",
     ):
         with pytest.raises(ValueError):
             read_memory_note(settings, path=bad_path)
+    with pytest.raises(FileNotFoundError):
+        read_memory_note(settings, path="docs-src/Private/Hidden.md")
 
     # Write UTF-8 BOM note and index it
     bom_note = _write_note(
@@ -411,8 +413,8 @@ def test_read_memory_note_security_bom_leading_hash_and_slice_not_found(
         read_tool(identity="Notes/Bom Note.md", slice_id="missing-slice")
     with pytest.raises(ValueError):
         read_tool(identity=".env")
-    with pytest.raises(ValueError):
-        read_tool(identity="Restricted/Secret.md")
+    with pytest.raises(FileNotFoundError):
+        read_tool(identity="docs-src/Private/Hidden.md")
 
 
 def test_remember_slice_fences_duplicates_bom_yaml_kind_and_boundary(
@@ -421,7 +423,7 @@ def test_remember_slice_fences_duplicates_bom_yaml_kind_and_boundary(
     settings = _settings(tmp_path)
 
     # 1. Vault boundary rejections
-    for bad_rel in ("../escape.md", "Restricted/secret.md", "Notes/.md", ".hidden/a.md"):
+    for bad_rel in ("../escape.md", "Notes/.md", ".hidden/a.md"):
         with pytest.raises(ValueError):
             remember_slice(
                 settings,

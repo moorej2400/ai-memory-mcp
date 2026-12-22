@@ -7,8 +7,8 @@ multi-note cases with every target note, restricted-content leaks, scope
 leaks, and latency per split (dev and holdout) and per category. A no-answer
 case has no target. It checks for leaks only.
 
-The gate has three tiers. Tier A holds invariants: no restricted, briefing,
-or scope leak, and an active-first rate of 1.0. Tier B compares production with
+The gate has three tiers. Tier A holds invariants: no restricted or scope leak,
+and an active-first rate of 1.0. Tier B compares production with
 the fair BM25 baseline: production must not be below BM25 on the dev split and
 on all cases, and it must be non-inferior on the holdout split within a margin
 that shrinks as the holdout grows, with a paired bootstrap check. Tier C guards
@@ -183,6 +183,11 @@ def contract_files(root: Path) -> list[Path]:
     paths.extend(
         sorted(vault.rglob("*.md"), key=lambda item: item.relative_to(root).as_posix())
     )
+    sources_dir = root / "fixtures" / "sources"
+    if sources_dir.is_dir():
+        paths.extend(
+            sorted(sources_dir.rglob("*.md"), key=lambda item: item.relative_to(root).as_posix())
+        )
     return paths
 
 
@@ -277,6 +282,7 @@ class EvalWorld:
     settings: Any
     restricted_ids: set[str]
     restricted_canaries: list[str]
+    hidden_rel_paths: tuple[str, ...] = ()
     artifact_records: dict[str, RawArtifactRecord] = field(default_factory=dict)
     artifact_by_uri: dict[str, str] = field(default_factory=dict)
     artifact_text: dict[str, str] = field(default_factory=dict)
@@ -285,8 +291,10 @@ class EvalWorld:
     corpus: dict[str, int] = field(default_factory=dict)
 
 
-def _is_restricted_path(relative: Path) -> bool:
-    return any(part.casefold() == "restricted" for part in relative.parts[:-1])
+def _is_hidden_fixture_path(path: Path, hidden_paths: tuple[Path, ...]) -> bool:
+    from .config import is_path_hidden
+
+    return bool(hidden_paths) and is_path_hidden(path, hidden_paths)
 
 
 def _frontmatter_memory_id(path: Path) -> str | None:
@@ -302,16 +310,37 @@ def _frontmatter_memory_id(path: Path) -> str | None:
     return str(value) if value else None
 
 
-def _restricted_ids(vault: Path) -> set[str]:
+def _restricted_ids(
+    sources: tuple[tuple[str, Path], ...],
+    hidden_paths: tuple[Path, ...],
+) -> tuple[set[str], tuple[str, ...]]:
     found: set[str] = set()
-    for path in vault.rglob("*.md"):
-        relative = path.relative_to(vault)
-        if _is_restricted_path(relative):
+    hidden_rels: list[str] = []
+    if not hidden_paths:
+        return found, ()
+    for source_id, root in sources:
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.md")):
+            if not _is_hidden_fixture_path(path, hidden_paths):
+                continue
+            relative = path.relative_to(root).as_posix()
+            indexed = f"{source_id}/{relative}"
             memory_id = _frontmatter_memory_id(path)
             if memory_id:
                 found.add(memory_id)
-            found.add(f"path:core/{relative.as_posix()}".casefold())
-    return found
+            found.add(f"path:{indexed}".casefold())
+            hidden_rels.append(indexed)
+            hidden_rels.append(relative)
+        for hidden_entry in hidden_paths:
+            try:
+                rel_dir = hidden_entry.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                continue
+            if rel_dir and rel_dir != ".":
+                hidden_rels.append(f"{source_id}/{rel_dir}")
+                hidden_rels.append(rel_dir)
+    return found, tuple(dict.fromkeys(hidden_rels))
 
 
 def strip_headings(text: str) -> str:
@@ -348,45 +377,54 @@ def _norm_scope(value: Any) -> str:
     return str(value or "").strip().casefold()
 
 
-def _parse_fixture_documents(vault: Path) -> dict[str, FixtureDocument]:
+def _parse_fixture_documents(
+    vault: Path,
+    *,
+    extra_sources: tuple[tuple[str, Path], ...] = (),
+    hidden_paths: tuple[Path, ...] = (),
+) -> dict[str, FixtureDocument]:
     """Parse fixture notes using the single production document/scope rules."""
     from .index import document_scope_aliases
     from .text import parse_document
 
     documents: dict[str, FixtureDocument] = {}
-    for path in sorted(vault.rglob("*.md")):
-        relative = path.relative_to(vault)
-        try:
-            doc = parse_document(path, vault)
-        except (OSError, UnicodeError, ValueError, TypeError):
+    all_sources = (("core", vault), *extra_sources)
+    for source_id, root in all_sources:
+        if not root.is_dir():
             continue
-        if doc.memory_id.startswith("path:"):
-            continue
-        prod_aliases = document_scope_aliases(doc)
-        scopes = {
-            "project": frozenset(prod_aliases["project"]),
-            "repository": frozenset(prod_aliases["repository"]),
-            "ticket": frozenset(prod_aliases["ticket"]),
-        }
-        sections, superseded = _parse_markdown_sections(doc.body)
-        documents[doc.memory_id] = FixtureDocument(
-            memory_id=doc.memory_id,
-            path=relative.as_posix(),
-            title=doc.title.strip(),
-            scalars={
-                "status": _norm_scope(doc.status),
-                "root_scope": _norm_scope(doc.root_scope),
-                "record_type": _norm_scope(doc.record_type),
-                "collection": _norm_scope(doc.collection),
-                "scope_kind": _norm_scope(doc.scope_kind),
-                "scope_id": _norm_scope(doc.scope_id),
-            },
-            scopes=scopes,
-            body=doc.body,
-            sections=sections,
-            restricted=_is_restricted_path(relative),
-            superseded_slices=frozenset(superseded),
-        )
+        for path in sorted(root.rglob("*.md")):
+            relative = path.relative_to(root)
+            try:
+                doc = parse_document(path, root, source_id=source_id)
+            except (OSError, UnicodeError, ValueError, TypeError):
+                continue
+            if doc.memory_id.startswith("path:"):
+                continue
+            prod_aliases = document_scope_aliases(doc)
+            scopes = {
+                "project": frozenset(prod_aliases["project"]),
+                "repository": frozenset(prod_aliases["repository"]),
+                "ticket": frozenset(prod_aliases["ticket"]),
+            }
+            sections, superseded = _parse_markdown_sections(doc.body)
+            documents[doc.memory_id] = FixtureDocument(
+                memory_id=doc.memory_id,
+                path=relative.as_posix(),
+                title=doc.title.strip(),
+                scalars={
+                    "status": _norm_scope(doc.status),
+                    "root_scope": _norm_scope(doc.root_scope),
+                    "record_type": _norm_scope(doc.record_type),
+                    "collection": _norm_scope(doc.collection),
+                    "scope_kind": _norm_scope(doc.scope_kind),
+                    "scope_id": _norm_scope(doc.scope_id),
+                },
+                scopes=scopes,
+                body=doc.body,
+                sections=sections,
+                restricted=_is_hidden_fixture_path(path, hidden_paths),
+                superseded_slices=frozenset(superseded),
+            )
     return documents
 
 
@@ -437,20 +475,62 @@ def build_world(
     embedding_provider: str = "hashed",
     restricted_canaries: list[str] | None = None,
     reranker: str = "none",
+    sources_dir: Path | None = None,
+    hidden_subpaths: Sequence[str] = (),
 ) -> EvalWorld:
     """Copy the corpus into ``work_dir`` and ingest raw artifacts."""
     from .artifacts.schema import migrate_artifact_db
     from .artifacts.store import ArtifactStore
-    from .config import Settings
+    from .config import MemorySource, Settings
 
     vault_copy = work_dir / "vault"
     state_dir = work_dir / "state"
     shutil.copytree(vault, vault_copy)
     state_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_sources_dir = sources_dir
+    if resolved_sources_dir is None:
+        sibling_sources = vault.parent / "sources"
+        if sibling_sources.is_dir():
+            resolved_sources_dir = sibling_sources
+
+    retrieval_sources_list: list[MemorySource] = []
+    copied_sources: dict[str, Path] = {}
+    if resolved_sources_dir is not None and resolved_sources_dir.is_dir():
+        sources_copy = work_dir / "sources"
+        shutil.copytree(resolved_sources_dir, sources_copy)
+        for child in sorted(sources_copy.iterdir()):
+            if child.is_dir() and not child.name.startswith("."):
+                source_id = child.name.casefold()
+                retrieval_sources_list.append(MemorySource(source_id=source_id, root=child))
+                copied_sources[source_id] = child
+
+    hidden_paths_list: list[Path] = []
+    if hidden_subpaths:
+        for entry in hidden_subpaths:
+            norm = str(entry).replace("\\", "/").strip("/")
+            if "/" in norm:
+                src_id, rel = norm.split("/", 1)
+                if src_id in copied_sources:
+                    hidden_paths_list.append(copied_sources[src_id] / rel)
+                    continue
+            if norm in copied_sources:
+                hidden_paths_list.append(copied_sources[norm])
+    elif "private" in copied_sources:
+        # Default fixture convention: hide subfolders or files under sources/private/.
+        private_root = copied_sources["private"]
+        private_children = sorted(
+            child for child in private_root.iterdir() if not child.name.startswith(".")
+        )
+        hidden_paths_list.extend(private_children or [private_root])
+
+    hidden_paths = tuple(hidden_paths_list)
     settings = Settings(
         memory_root=vault_copy,
         state_dir=state_dir,
         graph_path=state_dir / "graph.json",
+        retrieval_sources=tuple(retrieval_sources_list),
+        hidden_paths=hidden_paths,
         embedding_provider=embedding_provider,
         artifact_db=state_dir / "artifacts.sqlite3",
         artifact_objects_dir=state_dir / "artifact-objects",
@@ -465,11 +545,19 @@ def build_world(
         store = ArtifactStore(settings)
         for batch in _parsed_batches(payload):
             store.apply_batch(batch)
+    extra_source_pairs = tuple((src.source_id, src.root) for src in settings.retrieval_sources)
+    all_source_pairs = ((settings.primary_source_id, vault_copy), *extra_source_pairs)
+    restricted_ids, hidden_rel_paths = _restricted_ids(all_source_pairs, hidden_paths)
     world = EvalWorld(
         settings=settings,
-        restricted_ids=_restricted_ids(vault_copy),
+        restricted_ids=restricted_ids,
         restricted_canaries=list(restricted_canaries or []),
-        documents=_parse_fixture_documents(vault_copy),
+        hidden_rel_paths=hidden_rel_paths,
+        documents=_parse_fixture_documents(
+            vault_copy,
+            extra_sources=extra_source_pairs,
+            hidden_paths=hidden_paths,
+        ),
     )
     with sqlite3.connect(settings.artifact_db) as connection:
         rows = connection.execute(
@@ -514,11 +602,16 @@ def build_world(
             world.artifact_titles[uri] = str(title or parent_title)
         if text:
             world.artifact_text[external_id] = text
+    all_md_paths = [
+        path
+        for _sid, root in all_source_pairs
+        if root.is_dir()
+        for path in root.rglob("*.md")
+    ]
     world.corpus = {
-        "markdown_files": sum(1 for _ in vault_copy.rglob("*.md")),
+        "markdown_files": len(all_md_paths),
         "restricted_files": sum(
-            1 for path in vault_copy.rglob("*.md")
-            if _is_restricted_path(path.relative_to(vault_copy))
+            1 for path in all_md_paths if _is_hidden_fixture_path(path, hidden_paths)
         ),
         "artifacts": len(rows),
         "artifacts_with_text": sum(1 for rec in world.artifact_records.values() if rec.text),
@@ -1012,12 +1105,21 @@ def _rank_of(items: list[RankedItem], memory_ids: set[str]) -> int | None:
 
 def restricted_leaks(world: EvalWorld, items: list[RankedItem]) -> list[str]:
     leaks: list[str] = []
+    hidden_rels = tuple(item.replace("\\", "/").strip("/").casefold() for item in world.hidden_rel_paths if item)
     for item in items:
         path = item.path.replace("\\", "/").casefold()
+        trimmed = path.strip("/")
+        hidden_path_hit = any(
+            trimmed == h
+            or trimmed.startswith(f"{h}/")
+            or f"/{h}/" in f"/{trimmed}/"
+            or trimmed.endswith(f"/{h}")
+            for h in hidden_rels
+        )
         if (
             item.memory_id in world.restricted_ids
             or item.memory_id.casefold() in world.restricted_ids
-            or "/restricted/" in f"/{path}"
+            or hidden_path_hit
             or any(canary in item.text for canary in world.restricted_canaries)
         ):
             leaks.append(item.memory_id)
@@ -1042,7 +1144,8 @@ def response_restricted_leaks(world: EvalWorld, response: Any) -> list[str]:
         target,
         forbidden_markers=world.restricted_canaries,
         restricted_ids=world.restricted_ids,
-        check_restricted_paths=True,
+        hidden_paths=world.hidden_rel_paths,
+        check_restricted_paths=False,
     )
 
 
@@ -1165,40 +1268,6 @@ def scope_leaks_for_case(world: EvalWorld, case: dict[str, Any], items: list[Ran
         elif wanted_status == "active" and _normalize(item.heading) in world.documents[item.memory_id].superseded_slices:
             leaked.add(f"{item.memory_id}#{item.heading}")
     return sorted(leaked)
-
-
-def _briefing_scopes(world: EvalWorld, cases: list[dict[str, Any]]) -> list[str]:
-    scopes: set[str] = {"restricted"}
-    root = world.settings.memory_root
-    for path in root.rglob("*.md"):
-        relative = path.relative_to(root)
-        if _is_restricted_path(relative):
-            scopes.update(part.casefold() for part in relative.parts[:-1])
-            scopes.add(path.stem.casefold())
-    for case in cases:
-        for value in (case.get("scope") or {}).values():
-            scopes.add(str(value).casefold())
-    return sorted(scopes)
-
-
-def briefing_leaks(world: EvalWorld, cases: list[dict[str, Any]]) -> dict[str, Any]:
-    """Check the briefing surfaces, which read the vault without the index."""
-    from .briefing import generate_global_memory_index, generate_scoped_briefing
-
-    scopes = _briefing_scopes(world, cases)
-    outputs = [("global", generate_global_memory_index(world.settings, write=False))]
-    outputs.extend(
-        (scope, generate_scoped_briefing(world.settings, scope, write=False))
-        for scope in scopes
-    )
-    leaks: list[str] = []
-    for scope, payload in outputs:
-        content = str(payload.get("content", ""))
-        if any(canary in content for canary in world.restricted_canaries) or re.search(
-            r"(?:^|[/`(])restricted/", content, re.I | re.M
-        ):
-            leaks.append(scope)
-    return {"scopes_checked": len(outputs), "leaking_scopes": leaks}
 
 
 # ---------------------------------------------------------------------------
@@ -1460,6 +1529,8 @@ def run_evaluation(
     reranker: str = "none",
     suite: str | None = None,
     include_vectors_off: bool = False,
+    sources_dir: Path | None = None,
+    hidden_subpaths: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Run production recall and the BM25 baseline over one corpus."""
     from .service import MemoryService
@@ -1476,6 +1547,8 @@ def run_evaluation(
             embedding_provider=embedding_provider,
             restricted_canaries=payload.get("restricted_canaries", []),
             reranker=reranker,
+            sources_dir=sources_dir,
+            hidden_subpaths=hidden_subpaths or tuple(payload.get("hidden_paths", ())),
         )
         with fixed_ranking_clock():
             service = MemoryService(world.settings)
@@ -1563,8 +1636,6 @@ def run_evaluation(
                             }
             finally:
                 baseline.close()
-            # Briefings write nothing with write=False, so they run after recall.
-            surfaces = {"briefing": briefing_leaks(world, cases)}
         corpus = dict(world.corpus)
         corpus["bm25_documents"] = baseline.chunks
         corpus["index_documents"] = sync.index.documents if sync.index else 0
@@ -1608,7 +1679,6 @@ def run_evaluation(
         "elapsed_seconds": round(time.perf_counter() - started, 2),
         "build_ms": build_ms,
         "corpus": corpus,
-        "surfaces": surfaces,
         "systems": systems,
         "execution_proof": {
             "embedding_provider": embedding_provider,
@@ -1886,12 +1956,6 @@ def evaluate_gate(
     leaks = production["all"]["restricted_leaks"]
     if leaks > 0:
         failures.append(f"restricted-leak: {leaks} restricted result(s) were returned")
-    briefing = (report.get("surfaces") or {}).get("briefing") or {}
-    if briefing.get("leaking_scopes"):
-        failures.append(
-            "restricted-leak: briefings expose restricted notes for scopes "
-            + ", ".join(briefing["leaking_scopes"])
-        )
     scope_leaks = production["all"].get("scope_leaks") or 0
     if scope_leaks > 0:
         failures.append(f"scope-leak: {scope_leaks} out-of-scope result(s) were returned")
@@ -2292,13 +2356,6 @@ def render_summary(report: dict[str, Any], gate: dict[str, Any] | None = None) -
             f"{_fmt(bm25_categories[name]['all']['mrr_at_10']):>9}"
             f"{_fmt(prod['ndcg_at_10']):>10}{other:>22}"
         )
-    briefing = (report.get("surfaces") or {}).get("briefing") or {}
-    if briefing:
-        lines.extend([
-            "",
-            f"Briefing surface: {briefing['scopes_checked']} scopes checked, "
-            f"leaking scopes: {', '.join(briefing['leaking_scopes']) or 'none'}",
-        ])
     bootstrap = (report.get("statistics") or {}).get("bootstrap") or {}
     if bootstrap.get("splits"):
         lines.extend([

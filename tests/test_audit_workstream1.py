@@ -654,11 +654,11 @@ def test_path_prefix_accepts_both_relative_and_source_qualified_paths(
     assert [c.memory_id for c in prefixed_hits.citations] == ["mem-note-deploy"]
 
 
-def test_retired_generations_are_never_deleted_by_sync(
+def test_unknown_files_in_retired_generations_are_never_deleted_by_sync(
     tmp_path: Path,
 ) -> None:
-    # Automatic retention only moves files. The user-invoked
-    # ai-memory-prune-generations command reclaims retired files.
+    # Automatic retention permanently deletes obsolete derived index files
+    # while leaving unknown non-derived files untouched and counted.
     settings = _settings(tmp_path)
     migrate_artifact_db(settings)
     service = MemoryService(settings)
@@ -669,12 +669,15 @@ def test_retired_generations_are_never_deleted_by_sync(
     for idx in range(4):
         file_path = archive / f"retired-{idx}.bin"
         file_path.write_bytes(b"x" * 1024)
+    stale_derived = archive / "graph-20260401T120000000000Z-1001.json"
+    stale_derived.write_text("{}", encoding="utf-8")
 
     result = generation_module._retire_old_generations(
         settings,
         legacy_keep=set(),
-        legacy_candidates=set(),
     )
-    assert "pruned_retired_files" not in result
+    assert result["removed_files"] == 1
+    assert not stale_derived.exists()
+    assert result["unknown_files"] == 4
     assert all((archive / f"retired-{idx}.bin").is_file() for idx in range(4))
     assert result["retired_files"] >= 4

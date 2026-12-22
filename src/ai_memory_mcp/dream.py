@@ -51,7 +51,6 @@ from .artifacts.schema import connect_artifact_db
 from .briefing import (
     generate_global_memory_index,
     generate_scoped_briefing,
-    is_restricted_path,
     scope_slug,
 )
 from .config import Settings
@@ -63,7 +62,7 @@ from .feedback import (
     offline_exposure_counts_from_audit,
 )
 from .frontmatter import split_frontmatter
-from .index import _eligible_markdown
+from .index import primary_notes
 from .intake import inspect_markdown, inspect_vault
 from .service import MemoryService
 from .slices import parse_markdown_slices
@@ -538,17 +537,15 @@ def _format_contradicted_target(rollup: FeedbackRollup) -> str:
 
 
 def _active_contradicted_targets(
-    root: Path,
-    source_id: str,
+    settings: Settings,
     rollups: dict[tuple[str, str], FeedbackRollup],
 ) -> list[str]:
     """Return sorted target labels whose contradictions are still active on disk."""
+    contradicted = {r.target_id for r in rollups.values() if r.status == "contradicted"}
     docs_by_id: dict[str, tuple[str, dict[str, str]]] = {}
-    if root.is_dir():
-        for path in _eligible_markdown(root):
-            try:
-                doc = parse_document(path, root, source_id=source_id)
-            except Exception:
+    if contradicted and settings.memory_root.is_dir():
+        for _, doc in primary_notes(settings):
+            if doc.memory_id not in contradicted:
                 continue
             body_hash = note_body_hash(doc.body)
             slice_hashes: dict[str, str] = {}
@@ -759,7 +756,7 @@ def run_dream(
     known_ids: dict[str, str] = {}
     placeholder_paths: list[Path] = []
     if root.is_dir():
-        for path in _eligible_markdown(root):
+        for path, doc in primary_notes(settings):
             rel = path.relative_to(root).as_posix()
             if (
                 rel.startswith(".")
@@ -767,12 +764,7 @@ def run_dream(
                 or rel.startswith("Archive/")
                 or rel.startswith("Briefings/")
                 or rel == "MEMORY.md"
-                or is_restricted_path(rel)
             ):
-                continue
-            try:
-                doc = parse_document(path, root, source_id=settings.primary_source_id)
-            except Exception:
                 continue
             known_ids.setdefault(doc.memory_id, rel)
             body_stripped = doc.body.strip()
@@ -799,8 +791,7 @@ def run_dream(
     report.stage1_transcripts_scanned = scanned_count
     report.stage1_substantive_turns = substantive_turns
     report.stage1_contradicted_targets = _active_contradicted_targets(
-        root,
-        settings.primary_source_id,
+        settings,
         rollups,
     )
     empty_artifacts = _find_empty_pending_artifacts(settings)

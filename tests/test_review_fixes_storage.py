@@ -76,18 +76,6 @@ def _publish(settings: Settings, count: int) -> list[str]:
     return published
 
 
-@pytest.fixture()
-def fake_trash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    trash = tmp_path / "fake-trash"
-    monkeypatch.setattr(platform_paths, "trash_directory", lambda: trash)
-    monkeypatch.setattr(platform_paths, "MACOS", False)
-    monkeypatch.setattr(platform_paths, "WINDOWS", False)
-    # Never let a test reach the real home directory.
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "home" / "share"))
-    return trash
-
-
 def _all_files(root: Path) -> set[str]:
     # Reader leases are transient: a recall that ends releases its lease at
     # any time, so they are not part of the state that prune must keep.
@@ -99,72 +87,66 @@ def _all_files(root: Path) -> set[str]:
 
 
 # --------------------------------------------------------------------------
-# Finding 1: retention must never delete, and transient errors must not retire
-# the last-good generation.
+# Automatic retention permanently deletes obsolete derived index files while
+# keeping valid tiered generations and deferring on transient read errors.
 
 
-def test_automatic_retention_never_unlinks_retired_files(
+def test_automatic_retention_deletes_unreferenced_legacy_retired_files(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = _settings(tmp_path)
     _publish(settings, 1)
     archive = settings.state_dir / "retired-generations"
     archive.mkdir(parents=True, exist_ok=True)
     for index in range(6):
-        (archive / f"artifact-segment-old-{index}.sqlite").write_bytes(b"x" * 4096)
-    # The former byte cap was smaller than one real segment.
-    monkeypatch.setattr(
-        generation_module, "MAX_RETIRED_GENERATION_BYTES", 1024, raising=False
-    )
-    unlinked: list[Path] = []
-    original_unlink = Path.unlink
+        (archive / f"artifact-segment-20260401T12000{index}000000Z-1001.sqlite").write_bytes(b"x" * 4096)
+    (archive / "retirement-ledger.jsonl").write_text('{"name":"old"}\n', encoding="utf-8")
 
-    def spy_unlink(self: Path, *args: object, **kwargs: object) -> None:
-        if archive in self.parents:
-            unlinked.append(self)
-        original_unlink(self, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(Path, "unlink", spy_unlink)
     result = generation_module._retire_old_generations(
-        settings, legacy_keep=set(), legacy_candidates=set()
+        settings, legacy_keep=set()
     )
 
-    assert unlinked == []
-    assert all((archive / f"artifact-segment-old-{i}.sqlite").is_file() for i in range(6))
-    assert result["retired_files"] >= 6
+    assert result["removed_files"] == 6
+    assert result["removed_bytes"] == 6 * 4096
+    assert result["retired_files"] == 0
+    assert not archive.exists()
 
 
-def test_sync_moves_superseded_files_and_records_the_retirement_time(
+def test_sync_permanently_deletes_superseded_derived_files(
     tmp_path: Path,
 ) -> None:
     settings = _settings(tmp_path)
-    published = _publish(settings, 3)
+    published = _publish(settings, 4)
     archive = settings.state_dir / "retired-generations"
-    assert (archive / f"generation-{published[0]}.json").is_file()
-    ledger = [
-        json.loads(line)
-        for line in (archive / "retirement-ledger.jsonl").read_text().splitlines()
-    ]
-    assert f"generation-{published[0]}.json" in {entry["name"] for entry in ledger}
-    assert all(abs(entry["retired_at"] - time.time()) < 600 for entry in ledger)
+    assert not archive.exists()
+    assert (settings.state_dir / f"generation-{published[0]}.json").is_file()
+    assert not (settings.state_dir / f"generation-{published[1]}.json").exists()
+    assert (settings.state_dir / f"generation-{published[2]}.json").is_file()
+    assert (settings.state_dir / f"generation-{published[3]}.json").is_file()
 
 
-def test_retirement_never_overwrites_an_earlier_retired_file(tmp_path: Path) -> None:
+def test_retention_deletes_unreferenced_derived_files_and_preserves_unknown(
+    tmp_path: Path,
+) -> None:
     settings = _settings(tmp_path)
     _publish(settings, 1)
     archive = settings.state_dir / "retired-generations"
     archive.mkdir(parents=True, exist_ok=True)
-    (archive / "index-legacy.sqlite").write_bytes(b"first retired copy")
-    stale = settings.state_dir / "index-legacy.sqlite"
+    retired_stale = archive / "index-20260401T120000000000Z-1001.sqlite"
+    retired_stale.write_bytes(b"first retired copy")
+    (archive / "custom-note.txt").write_text("keep me", encoding="utf-8")
+    stale = settings.state_dir / "index-20260401T120000000000Z-1002.sqlite"
     stale.write_bytes(b"second retired copy")
 
-    generation_module._retire_old_generations(
-        settings, legacy_keep=set(), legacy_candidates={stale}
+    result = generation_module._retire_old_generations(
+        settings, legacy_keep=set()
     )
 
-    contents = {path.read_bytes() for path in archive.glob("index-legacy*.sqlite")}
-    assert contents == {b"first retired copy", b"second retired copy"}
+    assert result["removed_files"] == 2
+    assert result["unknown_files"] == 1
+    assert not stale.exists()
+    assert not retired_stale.exists()
+    assert (archive / "custom-note.txt").read_text(encoding="utf-8") == "keep me"
 
 
 def test_transient_validation_error_does_not_retire_the_last_good_generation(
@@ -184,7 +166,7 @@ def test_transient_validation_error_does_not_retire_the_last_good_generation(
 
     monkeypatch.setattr(generation_module, "_sqlite_metrics", flaky)
     result = generation_module._retire_old_generations(
-        settings, legacy_keep=set(), legacy_candidates=set()
+        settings, legacy_keep=set()
     )
 
     assert result["deferred"] is True
@@ -213,84 +195,54 @@ def test_permission_error_during_validation_raises_instead_of_invalid(
 
 def test_prune_dry_run_lists_candidates_and_changes_nothing(
     tmp_path: Path,
-    fake_trash: Path,
 ) -> None:
     from ai_memory_mcp.generation_prune import prune_generations
 
     settings = _settings(tmp_path)
-    _publish(settings, 3)
+    _publish(settings, 2)
+    archive = settings.state_dir / "retired-generations"
+    archive.mkdir(parents=True, exist_ok=True)
+    stale = archive / "graph-20260401T120000000000Z-1001.json"
+    stale.write_text("{}", encoding="utf-8")
     before = _all_files(settings.state_dir)
 
-    recent = prune_generations(settings)
-    assert recent["mode"] == "dry-run"
-    assert recent["candidates"] == []
-    assert recent["kept_recent"]
-
-    later = prune_generations(settings, now=time.time() + 8 * DAY)
-    assert later["candidate_count"] == len(recent["kept_recent"])
-    assert later["total_bytes"] == sum(item["bytes"] for item in later["candidates"])
-    assert all(item["age_days"] >= 7 for item in later["candidates"])
+    report = prune_generations(settings)
+    assert report["mode"] == "dry-run"
+    assert report["candidate_count"] == 1
+    assert report["candidates"][0]["path"] == str(stale)
+    assert report["total_bytes"] == stale.stat().st_size
     assert _all_files(settings.state_dir) == before
-    assert not fake_trash.exists()
 
 
-def test_prune_apply_moves_candidates_to_the_xdg_trash(
+def test_prune_apply_deletes_candidates_permanently(
     tmp_path: Path,
-    fake_trash: Path,
 ) -> None:
     from ai_memory_mcp.generation_prune import prune_generations
 
     settings = _settings(tmp_path)
-    _publish(settings, 3)
+    _publish(settings, 2)
     current = load_current_generation(settings)
     assert current is not None
+    archive = settings.state_dir / "retired-generations"
+    archive.mkdir(parents=True, exist_ok=True)
+    stale = archive / "graph-20260401T120000000000Z-1001.json"
+    stale.write_text("{}", encoding="utf-8")
 
-    report = prune_generations(settings, apply=True, now=time.time() + 8 * DAY)
+    report = prune_generations(settings, apply=True)
 
-    assert report["mode"] == "trash"
-    assert report["candidate_count"] > 0
+    assert report["mode"] == "apply"
+    assert report["candidate_count"] == 1
     assert report["failed"] == 0
-    for item in report["candidates"]:
-        assert item["action"] == "moved-to-trash"
-        destination = Path(item["destination"])
-        assert destination.parent == fake_trash / "files"
-        assert destination.exists()
-        info = (fake_trash / "info" / f"{destination.name}.trashinfo").read_text()
-        assert info.startswith("[Trash Info]\nPath=")
-        assert "DeletionDate=" in info
+    assert report["candidates"][0]["action"] == "deleted"
+    assert not stale.exists()
+    assert not archive.exists()
     # The active generation still serves recall.
     assert load_current_generation(settings)["generation_id"] == current["generation_id"]
     assert MemoryService(settings).recall("retention record").citations
 
 
-def test_prune_apply_uses_a_unique_name_in_the_macos_trash(
-    tmp_path: Path,
-    fake_trash: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from ai_memory_mcp.generation_prune import prune_generations
-
-    monkeypatch.setattr(platform_paths, "MACOS", True)
-    settings = _settings(tmp_path)
-    _publish(settings, 1)
-    archive = settings.state_dir / "retired-generations"
-    archive.mkdir(parents=True, exist_ok=True)
-    (archive / "graph-old.json").write_text("{}", encoding="utf-8")
-    fake_trash.mkdir(parents=True)
-    (fake_trash / "graph-old.json").write_text("unrelated", encoding="utf-8")
-
-    report = prune_generations(settings, apply=True, now=time.time() + 400 * DAY)
-
-    moved = [Path(item["destination"]) for item in report["candidates"]]
-    assert len(moved) == 1
-    assert moved[0].parent == fake_trash
-    assert moved[0].name != "graph-old.json"
-    assert (fake_trash / "graph-old.json").read_text(encoding="utf-8") == "unrelated"
-
-
 def test_prune_aborts_when_generation_validation_fails(
     tmp_path: Path,
-    fake_trash: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ai_memory_mcp.generation_prune import PruneAborted, prune_generations
@@ -306,12 +258,10 @@ def test_prune_aborts_when_generation_validation_fails(
     with pytest.raises(PruneAborted):
         prune_generations(settings, apply=True, now=time.time() + 30 * DAY)
     assert _all_files(settings.state_dir) == before
-    assert not fake_trash.exists()
 
 
 def test_prune_keeps_a_retired_rollback_generation_when_none_is_live(
     tmp_path: Path,
-    fake_trash: Path,
 ) -> None:
     from ai_memory_mcp.generation_prune import prune_generations
 
@@ -334,108 +284,42 @@ def test_prune_keeps_a_retired_rollback_generation_when_none_is_live(
     assert previous.name not in {Path(item["path"]).name for item in report["candidates"]}
 
 
-def test_prune_reports_and_reclaims_the_legacy_vault_index_folder(
+def test_prune_never_touches_vault_index_folder_outside_state_dir(
     tmp_path: Path,
-    fake_trash: Path,
 ) -> None:
     from ai_memory_mcp.generation_prune import prune_generations
 
     settings = _settings(tmp_path)
     _publish(settings, 1)
-    legacy = settings.memory_root / ".ai-memory" / "indexes"
-    legacy.mkdir(parents=True)
-    old_file = legacy / "index-legacy.sqlite"
-    old_file.write_bytes(b"y" * 2048)
-    old = time.time() - 30 * DAY
-    os.utime(old_file, (old, old))
-    os.utime(legacy, (old, old))
+    other = settings.memory_root / ".ai-memory" / "indexes"
+    other.mkdir(parents=True)
+    user_file = other / "my-notes.txt"
+    user_file.write_text("keep", encoding="utf-8")
 
-    dry = prune_generations(settings)
-    legacy_items = [item for item in dry["candidates"] if item["kind"] == "legacy-index-folder"]
-    assert len(legacy_items) == 1
-    assert legacy_items[0]["bytes"] == 2048
-    assert legacy.is_dir()
-
-    applied = prune_generations(settings, apply=True)
-    assert not legacy.exists()
-    destination = next(
-        Path(item["destination"])
-        for item in applied["candidates"]
-        if item["kind"] == "legacy-index-folder"
-    )
-    assert (destination / "index-legacy.sqlite").read_bytes() == b"y" * 2048
-
-
-def test_prune_ignores_the_vault_index_folder_when_it_is_the_state_dir(
-    tmp_path: Path,
-) -> None:
-    from ai_memory_mcp.generation_prune import legacy_index_dir
-
-    vault = tmp_path / "vault"
-    state = vault / ".ai-memory" / "indexes"
-    state.mkdir(parents=True)
-    settings = Settings(memory_root=vault, state_dir=state, graph_path=tmp_path / "g.json")
-    assert legacy_index_dir(settings) is None
-
-
-def test_legacy_index_dir_finds_vault_indexes_when_data_dir_is_external(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from ai_memory_mcp.generation_prune import legacy_index_dir
-
-    vault = tmp_path / "vault"
-    ext = tmp_path / "ext-data"
-    (vault / ".ai-memory" / "indexes").mkdir(parents=True)
-    monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(vault))
-    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(ext))
-    settings = Settings.from_env()
-    assert legacy_index_dir(settings) == vault / ".ai-memory" / "indexes"
-
-
-def test_prune_on_windows_requires_the_permanent_flag(
-    tmp_path: Path,
-    fake_trash: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from ai_memory_mcp.generation_prune import PruneAborted, prune_generations
-
-    settings = _settings(tmp_path)
-    _publish(settings, 3)
-    monkeypatch.setattr(platform_paths, "trash_directory", lambda: None)
-    before = _all_files(settings.state_dir)
-
-    with pytest.raises(PruneAborted, match="--permanent"):
-        prune_generations(settings, apply=True, now=time.time() + 30 * DAY)
-    assert _all_files(settings.state_dir) == before
-
-    report = prune_generations(
-        settings, apply=True, permanent=True, now=time.time() + 30 * DAY
-    )
-    assert report["mode"] == "permanent"
-    assert report["candidate_count"] > 0
-    assert all(not Path(item["path"]).exists() for item in report["candidates"])
-    assert MemoryService(settings).recall("retention record").citations
+    report = prune_generations(settings, apply=True)
+    assert report["candidate_count"] == 0
+    assert user_file.read_text(encoding="utf-8") == "keep"
 
 
 def test_prune_cli_prints_candidates_and_total(
     tmp_path: Path,
-    fake_trash: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from ai_memory_mcp import cli
 
     settings = _settings(tmp_path)
-    _publish(settings, 3)
+    _publish(settings, 2)
+    archive = settings.state_dir / "retired-generations"
+    archive.mkdir(parents=True, exist_ok=True)
+    (archive / "graph-20260401T120000000000Z-1001.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: settings))
 
-    cli.prune_generations_main(["--min-age-days", "0"])
+    cli.prune_generations_main([])
     output = capsys.readouterr().out
     assert output.startswith("Dry run. No file was changed.")
     assert "candidate\t" in output
     assert "Total: " in output
-    assert not fake_trash.exists()
 
     def abort(*_args: object, **_kwargs: object) -> None:
         from ai_memory_mcp.generation_prune import PruneAborted
@@ -448,10 +332,11 @@ def test_prune_cli_prints_candidates_and_total(
     assert stopped.value.code == 2
 
 
-def test_retention_days_default_comes_from_constants() -> None:
+def test_retention_count_default_and_no_retention_days_constant() -> None:
     from ai_memory_mcp import constants
 
-    assert constants.GENERATION_RETENTION_DAYS == 7.0
+    assert constants.GENERATION_RETENTION_COUNT == 2
+    assert not hasattr(constants, "GENERATION_RETENTION_DAYS")
 
 
 # --------------------------------------------------------------------------

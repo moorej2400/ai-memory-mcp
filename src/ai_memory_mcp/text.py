@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+try:
+    _YAML_C_LOADER = yaml.CSafeLoader
+except AttributeError:  # pragma: no cover - PyYAML built without LibYAML
+    _YAML_C_LOADER = None
 
 from .constants import CHUNK_OVERLAP_CHARS
 from .frontmatter import split_frontmatter
@@ -336,12 +340,26 @@ def _as_strings(value: Any) -> list[str]:
     return [str(value)]
 
 
+def load_yaml_frontmatter(header: str) -> Any:
+    """Parse YAML frontmatter with the fast C loader.
+
+    Tabs, backslashes and errors go to SafeLoader. The C loader still accepts a few
+    headers that SafeLoader rejects.
+    """
+    if _YAML_C_LOADER is None or "\t" in header or "\\" in header:
+        return yaml.safe_load(header)
+    try:
+        return yaml.load(header, Loader=_YAML_C_LOADER)
+    except (yaml.YAMLError, UnicodeEncodeError):
+        return yaml.safe_load(header)
+
+
 def _frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     header, body = split_frontmatter(raw)
     if header is None:
         return {}, raw
     try:
-        metadata = yaml.safe_load(header)
+        metadata = load_yaml_frontmatter(header)
     except yaml.YAMLError as exc:
         raise ValueError(f"Invalid YAML frontmatter: {exc}") from exc
     if metadata is None:

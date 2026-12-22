@@ -97,18 +97,26 @@ class _KeywordReranker:
 
 
 # ---------------------------------------------------------------------------
-# Finding 2: Immediate revocation when a note is moved to Restricted, deleted,
-# or symlinked (exact, ranked, graph, stale, and after failed sync).
+# Finding 2: Immediate revocation when a note is hidden via AI_MEMORY_HIDDEN_PATHS,
+# deleted, or symlinked (exact, ranked, graph, stale, and after failed sync).
 # ---------------------------------------------------------------------------
 
 
-def test_moved_to_restricted_revoked_immediately_in_exact_ranked_and_graph(
+def test_hidden_path_revoked_immediately_in_exact_ranked_and_graph(
     tmp_path: Path,
 ) -> None:
-    settings = _settings(tmp_path)
+    from dataclasses import replace
+    from ai_memory_mcp.config import MemorySource
+
+    extra_root = tmp_path / "extra"
+    extra_root.mkdir()
+    settings = replace(
+        _settings(tmp_path),
+        retrieval_sources=(MemorySource(source_id="extra", root=extra_root),),
+    )
     vault = settings.memory_root
     _write_note(
-        vault,
+        extra_root,
         "intake.md",
         memory_id="mem-intake",
         title="Intake Secret",
@@ -125,9 +133,9 @@ def test_moved_to_restricted_revoked_immediately_in_exact_ranked_and_graph(
     service = MemoryService(settings)
     assert service.sync().ok
 
-    # Move intake.md into Restricted/ without syncing.
-    (vault / "Restricted").mkdir()
-    (vault / "intake.md").rename(vault / "Restricted" / "intake.md")
+    # Hide intake.md via hidden_paths without syncing (simulating server restart).
+    hidden_settings = replace(settings, hidden_paths=(extra_root / "intake.md",))
+    service = MemoryService(hidden_settings)
 
     # 1. Before freshness reconciliation: exact, ranked, and graph must omit it.
     exact_before = service.recall("mem-intake")
@@ -145,7 +153,7 @@ def test_moved_to_restricted_revoked_immediately_in_exact_ranked_and_graph(
         assert "intake" not in (rel.target_label or "").casefold()
 
     # 2. After freshness reconciliation: still omitted, anchor still works.
-    reconcile_markdown(settings)
+    reconcile_markdown(hidden_settings)
     exact_reconciled = service.recall("mem-intake")
     assert "mem-intake" not in {e.memory_id for e in exact_reconciled.evidence}
     ranked_reconciled = service.recall("Visibility marker MAGENTA?")
@@ -686,9 +694,9 @@ def test_live_eligibility_blocks_revoked_wikilink_and_successor_and_unreadable(
     )
     assert service.sync().ok
 
-    restricted = vault / "Restricted"
-    restricted.mkdir()
-    secret_file.rename(restricted / "secret.md")
+    trash_dir = vault / ".trash"
+    trash_dir.mkdir()
+    secret_file.rename(trash_dir / "secret.md")
 
     hub_res = service.recall("Hub Station valve details", limit=5)
     assert all(e.memory_id != "mem-secret" for e in hub_res.evidence)
@@ -1057,16 +1065,16 @@ def test_lazy_graph_eligibility_blocks_revoked_chain_and_preserves_scope_and_cas
         assert path_shared["found"] is True
         assert any(step["target_path"] == "" for step in path_shared["path"])
 
-    # 1. Revoke B by moving into Restricted/ post-sync.
-    restricted = vault / "Restricted"
-    restricted.mkdir()
-    restricted_b = restricted / "NoteB.md"
-    note_b.rename(restricted_b)
+    # 1. Revoke B by moving into .trash/ post-sync.
+    trash_dir = vault / ".trash"
+    trash_dir.mkdir()
+    trashed_b = trash_dir / "NoteB.md"
+    note_b.rename(trashed_b)
     _assert_revoked_blocked()
 
     # 2. Revoke B by replacing with a symlink post-sync.
     outside_b = tmp_path / "outside_b.md"
-    restricted_b.rename(outside_b)
+    trashed_b.rename(outside_b)
     note_b.symlink_to(outside_b)
     _assert_revoked_blocked()
 

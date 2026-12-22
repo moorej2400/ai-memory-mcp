@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import sqlite3
+import stat
 import threading
 import time
 from contextlib import contextmanager
@@ -44,7 +45,7 @@ from .rerank import (
     create_reranker,
     rerank_hits,
 )
-from .config import Settings
+from .config import Settings, hidden_file_ids, is_path_hidden
 from .memory_graph import MemoryGraph
 from .generation import (
     current_graph_path,
@@ -1068,12 +1069,26 @@ class MemoryService:
             source.source_id: source.root for source in self.settings.memory_sources
         }
         eligibility_cache: dict[str, bool] = {}
+        hidden_ids = hidden_file_ids(self.settings.hidden_paths) if self.settings.hidden_paths else frozenset()
+        dir_cache: dict[Path, bool] = {}
+        if self.settings.hidden_paths:
+            for root in source_roots.values():
+                if is_path_hidden(root, self.settings.hidden_paths):
+                    dir_cache[root] = False
 
         def _is_markdown_path_eligible(indexed_path: str) -> bool:
             cached = eligibility_cache.get(indexed_path)
             if cached is not None:
                 return cached
-            eligible = self._check_markdown_path_eligible(indexed_path, source_roots)
+            if hidden_ids or dir_cache:
+                eligible = self._check_markdown_path_eligible(
+                    indexed_path,
+                    source_roots,
+                    hidden_ids=hidden_ids,
+                    dir_cache=dir_cache,
+                )
+            else:
+                eligible = self._check_markdown_path_eligible(indexed_path, source_roots)
             eligibility_cache[indexed_path] = eligible
             return eligible
 
@@ -1284,6 +1299,7 @@ class MemoryService:
                 scope=scope,
                 limit=search_limit,
                 expand_context=False,
+                for_reranker=not isinstance(reranker, NullReranker),
                 path_filter=_is_markdown_path_eligible,
             )
             execution_state.completed_providers.append("markdown")
@@ -2375,6 +2391,9 @@ class MemoryService:
     def _check_markdown_path_eligible(
         indexed_path: str,
         source_roots: dict[str, Path],
+        *,
+        hidden_ids: frozenset[tuple[int, int]] | None = None,
+        dir_cache: dict[Path, bool] | None = None,
     ) -> bool:
         """Verify on-disk eligibility of one indexed Markdown source path."""
         if "/" not in indexed_path:
@@ -2384,22 +2403,31 @@ class MemoryService:
         if root is None or not rel_path:
             return False
         parts = [part for part in rel_path.replace("\\", "/").split("/") if part]
-        if not parts:
+        if not parts or parts[-1].startswith(".") or not parts[-1].casefold().endswith(".md"):
             return False
-        if parts[-1].startswith(".") or not parts[-1].casefold().endswith(".md"):
-            return False
+        ids = hidden_ids if hidden_ids is not None else frozenset()
         current = root
         try:
-            if not current.is_dir():
+            def _dir_ok(path: Path, follow: bool) -> bool:
+                if dir_cache is not None and path in dir_cache:
+                    return dir_cache[path]
+                st = os.stat(path) if follow else os.lstat(path)
+                ok = stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) not in ids
+                if dir_cache is not None:
+                    dir_cache[path] = ok
+                return ok
+
+            if not _dir_ok(current, True):
                 return False
             for segment in parts[:-1]:
                 if segment.startswith(".") or segment.casefold() in INELIGIBLE_DIRS:
                     return False
                 current = current / segment
-                if current.is_symlink() or not current.is_dir():
+                if not _dir_ok(current, False):
                     return False
             target = current / parts[-1]
-            return not target.is_symlink() and target.is_file() and os.access(target, os.R_OK)
+            st = os.lstat(target)
+            return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) not in ids and os.access(target, os.R_OK)
         except OSError:
             return False
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "frozen_at": "2026-12-20T21:17:44Z",
-  "sha256": "d68c4f8a3065b8c687f82db3f77506c4d267b8ffb2f0fcb69e432aaf1dfb695c",
+  "frozen_at": "2026-12-22T05:28:36Z",
+  "sha256": "267b06699ba874079678064dbb569103c17cf5ca7a581821d749f044aec494a0",
   "files": [
     "cases.json",
     "fixtures/artifacts.json",
@@ -149,8 +149,6 @@
     "fixtures/vault/Projects/Marigold/Specs/benefit-plan-tier-silver-25.md",
     "fixtures/vault/Projects/Marigold/Specs/benefit-plan-tier-silver-secondary-25.md",
     "fixtures/vault/Projects/Marigold/StipendLedger.md",
-    "fixtures/vault/Projects/Restricted/AcquisitionShortlist.md",
-    "fixtures/vault/Projects/Restricted/ExecutiveCompDraft.md",
     "fixtures/vault/Projects/Saffron/Archive/saffron-mxs-21-arch-a.md",
     "fixtures/vault/Projects/Saffron/Archive/saffron-mxs-21-arch-b.md",
     "fixtures/vault/Projects/Saffron/Decisions/saffron-tmp-05-v2.md",
@@ -293,6 +291,8 @@
     "fixtures/vault/Projects/Verbena/Specs/dome-orchid-secondary-19.md",
     "fixtures/vault/Projects/Verbena/Specs/irrigation-zone-3-20.md",
     "fixtures/vault/Projects/Verbena/Specs/irrigation-zone-3-secondary-20.md",
-    "fixtures/vault/Projects/Verbena/Specs/irrigation-zone-8-20.md"
+    "fixtures/vault/Projects/Verbena/Specs/irrigation-zone-8-20.md",
+    "fixtures/sources/private/Projects/Restricted/AcquisitionShortlist.md",
+    "fixtures/sources/private/Projects/Restricted/ExecutiveCompDraft.md"
   ]
 }

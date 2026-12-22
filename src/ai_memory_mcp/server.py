@@ -138,7 +138,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         def reconcile() -> None:
             while not stopped.is_set():
                 try:
-                    reconcile_markdown(settings)
+                    reconcile_markdown(settings, min_interval=RECONCILIATION_INTERVAL_SECONDS)
                 except (OSError, ValueError, sqlite3.DatabaseError):
                     # The last marker expires if reconciliation cannot finish.
                     pass

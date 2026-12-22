@@ -417,9 +417,18 @@ def test_memory_read_by_id_finds_unsynced_note(tmp_path: Path) -> None:
     assert "Hand body." in read_memory_note(settings, memory_id="mem-hand")["content"]
 
 
-def test_memory_read_fallback_skips_restricted_and_hidden(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    _write(settings.memory_root, "Restricted/Secret.md", "mem-secret", "Secret", "Secret body.")
+def test_memory_read_fallback_skips_hidden_paths_and_dot_folders(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from ai_memory_mcp.config import MemorySource
+
+    extra_root = tmp_path / "extra"
+    hidden_dir = extra_root / "Private"
+    settings = replace(
+        _settings(tmp_path),
+        retrieval_sources=(MemorySource(source_id="extra", root=extra_root),),
+        hidden_paths=(hidden_dir,),
+    )
+    _write(extra_root, "Private/Secret.md", "mem-secret", "Secret", "Secret body.")
     _write(settings.memory_root, ".hidden/Hidden.md", "mem-hidden", "Hidden", "Hidden body.")
     for memory_id in ("mem-secret", "mem-hidden"):
         with pytest.raises(FileNotFoundError):

@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 
 from ai_memory_mcp import query_log
 from ai_memory_mcp import ann
-from ai_memory_mcp.ann import quantized_shortlist
+from ai_memory_mcp.ann import quantized_score_blocks, quantized_shortlist
 from ai_memory_mcp.models import RecallResponse
 from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
 from ai_memory_mcp.recall_worker import _deserialize_settings
@@ -53,14 +53,11 @@ def test_compact_shortlist_keeps_the_previous_candidate_order(block_size, limit)
     vectors = rng.integers(-2, 3, (143, 12), dtype=np.int8)
     query = rng.integers(-2, 3, 12, dtype=np.int8)
     rows = [(f"vector-{index:04}", vector.tobytes()) for index, vector in enumerate(vectors)]
-    expected = []
-    for offset in range(0, len(rows), block_size):
-        block = rows[offset:offset + block_size]
-        scores = vectors[offset:offset + block_size] @ query.astype(np.float32)
-        keep = min(limit, len(block))
-        selected = np.argpartition(scores, -keep)[-keep:] if keep < len(block) else range(len(block))
-        expected.extend((-float(scores[index]), block[index][0]) for index in selected)
-        expected = sorted(expected)[:limit]
+    scores = vectors.astype(np.float32) @ query.astype(np.float32)
+    expected = sorted(
+        (-float(score), f"vector-{index:04}")
+        for index, score in enumerate(scores)
+    )[:limit]
     assert quantized_shortlist(iter(rows), query.tobytes(), 12, limit, block_size=block_size) == expected
 
 
@@ -88,6 +85,67 @@ def test_compact_shortlist_ignores_empty_vectors_but_rejects_invalid_lengths():
     assert quantized_shortlist(rows, query, 4, 2, block_size=2) == [(-4.0, "valid")]
     with pytest.raises(ValueError, match="invalid byte length"):
         quantized_shortlist([("truncated", query[:2])], query, 4, 1)
+
+
+@pytest.mark.parametrize("block_size", [3, 31, 500])
+@pytest.mark.parametrize("limit", [1, 17, 200])
+@pytest.mark.parametrize("masked", [False, True])
+def test_quantized_shortlist_matrices_matches_exact_global_order_and_ties(
+    block_size, limit, masked
+):
+    np = pytest.importorskip("numpy")
+
+    rng = np.random.default_rng(27)
+    # Small value range creates heavy boundary ties across two segments.
+    vec_a = rng.integers(-2, 3, (97, 12), dtype=np.int8)
+    vec_b = rng.integers(-2, 3, (61, 12), dtype=np.int8)
+    query = rng.integers(-2, 3, 12, dtype=np.int8)
+    ids_a = [f"seg-a-{i:04d}" for i in range(len(vec_a))]
+    ids_b = [f"seg-b-{i:04d}" for i in range(len(vec_b))]
+    mask_a = rng.random(len(vec_a)) < 0.65 if masked else None
+    mask_b = rng.random(len(vec_b)) < 0.35 if masked else None
+
+    expected = []
+    for vecs, ids, mask in ((vec_a, ids_a, mask_a), (vec_b, ids_b, mask_b)):
+        scores = vecs.astype(np.float32) @ query.astype(np.float32)
+        for idx, (score, identity) in enumerate(zip(scores, ids)):
+            if mask is None or mask[idx]:
+                expected.append((-float(score), identity))
+    expected = sorted(expected)[:limit]
+
+    scores, ids = quantized_score_blocks(
+        [
+            (vec_a, np.asarray(ids_a, dtype=object), mask_a),
+            (vec_b, np.asarray(ids_b, dtype=object), mask_b),
+        ],
+        query.tobytes(),
+        12,
+        limit=limit,
+        block_size=block_size,
+    )
+    assert [(-float(score), str(identity)) for score, identity in zip(scores, ids)] == expected
+
+
+def test_quantized_shortlist_matrices_validates_dimensions_and_handles_empty():
+    np = pytest.importorskip("numpy")
+
+    query = np.ones(4, dtype=np.int8).tobytes()
+    empty = np.empty((0, 4), dtype=np.int8)
+    scores, ids = quantized_score_blocks([(empty, np.empty(0, dtype=object), None)], query, 4, limit=5)
+    assert len(scores) == 0 and len(ids) == 0
+    all_false = np.zeros(3, dtype=np.bool_)
+    mat = np.ones((3, 4), dtype=np.int8)
+    scores, ids = quantized_score_blocks(
+        [(mat, np.asarray(["id-0", "id-1", "id-2"], dtype=object), all_false)],
+        query,
+        4,
+        limit=5,
+    )
+    assert len(scores) == 0 and len(ids) == 0
+    with pytest.raises(ValueError, match="invalid dimension"):
+        quantized_score_blocks([(np.ones((2, 3), dtype=np.int8), np.empty(2, dtype=object), None)], query, 4, limit=1)
+    with pytest.raises(ValueError, match="invalid byte length"):
+        quantized_score_blocks([(mat, np.empty(3, dtype=object), None)], query[:2], 4, limit=1)
 
 
 def test_content_logging_is_explicit_and_does_not_change_digest_audit(benchmark_settings, tmp_path):

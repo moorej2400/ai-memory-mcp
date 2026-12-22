@@ -63,17 +63,6 @@ def _publish(settings: Settings, count: int) -> list[str]:
     return published
 
 
-@pytest.fixture()
-def fake_trash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    trash = tmp_path / "fake-trash"
-    monkeypatch.setattr(platform_paths, "trash_directory", lambda: trash)
-    monkeypatch.setattr(platform_paths, "MACOS", False)
-    monkeypatch.setattr(platform_paths, "WINDOWS", False)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "home" / "share"))
-    return trash
-
-
 def _all_files(root: Path) -> set[str]:
     return {
         str(path.relative_to(root))
@@ -124,7 +113,6 @@ def test_corrupt_graph_content_is_still_a_definite_defect(tmp_path: Path) -> Non
 
 def test_prune_aborts_when_a_graph_read_is_denied(
     tmp_path: Path,
-    fake_trash: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ai_memory_mcp.generation_prune import PruneAborted, prune_generations
@@ -142,12 +130,10 @@ def test_prune_aborts_when_a_graph_read_is_denied(
     with pytest.raises(PruneAborted):
         prune_generations(settings, apply=True, now=time.time() + 30 * DAY)
     assert _all_files(settings.state_dir) == before
-    assert not fake_trash.exists()
 
 
 def test_prune_aborts_when_a_manifest_read_is_denied(
     tmp_path: Path,
-    fake_trash: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ai_memory_mcp.generation_prune import PruneAborted, prune_generations
@@ -161,7 +147,6 @@ def test_prune_aborts_when_a_manifest_read_is_denied(
     with pytest.raises(PruneAborted):
         prune_generations(settings, apply=True, now=time.time() + 30 * DAY)
     assert _all_files(settings.state_dir) == before
-    assert not fake_trash.exists()
 
 
 def test_retention_defers_when_a_manifest_read_is_denied(
@@ -174,7 +159,7 @@ def test_retention_defers_when_a_manifest_read_is_denied(
     _deny_reads(monkeypatch, lambda path: path.name == locked)
 
     result = generation_module._retire_old_generations(
-        settings, legacy_keep=set(), legacy_candidates=set()
+        settings, legacy_keep=set()
     )
     assert result["deferred"] is True
     assert result["removed_files"] == 0

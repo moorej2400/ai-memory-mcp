@@ -461,6 +461,26 @@ def test_channel_quota_counts_distinct_notes_when_one_note_has_several_slices() 
     assert top_ids[-1] == "lex-2nd-note"
 
 
+def test_reranker_window_gives_vectors_a_larger_share() -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    both = [_quota_hit(f"both-{i}", lex=20 + i, sem=20 + i, score=0.9 - i * 0.01) for i in range(10)]
+    lexical = [_quota_hit(f"lex-{i}", lex=i, score=0.4) for i in range(1, 11)]
+    semantic = [_quota_hit(f"sem-{i}", sem=i, score=0.4) for i in range(1, 11)]
+
+    def window(for_reranker: bool) -> tuple[int, int]:
+        results = RetrievalEngine._rerank_hits(
+            "query", [*both, *lexical, *semantic], 10,
+            datetime(2026, 6, 1, tzinfo=timezone.utc), window=10, for_reranker=for_reranker,
+        )
+        ids = [hit.memory_id for hit in results[:10]]
+        return sum(i.startswith("lex-") for i in ids), sum(i.startswith("sem-") for i in ids)
+
+    assert window(False) == (4, 4)
+    assert window(True) == (2, 7)
+
+
 def test_channel_quota_handles_small_limit() -> None:
     from datetime import datetime, timezone
     from ai_memory_mcp.retrieval import RetrievalEngine

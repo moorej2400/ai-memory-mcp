@@ -22,10 +22,9 @@ from .feedback import (
     load_feedback_rollups,
     note_body_hash,
 )
-from .index import _eligible_markdown
+from .index import primary_notes
 from .slices import active_sections, parse_markdown_slices, slugify_heading
 from .recall_masking import mask_text, note_masker
-from .text import parse_document
 
 MAX_GLOBAL_LINES = 200
 MAX_GLOBAL_BYTES = 20 * 1024
@@ -37,16 +36,6 @@ MAX_SCOPED_BYTES = 12 * 1024
 PROMOTION_MIN_VALIDATED_EPISODES = 2
 
 
-def is_restricted_path(rel: str) -> bool:
-    """Return True when any segment of a vault-relative path is `restricted`.
-
-    This matches the indexer and capture rule: a directory named
-    `Restricted` (in any letter case) at any depth hides its notes.
-    """
-    normalized = rel.replace("\\", "/")
-    return any(part.casefold() == "restricted" for part in PurePosixPath(normalized).parts)
-
-
 def is_briefing_excluded_path(rel: str) -> bool:
     """Return True for vault paths that must never feed generated briefings."""
     return (
@@ -55,7 +44,6 @@ def is_briefing_excluded_path(rel: str) -> bool:
         or rel == "MEMORY.md"
         or rel.startswith("Archive/")
         or rel.startswith("Briefings/")
-        or is_restricted_path(rel)
     )
 
 
@@ -197,16 +185,13 @@ def generate_global_memory_index(
     episode_counts = _distinct_validated_episode_counts(settings)
     candidates: list[tuple[int, int, str, str, str]] = []
     root = settings.memory_root
+    candidate_ids = {key[0] for key in (*rollups, *episode_counts)}
     if root.is_dir():
-        for path in _eligible_markdown(root):
+        for path, doc in primary_notes(settings):
             rel = path.relative_to(root).as_posix()
             if is_briefing_excluded_path(rel):
                 continue
-            try:
-                doc = parse_document(path, root, source_id=settings.primary_source_id)
-            except Exception:
-                continue
-            if doc.status != "active":
+            if doc.status != "active" or doc.memory_id not in candidate_ids:
                 continue
             current_body_hash = note_body_hash(doc.body)
             doc_rollup = rollups.get((doc.memory_id, ""))
@@ -352,28 +337,25 @@ def generate_scoped_briefing(
     entry_lines: list[str] = []
     needle = scope.strip().casefold()
     if root.is_dir() and needle:
-        for path in _eligible_markdown(root):
+        for path, doc in primary_notes(settings):
             rel = path.relative_to(root).as_posix()
             if is_briefing_excluded_path(rel):
                 continue
-            try:
-                doc = parse_document(path, root, source_id=settings.primary_source_id)
-            except Exception:
-                continue
             if doc.status != "active":
+                continue
+            haystack = " ".join(
+                [doc.title, doc.path, doc.scope_id or "", *doc.projects, *doc.repos]
+            ).casefold()
+            if needle not in haystack:
                 continue
             current_body_hash = note_body_hash(doc.body)
             doc_rollup = rollups.get((doc.memory_id, ""))
             if is_contradiction_active(doc_rollup, current_body_hash):
                 continue
-            haystack = " ".join(
-                [doc.title, doc.path, doc.scope_id or "", *doc.projects, *doc.repos]
-            ).casefold()
-            if needle in haystack:
-                mask = note_masker(doc.title, doc.body)
-                safe_title = mask(doc.title)
-                summary = _first_nonempty_line(mask(active_sections(doc.body)[0]), safe_title)
-                entry_lines.append(f"- [[{safe_title}]] (`{mask(rel, reference=True)}`): {summary}")
+            mask = note_masker(doc.title, doc.body)
+            safe_title = mask(doc.title)
+            summary = _first_nonempty_line(mask(active_sections(doc.body)[0]), safe_title)
+            entry_lines.append(f"- [[{safe_title}]] (`{mask(rel, reference=True)}`): {summary}")
 
     if not entry_lines:
         header_lines.append(f"- No active notes matched scope `{safe_scope}`.")

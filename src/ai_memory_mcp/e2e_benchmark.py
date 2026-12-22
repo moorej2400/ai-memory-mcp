@@ -52,7 +52,7 @@ from .server import create_server
 from .service import MemoryService
 from .sync_worker import enqueue_sync, sync_job_status
 
-BENCHMARK_VERSION = "4"
+BENCHMARK_VERSION = "5"
 
 SHIPPING_PROVIDER = "model2vec"
 SHIPPING_RERANKER = constants.DEFAULT_RERANKER
@@ -80,6 +80,7 @@ class ScenarioResult:
     detail: str
     steps: list[StepRecord] = field(default_factory=list)
     metrics: dict[str, Any] | None = None
+    rates_missing_from_step: str | None = None
 
 
 class _AssertionFailure(AssertionError):
@@ -543,6 +544,7 @@ class _StepRecorder:
     def __init__(self) -> None:
         self.steps: list[StepRecord] = []
         self.metrics: dict[str, Any] | None = None
+        self.rates_missing_from_step: str | None = None
 
     def run(self, name: str, fn: Callable[[], str | None]) -> None:
         started = time.perf_counter()
@@ -2367,6 +2369,7 @@ def run_e2e_benchmark(
                             detail=summary,
                             steps=recorder.steps,
                             metrics=recorder.metrics,
+                            rates_missing_from_step=recorder.rates_missing_from_step,
                         )
                     )
                 except Exception as exc:
@@ -2391,6 +2394,7 @@ def run_e2e_benchmark(
                             detail=f"{type(exc).__name__}: {exc}",
                             steps=recorder.steps,
                             metrics=recorder.metrics,
+                            rates_missing_from_step=recorder.rates_missing_from_step,
                         )
                     )
             if release_mode and total_reranker_scored == 0:
@@ -2455,6 +2459,15 @@ def run_e2e_benchmark(
         (r.metrics for r in results if r.scenario_id == "S14_usage_lifecycle_60" and r.metrics),
         None,
     )
+    usage_rates_missing_from_step = next(
+        (
+            r.rates_missing_from_step
+            for r in results
+            if r.scenario_id == "S14_usage_lifecycle_60"
+            and r.rates_missing_from_step is not None
+        ),
+        None,
+    )
     actual_provider = (
         sorted(observed_providers)[0]
         if len(observed_providers) == 1
@@ -2512,6 +2525,8 @@ def run_e2e_benchmark(
     }
     if usage_metrics is not None:
         report["usage_metrics"] = usage_metrics
+    elif usage_rates_missing_from_step is not None:
+        report["usage_rates_missing_from_step"] = usage_rates_missing_from_step
     return report
 
 
@@ -2591,6 +2606,12 @@ def render_summary_table(report: dict[str, Any]) -> str:
                         f"{op:<12} {int(stats.get('count', 0)):>6} "
                         f"{float(stats.get('p50', 0.0)):>10.1f} {float(stats.get('p95', 0.0)):>10.1f}"
                     )
+        lines.append("-" * 96)
+    elif report.get("usage_rates_missing_from_step"):
+        lines.append(
+            "Usage Lifecycle Metrics: unavailable "
+            f"(rates missing from step: {report['usage_rates_missing_from_step']})"
+        )
         lines.append("-" * 96)
     verdict = "PASS" if summary["passed"] else "FAIL"
     lines.append(

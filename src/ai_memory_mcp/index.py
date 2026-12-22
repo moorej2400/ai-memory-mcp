@@ -11,7 +11,7 @@ import struct
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,7 +24,7 @@ from .ann import (
 )
 from .artifacts.schema import ClosingSQLiteConnection
 from . import constants
-from .config import Settings
+from .config import Settings, hidden_file_ids, is_path_hidden
 from .embedding import fingerprint, resolve_provider
 from .models import MemoryChunk, MemoryDocument, ScopeFilter
 from .slices import parse_markdown_slices
@@ -64,7 +64,7 @@ IDENTIFIER_ALIAS_PRIORITY = 4
 INELIGIBLE_IDENTIFIER_PRIORITY = 5
 _VECTOR_ITEM = struct.Struct("<He")
 _REPOSITORY_SCOPE_KINDS = frozenset({"repo", "repository"})
-INELIGIBLE_DIRS = frozenset({"restricted", ".trash"})
+INELIGIBLE_DIRS = frozenset({".trash"})
 
 
 def _utc_now() -> str:
@@ -375,58 +375,98 @@ def _scan_error(target: Path, exc: OSError, *, source_id: str | None = None) -> 
         return OSError(message)
 
 
-def _scan_markdown_source(
-    root: Path, *, source_id: str | None = None, strict: bool = True
-) -> list[tuple[Path, _FileFacts]]:
-    """Return eligible notes and file facts for one source (never symlinks)."""
+def _walk_markdown_source(
+    root: Path,
+    *,
+    source_id: str | None = None,
+    strict: bool = True,
+    hidden_paths: tuple[Path, ...] = (),
+) -> Iterator[tuple[str, _FileFacts]]:
+    """Yield `(entry_path, file_facts)` for eligible notes in one source (never symlinks)."""
     if not root.is_dir():
         if not strict:
-            return []
+            return
         raise FileNotFoundError(
             f"The scanner cannot find {_source_label(root, source_id)}. "
             "Restore the folder. Then run sync again."
         )
-    items: list[tuple[Path, _FileFacts]] = []
-    stack: list[Path] = [root]
+    hidden_ids = hidden_file_ids(hidden_paths) if hidden_paths else frozenset()
+    if hidden_paths and is_path_hidden(root, hidden_paths):
+        return
+    root_str = os.fspath(root)
+    is_nt = os.name == "nt"
+    stack: list[str] = [root_str]
     while stack:
         current_dir = stack.pop()
         try:
             with os.scandir(current_dir) as iterator:
                 entries = list(iterator)
         except OSError as exc:
-            if isinstance(exc, FileNotFoundError) and current_dir != root:
+            if isinstance(exc, FileNotFoundError) and current_dir != root_str:
                 continue  # A subfolder removed mid-scan is a normal removal.
             if strict:
-                raise _scan_error(current_dir, exc, source_id=source_id) from exc
+                raise _scan_error(Path(current_dir), exc, source_id=source_id) from exc
             continue
         for entry in entries:
             name = entry.name
-            if name.startswith("."):
+            if name[0] == ".":
                 continue
-            entry_path = Path(entry.path)
             try:
                 if entry.is_symlink():
                     continue
+                if hidden_ids:
+                    st = entry.stat(follow_symlinks=False)
+                    if is_nt or (st.st_dev == 0 and st.st_ino == 0):
+                        st = os.stat(entry.path, follow_symlinks=False)
+                    if (st.st_dev, st.st_ino) in hidden_ids:
+                        continue
                 if entry.is_dir(follow_symlinks=False):
                     if name.casefold() not in INELIGIBLE_DIRS:
-                        stack.append(entry_path)
+                        stack.append(entry.path)
                     continue
                 if not name.casefold().endswith(".md") or not entry.is_file(follow_symlinks=False):
                     continue
-                facts = _facts(entry.stat(follow_symlinks=False))
+                if not hidden_ids:
+                    st = entry.stat(follow_symlinks=False)
             except OSError as exc:
                 if strict and not isinstance(exc, FileNotFoundError):
-                    raise _scan_error(entry_path, exc, source_id=source_id) from exc
+                    raise _scan_error(Path(entry.path), exc, source_id=source_id) from exc
                 continue
-            items.append((entry_path, facts))
+            yield entry.path, (st.st_mtime_ns, st.st_size, st.st_ctime_ns)
+
+
+def _scan_markdown_source(
+    root: Path,
+    *,
+    source_id: str | None = None,
+    strict: bool = True,
+    hidden_paths: tuple[Path, ...] = (),
+) -> list[tuple[Path, _FileFacts]]:
+    """Return eligible notes and file facts for one source (never symlinks)."""
+    items = [
+        (Path(entry_path), facts)
+        for entry_path, facts in _walk_markdown_source(
+            root, source_id=source_id, strict=strict, hidden_paths=hidden_paths
+        )
+    ]
     items.sort(key=lambda item: item[0].as_posix().casefold())
     return items
 
 
-def _eligible_markdown(root: Path, *, strict: bool = False) -> list[Path]:
+def _eligible_markdown(
+    root: Path,
+    *,
+    strict: bool = False,
+    hidden_paths: tuple[Path, ...] = (),
+) -> list[Path]:
     """Return the notes of one source. A symbolic link is never a note, because
-    its target can be a restricted file or a file outside the source."""
-    return [path for path, _facts in _scan_markdown_source(root, strict=strict)]
+    its target can be a hidden file or a file outside the source."""
+    return [
+        path
+        for path, _facts in _scan_markdown_source(
+            root, strict=strict, hidden_paths=hidden_paths
+        )
+    ]
 
 
 def _row_facts(row: sqlite3.Row) -> _FileFacts:
@@ -693,6 +733,57 @@ def current_index_path(settings: Settings, *, any_schema: bool = False) -> Path 
     )
 
 
+@dataclass(slots=True)
+class PrimaryNote:
+    memory_id: str
+    path: str
+    title: str
+    body: str
+    status: str
+    scope_id: str
+    projects: list[str]
+    repos: list[str]
+
+
+def primary_notes(settings: Settings) -> Iterator[tuple[Path, PrimaryNote | MemoryDocument]]:
+    """Yield each readable note of the primary vault, in path order.
+
+    A note whose file facts match the index comes from its index row. A new or
+    changed note is parsed from disk, so the result never waits for a sync.
+    """
+    root, source_id = settings.memory_root, settings.primary_source_id
+    rows: dict[str, sqlite3.Row] = {}
+    index_path = current_index_path(settings)
+    if index_path is not None:
+        try:
+            with _connect(index_path, read_only=True) as connection:
+                rows = {str(row["path"]): row for row in connection.execute(
+                    "SELECT memory_id, path, title, body, status, scope_id, projects_json, "
+                    "repos_json, mtime_ns, file_size, ctime_ns FROM documents WHERE source_id = ?",
+                    (source_id,),
+                )}
+        except (OSError, sqlite3.DatabaseError):
+            rows = {}
+    for path, facts in _scan_markdown_source(root, strict=False):
+        row = rows.get(f"{source_id}/{path.relative_to(root).as_posix()}")
+        if row is not None and _row_facts(row) == facts:
+            try:
+                projects = json.loads(row["projects_json"])
+                repos = json.loads(row["repos_json"])
+                if isinstance(projects, list) and isinstance(repos, list):
+                    yield path, PrimaryNote(
+                        *(str(row[name]) for name in ("memory_id", "path", "title", "body", "status", "scope_id")),
+                        [str(item) for item in projects], [str(item) for item in repos],
+                    )
+                    continue
+            except (ValueError, TypeError):
+                pass
+        try:
+            yield path, parse_document(path, root, source_id=source_id)
+        except Exception:
+            continue
+
+
 def index_schema_matches(path: Path) -> bool:
     """Return whether a Markdown index snapshot uses the current schema."""
     return _index_metadata_value(path, "schema_version") == str(SCHEMA_VERSION)
@@ -762,6 +853,7 @@ def _build_index(
             source.source_id: _scan_markdown_source(
                 source.root,
                 source_id=source.source_id,
+                hidden_paths=settings.hidden_paths,
             )
             for source in sources
         }
@@ -1050,6 +1142,12 @@ def _build_index(
                 "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
                 metadata.items(),
             )
+            if removed or changed:
+                # Merge FTS5 tombstones before VACUUM so deleted notes leave no
+                # residual tokens in chunks_fts_data.
+                connection.execute(
+                    "INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')"
+                )
             connection.commit()
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
@@ -1202,24 +1300,44 @@ class MemoryIndex:
         """Return recorded non-blocking Markdown parse errors from this snapshot."""
         with self.connection() as connection:
             records = _parse_error_records(connection)
-        return [
-            {
-                "source_id": str(item["source_id"]),
-                "path": str(item["path"]),
-                "error": str(item["error"]),
-            }
-            for item in records
-            if "source_id" in item and "path" in item and "error" in item
-        ]
+        source_roots = {source.source_id: source.root for source in self.settings.memory_sources}
+        visible: list[dict[str, str]] = []
+        for item in records:
+            if not ("source_id" in item and "path" in item and "error" in item):
+                continue
+            source_id = str(item["source_id"])
+            rel_path = str(item["path"])
+            if self.settings.hidden_paths:
+                root = source_roots.get(source_id)
+                if root is not None and is_path_hidden(root / rel_path, self.settings.hidden_paths):
+                    continue
+            visible.append(
+                {
+                    "source_id": source_id,
+                    "path": rel_path,
+                    "error": str(item["error"]),
+                }
+            )
+        return visible
 
     def canonical_stale(self) -> bool:
         """Return true when canonical Markdown differs from this snapshot."""
         try:
-            current = {
-                f"{source.source_id}/{path.relative_to(source.root).as_posix()}": facts
-                for source in self.settings.memory_sources
-                for path, facts in _scan_markdown_source(source.root, source_id=source.source_id)
-            }
+            sep = os.sep
+            current: dict[str, _FileFacts] = {}
+            for source in self.settings.memory_sources:
+                root_str = os.fspath(source.root)
+                prefix_len = len(root_str) if root_str.endswith(sep) else len(root_str) + 1
+                key_prefix = f"{source.source_id}/"
+                for entry_path, facts in _walk_markdown_source(
+                    source.root,
+                    source_id=source.source_id,
+                    hidden_paths=self.settings.hidden_paths,
+                ):
+                    rel = entry_path[prefix_len:]
+                    if sep != "/":
+                        rel = rel.replace(sep, "/")
+                    current[key_prefix + rel] = facts
         except OSError:
             return True
         try:

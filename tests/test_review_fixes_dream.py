@@ -16,7 +16,6 @@ from ai_memory_mcp.artifacts.schema import connect_artifact_db, migrate_artifact
 from ai_memory_mcp.briefing import (
     generate_global_memory_index,
     generate_scoped_briefing,
-    is_restricted_path,
     read_briefing,
 )
 from ai_memory_mcp.config import Settings
@@ -363,40 +362,42 @@ def test_max_usd_option_is_removed(tmp_path: Path) -> None:
         dream_main(["run", "--max-usd", "1.0"])
 
 
-# --- Finding 2: Restricted paths never feed briefings ----------------------
+# --- Finding 2: Hidden read-only paths never feed briefings or dream -------
 
 
-def test_is_restricted_path_matches_any_segment() -> None:
-    assert is_restricted_path("Projects/Restricted/x.md")
-    assert is_restricted_path("references/restricted/y.md")
-    assert is_restricted_path("RESTRICTED/z.md")
-    assert not is_restricted_path("Projects/Unrestricted/x.md")
-    assert not is_restricted_path("Notes/restricted-notes.md")
+def test_hidden_paths_never_appear_in_briefings_or_dream(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from ai_memory_mcp.config import MemorySource
 
-
-def test_restricted_notes_never_appear_in_briefings_or_dream(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
+    base = _make_settings(tmp_path)
+    extra_root = tmp_path / "extra-source"
+    hidden_dir = extra_root / "Private"
+    settings = replace(
+        base,
+        retrieval_sources=(MemorySource(source_id="extra", root=extra_root),),
+        hidden_paths=(hidden_dir,),
+    )
     secret_paths = {
-        "Projects/Restricted/x.md": "mem-review-restricted-x",
-        "references/restricted/y.md": "mem-review-restricted-y",
+        "Private/x.md": "mem-review-hidden-x",
+        "Private/nested/y.md": "mem-review-hidden-y",
     }
     for rel, mid in secret_paths.items():
         _write_note(
-            settings.memory_root,
+            extra_root,
             rel,
             memory_id=mid,
             title=f"Hidden {mid}",
-            body="RESTRICTED_SENTINEL_VALUE",
+            body="HIDDEN_SENTINEL_VALUE",
             projects=["alpha"],
         )
         record_feedback(
             settings, target_id=mid, outcome="pin", evidence="pinned", actor="user"
         )
     _write_note(
-        settings.memory_root,
-        "Projects/Restricted/placeholder.md",
-        memory_id="mem-review-restricted-ph",
-        title="Restricted Placeholder",
+        extra_root,
+        "Private/placeholder.md",
+        memory_id="mem-review-hidden-ph",
+        title="Hidden Placeholder",
         body="No transcript or durable memory was available for this meeting.",
     )
     _write_note(
@@ -412,15 +413,15 @@ def test_restricted_notes_never_appear_in_briefings_or_dream(tmp_path: Path) -> 
     scoped_res = generate_scoped_briefing(settings, "alpha", write=False)
     dynamic = read_briefing(settings, "alpha")
     for content in (global_res["content"], scoped_res["content"], dynamic["content"]):
-        assert "RESTRICTED_SENTINEL_VALUE" not in content
+        assert "HIDDEN_SENTINEL_VALUE" not in content
         assert "Hidden" not in content
-        assert "estricted/" not in content
+        assert "Private/" not in content
     assert "Visible Note" in scoped_res["content"]
 
     report = run_dream(settings, dry_run=False, apply_demotions=True, scopes=["alpha"])
     assert report.ok is True, report.errors
     assert report.stage0_placeholder_candidates == []
-    assert (settings.memory_root / "Projects/Restricted/placeholder.md").is_file()
+    assert (extra_root / "Private/placeholder.md").is_file()
     written = (settings.memory_root / "Briefings" / "alpha.md").read_text(encoding="utf-8")
     assert "Hidden" not in written
     assert "Visible Note" in written

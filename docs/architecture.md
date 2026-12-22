@@ -46,6 +46,9 @@ Each layer serves a distinct retrieval and maintenance role.
 Layer 4 enforces strict size limits during generation.
 The global `MEMORY.md` index stays at or below 200 lines and 20 KB.
 Each scoped `Briefings/<scope>.md` file stays at or below 120 lines and 12 KB.
+Briefing generation and `ai-memory-dream` reuse fresh index rows for unchanged notes through `primary_notes`.
+Any note that changed after the last sync parses from disk so output stays current.
+`memory_status` uses the shared `load_yaml_frontmatter` loader to inspect vault quality.
 Agents read these briefings through `memory_briefing`.
 
 ## Internal data layout
@@ -122,6 +125,13 @@ Portable installations use exact search when the ANN backend is unavailable.
 Artifact vector schema `7` adds a compact covering index to each immutable segment.
 Candidate counts and compact-vector scans use this index without reading full vectors or source text.
 The index includes scope fields and source identities for segment visibility checks.
+For large artifact vector indexes, each recall worker keeps one contiguous `int8` matrix and `int64` rowid array for each immutable segment in memory up to a 256 MiB manifest cap.
+The worker caches the allowed-row mask for each manifest and scope while the canonical store stays unchanged.
+When the manifest total exceeds the 256 MiB cap, the worker skips matrix loading and uses the covering-index scan from SQLite.
+After scoring, exact repeats with the same parent, entity, title, author, and anchor text keep at most 5 copies before candidate limits in both vector and full-text artifact search.
+When repeat copies have different scores, the highest-scoring 5 stay; among copies with equal scores, the newest copies stay.
+Repeat collapse scans at most 20,000 scored rows, so a flood larger than 20,000 copies can hide other matches.
+Records with empty text do not collapse.
 The next successful synchronization rebuilds incompatible derived vector indexes.
 Canonical Markdown and artifact records do not change.
 
@@ -390,7 +400,7 @@ An entry that is not pinned promotes only after validation in two distinct episo
 The feedback rollups and the `MEMORY.md` promotion use the same episode rule.
 A signal starts a new episode only when its session id is new.
 The signal must also be at least 24 hours after the last counted episode.
-Generated briefings never include a note that has a path segment named `Restricted` in any letter case.
+Generated briefings never include a note inside a path listed in `AI_MEMORY_HIDDEN_PATHS`.
 
 ### Offline maintenance and evaluation
 
@@ -422,7 +432,7 @@ The `rollback` subcommand returns a nonzero exit code when it reports a conflict
 
 The `ai-memory-eval` command runs the offline retrieval and lifecycle evaluation suite.
 The `ai-memory-retrieval-eval` command runs the graded retrieval evaluation and its regression gate.
-The `ai-memory-prune-generations` command lists retired index generations. With `--apply`, it moves them to the Trash.
+The `ai-memory-prune-generations` command lists obsolete index generations. With `--apply`, it deletes them permanently.
 It validates recall precision, scope isolation, secret masking, feedback reinforcement, and briefing bounds against synthetic fixtures.
 
 ## Query procedure
@@ -515,7 +525,7 @@ Only the independent Graphify Codebase skill uses that runtime.
 - Report health and freshness for every required layer.
 - Record privacy-safe latency, corpus, storage, growth, and failure metrics.
 - Return source paths for evidence.
-- Archive old derived snapshots in `retired-generations` through the retention process.
+- Delete obsolete derived snapshots automatically after publication while keeping recent, day, week, and month copies.
 - Preserve canonical Markdown, raw artifacts, and stored objects during retention.
 - Stop and reap a recall worker when its deadline expires.
 
@@ -660,6 +670,7 @@ Without a reranker, the notes that match the query take the first places.
 Raw excerpts fill the remaining free places up to `limit`.
 With a reranker, recall keeps the complete note window and appends bounded raw excerpts.
 Each raw excerpt combines the matching message, its reply links, and nearby thread messages in time order.
+Excerpt expansion reads only the bounded rows before and after each match through the `artifact_source_order_neighbors` index.
 Messages from one thread stretch collapse into one excerpt.
 Every included message obeys scope, status, and secret masking rules.
 The reranker scores the notes and raw excerpts together, and recall cuts the list to `limit`.
@@ -688,8 +699,9 @@ The caller compares the text to decide whether the message corrects the note.
 
 ## Second-stage reranker
 
-Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`CHANNEL_QUOTA_SHARE = 0.4` of the window).
-An unprotected note cannot push a protected note out of the reranker window.
+Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`RERANK_QUOTA_SHARES`: 0.2 of the window for full text and 0.7 for vectors).
+Without a reranker, the window is the result list, and each channel gets 0.4 (`CHANNEL_QUOTA_SHARES`).
+An unprotected note cannot push a protected note out of the window.
 Protected notes that start outside the window enter at the end of the window in score order, while notes that stay keep their order.
 
 With the `gte` reranker, the model scores each free result in its window and sorts these results.
@@ -712,6 +724,6 @@ The [configuration guide](configuration.md#models-and-defaults) describes the mo
 
 ### Retention counters
 
-`retention_removed_files` and `retention_removed_bytes` count old derived files moved to `retired-generations`.
+`retention_removed_files` and `retention_removed_bytes` count obsolete derived index files deleted automatically after publication.
 The field names remain unchanged for compatibility.
 These counters do not indicate deletion of canonical memory.

@@ -369,6 +369,14 @@ def test_eval_hard_generator_matches_committed_fixtures_and_cleans_stale_files(
     for rel in committed_files:
         assert (regen_vault / rel).read_bytes() == (committed_vault / rel).read_bytes(), f"Drift in {rel}"
 
+    committed_sources = hard_root / "fixtures" / "sources"
+    regen_sources = regen_root / "fixtures" / "sources"
+    committed_src_files = sorted(p.relative_to(committed_sources) for p in committed_sources.rglob("*.md"))
+    regen_src_files = sorted(p.relative_to(regen_sources) for p in regen_sources.rglob("*.md"))
+    assert regen_src_files == committed_src_files
+    for rel in committed_src_files:
+        assert (regen_sources / rel).read_bytes() == (committed_sources / rel).read_bytes(), f"Drift in {rel}"
+
 
 @pytest.mark.skipif(not _eval_hard_ready(), reason="benchmarks/eval-hard is not generated yet")
 def test_hashed_provider_fails_vector_lift_negative_control_on_eval_hard(

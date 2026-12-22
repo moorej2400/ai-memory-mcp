@@ -1,5 +1,5 @@
 {
-  "contract_sha256": "d68c4f8a3065b8c687f82db3f77506c4d267b8ffb2f0fcb69e432aaf1dfb695c",
+  "contract_sha256": "267b06699ba874079678064dbb569103c17cf5ca7a581821d749f044aec494a0",
   "providers": {
     "model2vec": {
       "bm25_headline": {
@@ -121,8 +121,8 @@
         "holdout.rank_1_rate": null,
         "holdout.recall_at_5": null
       },
-      "label": "phase3-hard-m2v-gte",
-      "recorded_at": "2026-12-20T21:28:58.234889+00:00"
+      "label": "hidden-paths-baseline",
+      "recorded_at": "2026-12-22T07:22:53.942521+00:00"
     }
   },
   "reranker": "gte",

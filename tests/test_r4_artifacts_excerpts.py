@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from ai_memory_mcp import constants
+from ai_memory_mcp.artifacts.context import active_ancestor_predicate
 from ai_memory_mcp.artifacts.identity import artifact_id, artifact_uri
 from ai_memory_mcp.artifacts.models import ArtifactScope, ArtifactSearchHit, ParsedArtifactBatch
-from ai_memory_mcp.artifacts.schema import migrate_artifact_db
-from ai_memory_mcp.artifacts.search import ArtifactSearch
+from ai_memory_mcp.artifacts.schema import connect_artifact_db, migrate_artifact_db
+from ai_memory_mcp.artifacts.search import (
+    ArtifactSearch,
+    _meeting_ancestor_expression,
+    _scope_where,
+)
 from ai_memory_mcp.artifacts.store import ArtifactStore
 from ai_memory_mcp.artifacts.vector_index import search_artifact_vectors
 from ai_memory_mcp.config import Settings
@@ -900,3 +907,354 @@ def test_expired_token_message_ranks_first_before_response_masking(tmp_path: Pat
     # Response masking runs after ranking and hides the base-rule value in default recall output.
     assert "expired" not in res.evidence[0].text
     assert "[REDACTED_SECRET]" in res.evidence[0].text
+
+
+# ---------------------------------------------------------------------------
+# Indexed range neighbor queries (no ROW_NUMBER / no temp B-tree sort)
+# ---------------------------------------------------------------------------
+
+
+def _reference_row_number_build_excerpts(
+    search: ArtifactSearch,
+    hits: list[ArtifactSearchHit],
+    scope: ArtifactScope | None = None,
+    *,
+    query: str = "",
+) -> tuple[list[ArtifactSearchHit], dict[str, tuple[str, ...]]]:
+    """Verify build_excerpts output against a simple Python reference over canonical rows."""
+    selected_scope = scope or ArtifactScope()
+    scope_conditions, scope_params = _scope_where(selected_scope, "a")
+    base_where = " AND ".join(
+        [
+            "a.deleted_at IS NULL",
+            "a.redacted_at IS NULL",
+            "a.last_event_id != ''",
+            active_ancestor_predicate("a"),
+            *scope_conditions,
+        ]
+    )
+    excerpts, sources = search.build_excerpts(hits, scope=scope, query=query)
+    with connect_artifact_db(search.settings.artifact_db, read_only=True) as conn:
+        rows = conn.execute(
+            f"SELECT a.artifact_id, a.parent_artifact_id, a.entity, a.text_content, "
+            f"o.order_group, o.order_value "
+            f"FROM artifacts AS a "
+            f"JOIN artifact_source_order AS o ON o.artifact_id = a.artifact_id "
+            f"WHERE o.active = 1 AND {base_where}",
+            scope_params,
+        ).fetchall()
+        by_id = {str(r["artifact_id"]): r for r in rows}
+        by_group: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        for r in rows:
+            if r["parent_artifact_id"]:
+                by_group.setdefault((str(r["parent_artifact_id"]), str(r["entity"])), []).append(r)
+        for group in by_group.values():
+            group.sort(key=lambda r: (int(r["order_group"]), r["order_value"], str(r["artifact_id"])))
+        reply_edges = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT source_artifact_id, target_artifact_id FROM artifact_links")
+        }
+        by_anchor_excerpt = {ex.artifact_id: ex for ex in excerpts}
+        for hit in hits:
+            anchor = by_id.get(hit.artifact_id)
+            if anchor is None or hit.artifact_id not in by_anchor_excerpt:
+                continue
+            ex = by_anchor_excerpt[hit.artifact_id]
+            group = by_group.get((str(anchor["parent_artifact_id"]), str(anchor["entity"])), [])
+            pos = next((i for i, r in enumerate(group) if str(r["artifact_id"]) == hit.artifact_id), None)
+            if pos is None:
+                continue
+            before_n = constants.EXCERPT_WINDOW_BEFORE
+            after_n = constants.EXCERPT_WINDOW_AFTER
+            expected_before = group[max(0, pos - before_n) : pos] if before_n > 0 else []
+            expected_after = group[pos + 1 : pos + 1 + after_n] if after_n > 0 else []
+            expected_seq = [*expected_before, anchor, *expected_after]
+            # Every expected before/anchor/after row in the excerpt must appear in strict
+            # chronological order (reversing "before" order fails both assertions below).
+            neighbor_uris = [
+                artifact_uri(str(r["entity"]), str(r["artifact_id"]))
+                for r in [*expected_before, *expected_after]
+            ]
+            present_uris = [u for u in ex.supporting_artifact_uris if u in neighbor_uris]
+            ordered_expected = [u for u in neighbor_uris if u in present_uris]
+            assert present_uris == ordered_expected
+            has_reply = any(hit.artifact_id in edge for edge in reply_edges)
+            if (
+                not has_reply
+                and len(expected_seq) > 1
+                and len(ex.text) < constants.CONTEXT_MAX_CHARS - 20
+                and len(excerpts) == len(hits)
+            ):
+                assert present_uris == neighbor_uris
+            positions = [
+                ex.text.index(snippet)
+                for r in expected_seq
+                if (snippet := str(r["text_content"])[:40]) and snippet in ex.text
+            ]
+            assert positions == sorted(positions)
+            if len(expected_seq) > 1 and len(ex.text) < constants.CONTEXT_MAX_CHARS - 20:
+                assert len(positions) == len(expected_seq)
+    return excerpts, sources
+
+
+def test_build_excerpts_indexed_neighbors_match_reference_edge_cases(tmp_path: Path) -> None:
+    """Indexed neighbor range queries match legacy ROW_NUMBER across ordering and scope edge cases."""
+    settings = _settings(tmp_path)
+    conv_id = artifact_id("chat", "default", "conversation", "conv-edge")
+    meet_id = artifact_id("chat", "default", "meeting", "meet-edge")
+
+    events: list[dict[str, object]] = [
+        _container_event("conversation", "conv-edge", "2026-01-01T00:00:00Z", title="Edge Conv"),
+        # Start-of-conversation hit + timestamp ties + reply links + deleted/redacted/placeholder rows
+        _msg_event("m-00", "conv-edge", "cobalt alpha start", "2026-01-01T00:01:00Z", seq=1, author="Nora"),
+        _msg_event("m-01", "conv-edge", "tie one", "2026-01-01T00:02:00Z", seq=2, author="Caleb"),
+        _msg_event("m-02", "conv-edge", "tie two cobalt", "2026-01-01T00:02:00Z", seq=3, author="Nora"),
+        _msg_event("m-03", "conv-edge", "tie three", "2026-01-01T00:02:00Z", seq=4, author="Alex"),
+        _msg_event("m-04-del", "conv-edge", "deleted neighbor", "2026-01-01T00:03:00Z", seq=5, author="Caleb"),
+        _msg_event("m-05-red", "conv-edge", "redacted neighbor", "2026-01-01T00:04:00Z", seq=6, author="Caleb"),
+        _msg_event("m-06-rawdel", "conv-edge", "raw sql deleted", "2026-01-01T00:04:30Z", seq=7, author="Caleb"),
+        _msg_event("m-07", "conv-edge", "mid cobalt anchor", "2026-01-01T00:05:00Z", seq=8, author="Nora"),
+        _msg_event(
+            "m-08-reply",
+            "conv-edge",
+            "reply to m-00",
+            "2026-01-01T00:06:00Z",
+            seq=9,
+            author="Caleb",
+            links=[{"relation": "reply-to", "target": {"entity": "message", "external_id": "m-00"}}],
+        ),
+        # Missing occurred_at messages (fallback order_group)
+        {
+            "entity": "message",
+            "external_id": "m-09-notime-a",
+            "parent": {"entity": "conversation", "external_id": "conv-edge"},
+            "source_sequence": 10,
+            "source_updated_at": "2026-01-01T00:07:00Z",
+            "payload": {"text": "notime cobalt a", "author": {"id": "nora", "name": "Nora"}},
+        },
+        {
+            "entity": "message",
+            "external_id": "m-10-notime-b",
+            "parent": {"entity": "conversation", "external_id": "conv-edge"},
+            "source_sequence": 11,
+            "source_updated_at": "2026-01-01T00:08:00Z",
+            "payload": {"text": "notime neighbor b", "author": {"id": "caleb", "name": "Caleb"}},
+        },
+        _msg_event("m-11-end", "conv-edge", "cobalt omega end", "2026-01-01T00:09:00Z", seq=12, author="Nora"),
+        # Meeting -> transcript -> transcript-cues
+        _container_event("meeting", "meet-edge", "2026-01-01T01:00:00Z", title="Edge Meeting"),
+        _container_event(
+            "transcript",
+            "tr-edge",
+            "2026-01-01T01:00:00Z",
+            title="Edge Transcript",
+            parent=("meeting", "meet-edge"),
+        ),
+        _msg_event("c-0", "tr-edge", "cue zero", "2026-01-01T01:00:01Z", seq=1, author="Nora", entity="transcript-cue", parent_entity="transcript"),
+        _msg_event("c-1", "tr-edge", "cue one cobalt", "2026-01-01T01:00:02Z", seq=2, author="Caleb", entity="transcript-cue", parent_entity="transcript"),
+        _msg_event("c-2", "tr-edge", "cue two", "2026-01-01T01:00:03Z", seq=3, author="Nora", entity="transcript-cue", parent_entity="transcript"),
+        _msg_event("c-3", "tr-edge", "cue three cobalt", "2026-01-01T01:00:04Z", seq=4, author="Alex", entity="transcript-cue", parent_entity="transcript"),
+    ]
+    _apply_events(settings, "b-edge-1", events)
+    # Apply proper delete and redact events via store, plus a raw SQL tombstone & placeholder
+    # to verify base_where filters even if artifact_source_order.active were stale.
+    _apply_events(
+        settings,
+        "b-edge-2",
+        [
+            {
+                "operation": "delete",
+                "entity": "message",
+                "external_id": "m-04-del",
+                "source_updated_at": "2026-01-01T00:10:00Z",
+            },
+            {
+                "operation": "redact",
+                "entity": "message",
+                "external_id": "m-05-red",
+                "source_updated_at": "2026-01-01T00:10:01Z",
+                "payload": {"reason": "Synthetic test redaction"},
+            },
+        ],
+    )
+    raw_del_id = artifact_id("chat", "default", "message", "m-06-rawdel")
+    with connect_artifact_db(settings.artifact_db) as conn:
+        conn.execute(
+            "UPDATE artifacts SET deleted_at = '2026-01-01T00:11:00Z' WHERE artifact_id = ?",
+            (raw_del_id,),
+        )
+        # Also insert a placeholder row (last_event_id = '') and mixed int/float order_value
+        # and an explicit order_group=3 row with order_value=0 to exercise all tie/group paths.
+        placeholder_id = artifact_id("chat", "default", "message", "m-placeholder")
+        conn.execute(
+            "INSERT INTO artifacts (artifact_id, entity, source, source_instance, external_id, "
+            "parent_artifact_id, title, author_name, text_content, occurred_at, source_updated_at, "
+            "first_observed_at, last_observed_at, last_event_id, payload_json, payload_sha256) "
+            "VALUES (?, 'message', 'chat', 'default', 'm-placeholder', ?, 'Edge Conv', 'Nora', "
+            "'placeholder body', '2026-01-01T00:05:30Z', '2026-01-01T00:05:30Z', "
+            "'2026-01-01T00:05:30Z', '2026-01-01T00:05:30Z', '', '{}', ?)",
+            (placeholder_id, conv_id, "0" * 64),
+        )
+        conn.execute(
+            "INSERT INTO artifact_source_order VALUES (?, ?, 'message', 1, 2, 1767225930.5)",
+            (placeholder_id, conv_id),
+        )
+        notime_b_id = artifact_id("chat", "default", "message", "m-10-notime-b")
+        conn.execute(
+            "UPDATE artifact_source_order SET order_group = 3, order_value = 0 WHERE artifact_id = ?",
+            (notime_b_id,),
+        )
+        conn.commit()
+
+    search = ArtifactSearch(settings)
+    scopes: list[ArtifactScope | None] = [
+        None,
+        ArtifactScope(author_name="Nora"),
+        ArtifactScope(
+            date_from=datetime(2026, 1, 1, 0, 1, 30, tzinfo=timezone.utc),
+            date_to=datetime(2026, 1, 1, 0, 6, 30, tzinfo=timezone.utc),
+        ),
+        ArtifactScope(parent=conv_id),
+        ArtifactScope(entities=("meeting",)),
+    ]
+    for scope in scopes:
+        hits = search.search("cobalt", scope=scope, limit=20)
+        assert hits, f"Expected hits for scope={scope}"
+        excerpts, _ = _reference_row_number_build_excerpts(search, hits, scope=scope, query="cobalt")
+        assert excerpts
+        # Ensure deleted, redacted, raw-deleted, and placeholder texts never leak into excerpts.
+        combined = "\n".join(ex.text for ex in excerpts)
+        assert "deleted neighbor" not in combined
+        assert "redacted neighbor" not in combined
+        assert "raw sql deleted" not in combined
+        assert "placeholder body" not in combined
+    # Also verify before_n == 0 and after_n == 0 edge cases without error.
+    all_hits = search.search("cobalt", limit=20)
+    with patch.object(constants, "EXCERPT_WINDOW_BEFORE", 0):
+        ex_no_before, _ = _reference_row_number_build_excerpts(search, all_hits, query="cobalt")
+        assert ex_no_before
+    with patch.object(constants, "EXCERPT_WINDOW_AFTER", 0):
+        ex_no_after, _ = _reference_row_number_build_excerpts(search, all_hits, query="cobalt")
+        assert ex_no_after
+    # Also verify single-anchor query path (no UNION ALL wrapper).
+    ex_single, _ = _reference_row_number_build_excerpts(search, [all_hits[0]], query="cobalt")
+    assert len(ex_single) == 1
+    assert meet_id  # referenced meeting container exists
+
+
+def test_build_excerpts_neighbor_query_plan_uses_covering_index_without_temp_btree(
+    tmp_path: Path,
+) -> None:
+    """EXPLAIN QUERY PLAN for neighbor SQL must use artifact_source_order_neighbors with no temp B-tree."""
+    settings = _settings(tmp_path)
+    events: list[dict[str, object]] = [
+        _container_event("conversation", "conv-eqp", "2026-01-01T00:00:00Z", title="EQP Conv"),
+    ]
+    for i in range(30):
+        events.append(
+            _msg_event(
+                f"m-{i:02d}",
+                "conv-eqp",
+                f"quartzite message {i}",
+                f"2026-01-01T00:{i:02d}:00Z",
+                seq=i + 1,
+                author="Nora" if i % 2 == 0 else "Caleb",
+            )
+        )
+    _apply_events(settings, "b-eqp", events)
+    search = ArtifactSearch(settings)
+    hits = search.search("quartzite", limit=20)
+    assert len(hits) >= 10
+
+    captured_sql: list[tuple[str, tuple[object, ...] | list[object]]] = []
+    real_connect = sqlite3.connect
+
+    class _RecordingConnection(sqlite3.Connection):
+        def execute(self, sql: str, parameters=()):
+            if "artifact_source_order" in sql and "ORDER BY o.order_group" in sql:
+                captured_sql.append((sql, list(parameters)))
+            return super().execute(sql, parameters)
+
+    def traced_connect(*args, **kwargs):
+        kwargs["factory"] = _RecordingConnection
+        return real_connect(*args, **kwargs)
+
+    scopes = [
+        None,
+        ArtifactScope(source="chat", source_instance="default", author_name="Nora"),
+        ArtifactScope(
+            date_from=datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+            date_to=datetime(2026, 1, 1, 1, 0, 0, tzinfo=timezone.utc),
+        ),
+        ArtifactScope(parent=artifact_id("chat", "default", "conversation", "conv-eqp")),
+    ]
+    for scope in scopes:
+        captured_sql.clear()
+        scoped_hits = search.search("quartzite", scope=scope, limit=15)
+        assert scoped_hits
+        with patch.object(sqlite3, "connect", traced_connect):
+            excerpts, _ = search.build_excerpts(scoped_hits, scope=scope, query="quartzite")
+        assert excerpts
+        assert len(captured_sql) == 2, f"Expected 2 batched neighbor queries (before/after), got {len(captured_sql)}"
+        with connect_artifact_db(settings.artifact_db, read_only=True) as conn:
+            for sql, params in captured_sql:
+                plan_lines = [
+                    str(row["detail"])
+                    for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)
+                ]
+                assert any(
+                    "USING COVERING INDEX artifact_source_order_neighbors" in line
+                    for line in plan_lines
+                ), f"Missing covering index in plan for scope={scope}: {plan_lines}"
+                assert not any(
+                    "USE TEMP B-TREE FOR ORDER BY" in line for line in plan_lines
+                ), f"Unexpected TEMP B-TREE in plan for scope={scope}: {plan_lines}"
+
+
+def test_short_reply_exact_repeat_collapses_same_parent_author_and_preserves_question_recall(
+    tmp_path: Path,
+) -> None:
+    """Short replies keep up to 5 newest copies; querying the reply words returns recent contexts,
+    while querying an earlier question still finds and expands older collapsed replies."""
+    settings = _settings(tmp_path)
+    events = [
+        _container_event("conversation", "conv-short", "2026-01-01T00:00:00Z", title="Short Replies"),
+    ]
+    topics = [
+        "database failover on Friday",
+        "cache warm-up policy",
+        "TLS certificate rotation",
+        "queue retry backoff",
+        "billing webhook timeout",
+        "archive legacy logs tomorrow",
+        "region drain rehearsal",
+    ]
+    for i, topic in enumerate(topics):
+        events.append(_msg_event(f"q{i}", "conv-short", f"Should we approve {topic}?", f"2026-01-01T{i:02d}:01:00Z", seq=i*2+1, author="Caleb"))
+        events.append(_msg_event(f"a{i}", "conv-short", "Approved", f"2026-01-01T{i:02d}:02:00Z", seq=i*2+2, author="Nora"))
+    # Same short text by a different author stays separate.
+    events.append(_msg_event("alex0", "conv-short", "Approved", "2026-01-01T12:00:00Z", seq=50, author="Alex"))
+    _apply_events(settings, "b-short", events)
+    search = ArtifactSearch(settings)
+
+    # Querying the reply word itself ("Approved") returns Nora's 5 newest copies (a2..a6)
+    # plus Alex's copy, collapsing only Nora's oldest copies (a0, a1).
+    reply_hits = search.search("Approved", limit=20)
+    reply_ids = {h.external_id for h in reply_hits}
+    assert reply_ids == {"a2", "a3", "a4", "a5", "a6", "alex0"}
+    excerpts, _ = search.build_excerpts(reply_hits, query="Approved")
+    combined = "\n".join(ex.text for ex in excerpts)
+    assert "region drain rehearsal" in combined
+    assert "TLS certificate rotation" in combined
+    assert "database failover on Friday" not in combined
+
+    # Querying the earlier topic ("database failover") still finds q0 and expands Nora's a0 reply.
+    failover_hits = search.search("database failover", limit=10)
+    assert [h.external_id for h in failover_hits] == ["q0"]
+    failover_excerpts, _ = search.build_excerpts(failover_hits, query="database failover")
+    assert len(failover_excerpts) == 1
+    assert "Nora: Approved" in failover_excerpts[0].text
+
+    # Direct ID lookup still retrieves the oldest collapsed reply a0.
+    a0_id = artifact_id("chat", "default", "message", "a0")
+    assert search.get(f"artifact://message/{a0_id}") is not None

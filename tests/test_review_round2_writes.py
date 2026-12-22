@@ -78,14 +78,14 @@ def _write(vault: Path, rel: str, memory_id: str, title: str, body: str) -> Path
     return path
 
 
-# --- Finding 6: capture fallback never reads or reveals Restricted paths ------
+# --- Finding 6: capture fallback skips dot-directories and detects collisions -
 
 
-def test_capture_fallback_skips_restricted_notes(tmp_path: Path) -> None:
+def test_capture_fallback_skips_dot_folder_notes(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     _write(
         settings.memory_root,
-        "Notes/Restricted/secret.md",
+        ".hidden/secret.md",
         "mem-secret-id",
         "Secret",
         "Hidden text.",
@@ -100,26 +100,52 @@ def test_capture_fallback_skips_restricted_notes(tmp_path: Path) -> None:
     assert result["created"] is True
 
 
-def test_capture_collision_message_never_names_a_restricted_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from ai_memory_mcp import capture
-
+def test_capture_allows_folder_named_restricted_in_writable_vault(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
-    monkeypatch.setattr(
-        capture,
-        "_existing_identity_paths",
-        lambda *args, **kwargs: ["Notes/Restricted/secret.md"],
+    result = upsert_memory(
+        settings.memory_root,
+        relative_path="Notes/Restricted/allowed.md",
+        markdown=_note("mem-restricted-named", "Allowed", "Visible text."),
+        state_dir=settings.state_dir,
+        primary_source_id=settings.primary_source_id,
     )
+    assert result["created"] is True
+
+
+def test_capture_collision_message_never_names_non_primary_or_hidden_path(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+    from ai_memory_mcp.config import MemorySource
+
+    personal = tmp_path / "personal"
+    hidden_dir = personal / "Journal"
+    _write(
+        personal,
+        "Journal/2026 divorce notes.md",
+        "mem-lawyer",
+        "Lawyer",
+        "Private notes.",
+    )
+    open_settings = replace(
+        _settings(tmp_path),
+        retrieval_sources=(MemorySource(source_id="personal", root=personal),),
+    )
+    build_index(open_settings, force=True)
+    hidden_settings = replace(open_settings, hidden_paths=(hidden_dir,))
     with pytest.raises(ValueError) as caught:
         upsert_memory(
-            settings.memory_root,
+            hidden_settings.memory_root,
             relative_path="Notes/Public.md",
-            markdown=_note("mem-secret-id", "Public", "Public text."),
-            state_dir=settings.state_dir,
+            markdown=_note("mem-lawyer", "Public", "Public text."),
+            state_dir=hidden_settings.state_dir,
+            primary_source_id=hidden_settings.primary_source_id,
         )
-    assert "estricted" not in str(caught.value)
-    assert "secret" not in str(caught.value).replace("mem-secret-id", "")
+    message = str(caught.value)
+    assert "another source" in message
+    assert "Journal" not in message
+    assert "divorce" not in message
+    assert "personal/" not in message
 
 
 # --- Finding 7: superseded feedback needs external evidence -------------------

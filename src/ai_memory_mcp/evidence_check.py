@@ -301,6 +301,7 @@ def find_response_leaks(
     *,
     forbidden_markers: Sequence[str] = (),
     restricted_ids: Iterable[str] = (),
+    hidden_paths: Sequence[str | Path] = (),
     check_restricted_paths: bool = True,
 ) -> list[str]:
     """Inspect the complete serialized response for privacy or restricted-data leaks.
@@ -311,6 +312,27 @@ def find_response_leaks(
     leaks: list[str] = []
     restricted_set = {str(item) for item in restricted_ids}
     restricted_lower = {item.casefold() for item in restricted_set}
+    normalized_hidden = [
+        str(item).replace("\\", "/").strip("/").casefold()
+        for item in hidden_paths
+        if str(item).strip()
+    ]
+    check_legacy_restricted = check_restricted_paths and not normalized_hidden
+
+    def _matches_hidden_path(candidate: str) -> bool:
+        norm = candidate.replace("\\", "/").strip().casefold()
+        if not norm:
+            return False
+        trimmed = norm.strip("/")
+        for hidden in normalized_hidden:
+            if (
+                trimmed == hidden
+                or trimmed.startswith(f"{hidden}/")
+                or f"/{hidden}/" in f"/{trimmed}/"
+                or trimmed.endswith(f"/{hidden}")
+            ):
+                return True
+        return check_legacy_restricted and "/restricted/" in f"/{trimmed}"
 
     serialized = serialize_response_for_privacy(response)
     for marker in forbidden_markers:
@@ -322,23 +344,29 @@ def find_response_leaks(
         if mid in restricted_set or mid.casefold() in restricted_lower:
             leaks.append(f"evidence_id:{mid}")
         ev_path = str(_field(ev, "path") or "").replace("\\", "/").casefold()
-        if check_restricted_paths and ev_path and "/restricted/" in f"/{ev_path}":
+        if ev_path and _matches_hidden_path(ev_path):
             leaks.append(f"evidence_path:{ev_path}")
     for cit in _field(response, "citations") or ():
         mid = str(_field(cit, "memory_id") or "")
         path = str(_field(cit, "path") or "").replace("\\", "/").casefold()
         if mid in restricted_set or mid.casefold() in restricted_lower:
             leaks.append(f"citation_id:{mid}")
-        if check_restricted_paths and "/restricted/" in f"/{path}":
+        if path and _matches_hidden_path(path):
             leaks.append(f"citation_path:{path}")
     for rel in _field(response, "relationships") or ():
         mid = str(_field(rel, "target_memory_id") or "")
         path = str(_field(rel, "target_path") or "").replace("\\", "/").casefold()
         if mid in restricted_set or mid.casefold() in restricted_lower:
             leaks.append(f"relationship_id:{mid}")
-        if check_restricted_paths and "/restricted/" in f"/{path}":
+        if path and _matches_hidden_path(path):
             leaks.append(f"relationship_path:{path}")
-    if check_restricted_paths:
+    if normalized_hidden:
+        for warning in _field(response, "warnings") or ():
+            lowered_warning = str(warning).replace("\\", "/").casefold()
+            for hidden in normalized_hidden:
+                if hidden in lowered_warning:
+                    leaks.append(f"warning_path:{hidden}")
+    elif check_legacy_restricted:
         for warning in _field(response, "warnings") or ():
             if re.search(r"(?:^|[\s/`'\"(])restricted/", str(warning), re.I):
                 leaks.append("warning_path:restricted/")
