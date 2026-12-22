@@ -2476,12 +2476,20 @@ def run_usage_lifecycle_scenario(
     restart_info: dict[str, Any] = {}
     usage_metrics: dict[str, Any] = {}
     pre_truth = _build_ground_truth(facts)
+    collected_failures: list[str] = []
 
     def _save_metrics(metrics: dict[str, Any]) -> None:
         nonlocal usage_metrics
         usage_metrics = metrics
         if hasattr(steps, "metrics"):
             steps.metrics = metrics
+
+    def _record_failure(step_name: str, reason: str) -> None:
+        collected_failures.append(f"{step_name}: {reason}")
+
+    def _mark_rates_missing(step_name: str) -> None:
+        if hasattr(steps, "rates_missing_from_step"):
+            steps.rates_missing_from_step = step_name
 
     def _run_sync_timed() -> None:
         started = time.perf_counter()
@@ -2614,12 +2622,17 @@ def run_usage_lifecycle_scenario(
                 raise AssertionError(f"remember missing slice_id for {fact.fact_id}: {rem_res}")
             disk_path = settings.memory_root / str(rem_res["path"])
             if not disk_path.is_file() or fact.initial_claim not in disk_path.read_text(encoding="utf-8"):
-                raise AssertionError(f"auto-publish write missing on disk for {fact.fact_id}")
+                _record_failure(
+                    "session1_seed_save_and_time_to_findable",
+                    f"auto-publish write missing on disk for {fact.fact_id}",
+                )
             fact_meta[fact.fact_id] = {
                 "memory_id": str(rem_res["memory_id"]),
                 "path": str(rem_res["path"]),
                 "slice_id": str(rem_res["slice_id"]),
             }
+            if not disk_path.is_file():
+                continue
             truth = pre_truth[fact.fact_id]
 
             ttf_total += 1
@@ -2678,8 +2691,9 @@ def run_usage_lifecycle_scenario(
             sample_fact = next(f for f in facts if f.fact_id == sample_id)
             content = str(read_res.get("content") or "")
             if not has_affirmative_value(content, sample_fact.initial_value):
-                raise AssertionError(
-                    f"memory_read missing canonical value {sample_fact.initial_value!r} for {sample_id}"
+                _record_failure(
+                    "session1_seed_save_and_time_to_findable",
+                    f"memory_read missing canonical value {sample_fact.initial_value!r} for {sample_id}",
                 )
             s1_reason = f"verified baseline note {sample_id} in session 1"
             fb_res = _call_tool_timed(
@@ -2694,7 +2708,10 @@ def run_usage_lifecycle_scenario(
                 latencies["feedback"],
             )
             if fb_res.get("target_id") != meta["memory_id"]:
-                raise AssertionError(f"feedback not recorded for {sample_id}: {fb_res}")
+                _record_failure(
+                    "session1_seed_save_and_time_to_findable",
+                    f"feedback not recorded for {sample_id}: {fb_res}",
+                )
             expected_feedback_targets.append((meta["memory_id"], s1_reason))
 
         return (
@@ -2702,10 +2719,17 @@ def run_usage_lifecycle_scenario(
             f"saved {len(facts)} facts; auto_publish {ttf_found_30s}/{ttf_total}"
         )
 
-    steps.run(
-        "session1_seed_save_and_time_to_findable",
-        session_1_seed_save_and_time_to_findable,
-    )
+    try:
+        steps.run(
+            "session1_seed_save_and_time_to_findable",
+            session_1_seed_save_and_time_to_findable,
+        )
+    except Exception as exc:
+        _mark_rates_missing("session1_seed_save_and_time_to_findable")
+        raise AssertionError(
+            "S14 stopped at session1_seed_save_and_time_to_findable "
+            f"(rates missing from session1_seed_save_and_time_to_findable): {exc}"
+        ) from exc
 
     # ------------------------------------------------------------------
     # Session 2: Complete agent workflow (recall -> follow citation ->
@@ -2713,6 +2737,7 @@ def run_usage_lifecycle_scenario(
     # verify disk storage & sibling preservation -> sync -> feedback).
     # ------------------------------------------------------------------
     def session_2_update_facts_and_ingest_chat() -> str:
+        step_name = "session2_update_28_facts_and_sync"
         srv2 = create_server(settings)
         replace_count = 0
         supersede_count = 0
@@ -2741,19 +2766,23 @@ def run_usage_lifecycle_scenario(
                     )
                     ok_exec, err_exec = response_execution_ok(pre_rec)
                     if not ok_exec:
-                        raise AssertionError(
-                            f"pre-update recall failed for {fact.fact_id}: {err_exec}"
+                        _record_failure(
+                            step_name,
+                            f"pre-update recall failed for {fact.fact_id}: {err_exec}",
                         )
-                    cited = [
-                        str(c.get("memory_id") or "")
-                        for c in (pre_rec.get("citations") or ())
-                        if isinstance(c, Mapping) and c.get("memory_id") == meta["memory_id"]
-                    ]
-                    if not cited:
-                        raise AssertionError(
-                            f"pre-update recall did not cite canonical {meta['memory_id']} for {fact.fact_id}"
-                        )
-                    read_identity = cited[0]
+                    else:
+                        cited = [
+                            str(c.get("memory_id") or "")
+                            for c in (pre_rec.get("citations") or ())
+                            if isinstance(c, Mapping) and c.get("memory_id") == meta["memory_id"]
+                        ]
+                        if not cited:
+                            _record_failure(
+                                step_name,
+                                f"pre-update recall did not cite canonical {meta['memory_id']} for {fact.fact_id}",
+                            )
+                        else:
+                            read_identity = cited[0]
 
                 # Capture a sibling slice on the same note to verify replacement preserves it.
                 sibling = next(
@@ -2774,14 +2803,17 @@ def run_usage_lifecycle_scenario(
                 )
                 sha = str(read_slice.get("slice_sha256") or "")
                 if len(sha) != 64:
-                    raise AssertionError(
-                        f"expected 64-char slice_sha256 for {fact.fact_id}, got {read_slice}"
+                    _record_failure(
+                        step_name,
+                        f"expected 64-char slice_sha256 for {fact.fact_id}, got {read_slice}",
                     )
+                    continue
                 if not has_affirmative_value(
                     str(read_slice.get("content") or ""), fact.initial_value
                 ):
-                    raise AssertionError(
-                        f"pre-replace memory_read missing canonical value for {fact.fact_id}: {read_slice}"
+                    _record_failure(
+                        step_name,
+                        f"pre-replace memory_read missing canonical value for {fact.fact_id}: {read_slice}",
                     )
                 rep = _call_tool_timed(
                     srv2,
@@ -2799,16 +2831,19 @@ def run_usage_lifecycle_scenario(
                     latencies["remember"],
                 )
                 if rep.get("applied") is False or rep.get("changed") is not True:
-                    raise AssertionError(f"replace failed for {fact.fact_id}: {rep}")
+                    _record_failure(step_name, f"replace failed for {fact.fact_id}: {rep}")
+                    continue
                 # Verify file on disk has updated claim and preserved sibling slices.
                 disk_text = (settings.memory_root / meta["path"]).read_text(encoding="utf-8")
                 if fact.updated_claim not in disk_text:
-                    raise AssertionError(
-                        f"replace did not persist updated claim to disk for {fact.fact_id}"
+                    _record_failure(
+                        step_name,
+                        f"replace did not persist updated claim to disk for {fact.fact_id}",
                     )
                 if sibling is not None and sibling.initial_claim not in disk_text:
-                    raise AssertionError(
-                        f"replace clobbered sibling slice {sibling.fact_id} in {meta['path']}"
+                    _record_failure(
+                        step_name,
+                        f"replace clobbered sibling slice {sibling.fact_id} in {meta['path']}",
                     )
                 replace_count += 1
 
@@ -2828,16 +2863,19 @@ def run_usage_lifecycle_scenario(
                     latencies["remember"],
                 )
                 if sup.get("changed") is not True:
-                    raise AssertionError(f"supersede failed for {fact.fact_id}: {sup}")
+                    _record_failure(step_name, f"supersede failed for {fact.fact_id}: {sup}")
+                    continue
                 # Verify disk retains the old slice marked status=superseded AND stores the new claim.
                 disk_text = (settings.memory_root / meta["path"]).read_text(encoding="utf-8")
                 if fact.updated_claim not in disk_text or fact.initial_claim not in disk_text:
-                    raise AssertionError(
-                        f"supersede missing new or retained old claim on disk for {fact.fact_id}"
+                    _record_failure(
+                        step_name,
+                        f"supersede missing new or retained old claim on disk for {fact.fact_id}",
                     )
                 if "status=superseded" not in disk_text:
-                    raise AssertionError(
-                        f"supersede did not mark old slice superseded on disk for {fact.fact_id}"
+                    _record_failure(
+                        step_name,
+                        f"supersede did not mark old slice superseded on disk for {fact.fact_id}",
                     )
                 supersede_count += 1
 
@@ -2845,9 +2883,11 @@ def run_usage_lifecycle_scenario(
                 note_path = settings.memory_root / meta["path"]
                 raw_text = note_path.read_text(encoding="utf-8")
                 if fact.initial_claim not in raw_text:
-                    raise AssertionError(
-                        f"outside edit could not find initial claim for {fact.fact_id} in {note_path}"
+                    _record_failure(
+                        step_name,
+                        f"outside edit could not find initial claim for {fact.fact_id} in {note_path}",
                     )
+                    continue
                 updated_text = raw_text.replace(fact.initial_claim, fact.updated_claim, 1)
                 updated_text = updated_text.replace(
                     "updated: 2026-10-12", "updated: 2026-10-16", 1
@@ -2885,9 +2925,11 @@ def run_usage_lifecycle_scenario(
                 )
                 ok_exec, err_exec = response_execution_ok(rec)
                 if not ok_exec:
-                    raise AssertionError(
-                        f"chat_update_written recall failed for {fact.fact_id}: {err_exec}"
+                    _record_failure(
+                        step_name,
+                        f"chat_update_written recall failed for {fact.fact_id}: {err_exec}",
                     )
+                    continue
                 evidence = list(rec.get("evidence") or [])
                 # 1. Require a returned distilled note carrying the "newer message"
                 #    flag, a date (`updated`), and a `slice_id` (no ground-truth fallback).
@@ -2905,22 +2947,28 @@ def run_usage_lifecycle_scenario(
                     None,
                 )
                 if old_note_item is None:
-                    raise AssertionError(
+                    _record_failure(
+                        step_name,
                         f"chat_update_written recall did not flag an old note with "
-                        f"'newer message' for {fact.fact_id}: {evidence}"
+                        f"'newer message' for {fact.fact_id}: {evidence}",
                     )
+                    continue
                 target_slice_id = str(old_note_item.get("slice_id") or "").strip()
                 if not target_slice_id:
-                    raise AssertionError(
+                    _record_failure(
+                        step_name,
                         f"chat_update_written flagged note missing slice_id for "
-                        f"{fact.fact_id}: {old_note_item}"
+                        f"{fact.fact_id}: {old_note_item}",
                     )
+                    continue
                 note_updated = _parse_note_time(str(old_note_item.get("updated") or ""))
                 if note_updated is None:
-                    raise AssertionError(
+                    _record_failure(
+                        step_name,
                         f"chat_update_written flagged note missing parseable updated "
-                        f"for {fact.fact_id}: {old_note_item}"
+                        f"for {fact.fact_id}: {old_note_item}",
                     )
+                    continue
 
                 # 2. Choose the newer message strictly from returned evidence
                 #    (a raw/burst item with occurred_at > note_updated) and read it
@@ -2934,10 +2982,12 @@ def run_usage_lifecycle_scenario(
                     and occ > note_updated
                 ]
                 if not newer_raw_candidates:
-                    raise AssertionError(
+                    _record_failure(
+                        step_name,
                         f"chat_update_written recall returned no raw/burst message "
-                        f"newer than {old_note_item.get('updated')!r} for {fact.fact_id}"
+                        f"newer than {old_note_item.get('updated')!r} for {fact.fact_id}",
                     )
+                    continue
                 raw_uri = ""
                 claim_text = ""
                 for candidate in newer_raw_candidates:
@@ -2965,10 +3015,12 @@ def run_usage_lifecycle_scenario(
                         claim_text = text
                         break
                 if not raw_uri or not claim_text:
-                    raise AssertionError(
+                    _record_failure(
+                        step_name,
                         f"chat_update_written artifact read returned empty text for "
-                        f"{fact.fact_id}"
+                        f"{fact.fact_id}",
                     )
+                    continue
                 sup = _call_tool_timed(
                     srv2,
                     "memory_remember",
@@ -2984,19 +3036,23 @@ def run_usage_lifecycle_scenario(
                     latencies["remember"],
                 )
                 if sup.get("changed") is not True:
-                    raise AssertionError(
-                        f"chat_update_written supersede failed for {fact.fact_id}: {sup}"
+                    _record_failure(
+                        step_name,
+                        f"chat_update_written supersede failed for {fact.fact_id}: {sup}",
                     )
+                    continue
                 disk_text = (settings.memory_root / meta["path"]).read_text(encoding="utf-8")
                 if fact.updated_value not in disk_text or raw_uri not in disk_text:
-                    raise AssertionError(
+                    _record_failure(
+                        step_name,
                         f"chat_update_written did not persist claim/artifact evidence "
-                        f"to disk for {fact.fact_id}"
+                        f"to disk for {fact.fact_id}",
                     )
                 if "status=superseded" not in disk_text:
-                    raise AssertionError(
+                    _record_failure(
+                        step_name,
                         f"chat_update_written did not mark old slice superseded on disk "
-                        f"for {fact.fact_id}"
+                        f"for {fact.fact_id}",
                     )
                 chat_written_count += 1
 
@@ -3022,18 +3078,25 @@ def run_usage_lifecycle_scenario(
                 latencies["feedback"],
             )
             if fb_res.get("target_id") != meta["memory_id"]:
-                raise AssertionError(f"session 2 feedback failed for {sample_id}: {fb_res}")
+                _record_failure(
+                    step_name,
+                    f"session 2 feedback failed for {sample_id}: {fb_res}",
+                )
             expected_feedback_targets.append((meta["memory_id"], s2_reason))
 
         # Verify feedback actually persisted to feedback.jsonl on disk (rejects no-op acks).
         if expected_feedback_targets:
-            _verify_feedback_persisted(settings, expected_feedback_targets)
+            try:
+                _verify_feedback_persisted(settings, expected_feedback_targets)
+            except AssertionError as exc:
+                _record_failure(step_name, str(exc))
 
         if facts is USAGE_FACTS:
             if (replace_count, supersede_count, outside_count, chat_count) != (7, 7, 6, 8):
-                raise AssertionError(
+                _record_failure(
+                    step_name,
                     f"expected (7, 7, 6, 8) updates, got "
-                    f"{(replace_count, supersede_count, outside_count, chat_count)}"
+                    f"{(replace_count, supersede_count, outside_count, chat_count)}",
                 )
         return (
             f"updated {replace_count + supersede_count + outside_count + chat_count} facts "
@@ -3042,7 +3105,17 @@ def run_usage_lifecycle_scenario(
             f"chat_update_written={chat_written_count})"
         )
 
-    steps.run("session2_update_28_facts_and_sync", session_2_update_facts_and_ingest_chat)
+    try:
+        steps.run(
+            "session2_update_28_facts_and_sync",
+            session_2_update_facts_and_ingest_chat,
+        )
+    except Exception as exc:
+        _mark_rates_missing("session2_update_28_facts_and_sync")
+        raise AssertionError(
+            "S14 stopped at session2_update_28_facts_and_sync "
+            f"(rates missing from session2_update_28_facts_and_sync): {exc}"
+        ) from exc
 
     # ------------------------------------------------------------------
     # Session 3: Ask all scored questions via memory_recall(limit=5), verify
@@ -3505,11 +3578,14 @@ def run_usage_lifecycle_scenario(
             "execution_issues": execution_issues,
             "privacy_issues": privacy_issues,
             "chat_update_issues": chat_issues,
+            "collected_failures": list(collected_failures),
         }
         # Always persist metrics BEFORE raising any gate failure (cx3 #2).
         _save_metrics(computed_metrics)
+        if hasattr(steps, "rates_missing_from_step"):
+            steps.rates_missing_from_step = None
 
-        failures: list[str] = []
+        failures: list[str] = list(collected_failures)
         if restart_failure is not None:
             failures.append(restart_failure)
         if privacy_leak_count > 0:
@@ -3607,7 +3683,16 @@ def run_usage_lifecycle_scenario(
             f"ttf_p50={time_to_findable_ms['p50']:.0f}ms"
         )
 
-    steps.run("session3_recall_60_and_score", session_3_recall_all_60_and_score)
+    try:
+        steps.run("session3_recall_60_and_score", session_3_recall_all_60_and_score)
+    except Exception as exc:
+        if not usage_metrics:
+            _mark_rates_missing("session3_recall_60_and_score")
+            raise AssertionError(
+                "S14 stopped at session3_recall_60_and_score "
+                f"(rates missing from session3_recall_60_and_score): {exc}"
+            ) from exc
+        raise
     _wait_for_sync_worker_idle(settings, timeout_seconds=15.0)
     summary = (
         f"{len(facts)} facts (+{filler_written} filler): "

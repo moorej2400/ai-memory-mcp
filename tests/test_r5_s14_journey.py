@@ -228,9 +228,13 @@ def test_s14_negative_control_nosync_and_unpersisted_feedback_must_fail(
         return orig_call(srv, name, arguments, samples)
 
     monkeypatch.setattr(e2e_usage, "_call_tool_timed", _drop_feedback)
-    passed_fb, detail_fb, _ = _run_s14_subset(tmp_path / "nofeedback")
+    passed_fb, detail_fb, metrics_fb = _run_s14_subset(tmp_path / "nofeedback")
     assert passed_fb is False, f"unpersisted feedback MUST fail, got PASS: {detail_fb}"
     assert "feedback.jsonl" in detail_fb
+    assert isinstance(metrics_fb, dict), "rates must still be recorded when feedback fails"
+    assert "current_first_rate" in metrics_fb
+    assert "current_top5_rate" in metrics_fb
+    assert any("feedback.jsonl" in item for item in metrics_fb["collected_failures"])
 
     # Sub-control B: blocking automatic enqueue_sync fails automatic publication (auto_publish timeouts).
     monkeypatch.setattr(e2e_usage, "_call_tool_timed", orig_call)
@@ -495,6 +499,22 @@ def test_s14_negative_control_writeback_requires_newer_message_flag(
             filler_count=20,
             ttf_timeout_seconds=5.0,
         )
+    assert recorder.rates_missing_from_step is None
+    assert isinstance(recorder.metrics, dict), (
+        "S14 must finish the journey and write all rates even when Session 2 write-back fails"
+    )
+    assert recorder.metrics["facts_total"] == len(written_subset)
+    assert 0.0 <= recorder.metrics["current_first_rate"] <= 1.0
+    assert 0.0 <= recorder.metrics["current_top5_rate"] <= 1.0
+    assert 0.0 <= recorder.metrics["chat_update_found_rate"] <= 1.0
+    assert recorder.metrics["chat_update_written_note_top5_rate"] == 0.0
+    assert any("newer message" in item for item in recorder.metrics["collected_failures"])
+    step_names = [step.name for step in recorder.steps]
+    assert step_names == [
+        "session1_seed_save_and_time_to_findable",
+        "session2_update_28_facts_and_sync",
+        "session3_recall_60_and_score",
+    ]
 
 
 def test_s14_negative_control_written_note_missing_from_top5_must_fail(
@@ -545,3 +565,111 @@ def test_s14_negative_control_written_note_missing_from_top5_must_fail(
     assert recorder.metrics["chat_update_written_missing_issues"] == [
         "U09:written_note_missing_from_top5"
     ]
+
+
+def test_s14_fatal_stop_records_missing_rates_step_in_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fatal failure that prevents later steps stops and reports which step missed rates."""
+    from ai_memory_mcp.models import SyncResponse
+
+    def _failing_sync(self: MemoryService, *args: Any, **kwargs: Any) -> SyncResponse:
+        return SyncResponse(
+            ok=False,
+            errors=["simulated fatal sync failure"],
+        )
+
+    monkeypatch.setattr(MemoryService, "sync", _failing_sync)
+
+    def _s14_subset_scenario(settings: Any, steps: e2e_benchmark._StepRecorder) -> str:
+        summary, metrics = e2e_usage.run_usage_lifecycle_scenario(
+            settings,
+            steps,
+            facts=_SUBSET_FACTS,
+            filler_count=5,
+            ttf_timeout_seconds=1.0,
+        )
+        steps.metrics = metrics
+        return summary
+
+    report = e2e_benchmark.run_e2e_benchmark(
+        embedding_provider="hashed",
+        reranker="none",
+        scenarios=(("S14_usage_lifecycle_60", "S14 fatal sync stop", _s14_subset_scenario),),
+        workdir=tmp_path / "fatal-stop",
+    )
+    assert report["summary"]["passed"] is False
+    assert "usage_metrics" not in report
+    assert (
+        report["usage_rates_missing_from_step"]
+        == "session1_seed_save_and_time_to_findable"
+    )
+    scenario = report["scenarios"][0]
+    assert scenario["passed"] is False
+    assert (
+        scenario["rates_missing_from_step"]
+        == "session1_seed_save_and_time_to_findable"
+    )
+    assert "rates missing from session1_seed_save_and_time_to_findable" in scenario["detail"]
+    table = e2e_benchmark.render_summary_table(report)
+    assert "rates missing from step: session1_seed_save_and_time_to_findable" in table
+
+
+def test_s14_nonfatal_session2_failure_preserves_usage_metrics_in_e2e_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Full report path: non-fatal Session 2 failure records usage_metrics and fails S14."""
+    written_subset = tuple(
+        f
+        for f in e2e_usage.USAGE_FACTS
+        if f.fact_id in (_SUBSET_IDS | {"U09"})
+    )
+    u09 = next(f for f in written_subset if f.fact_id == "U09")
+    u09_s2_query = f"{u09.topic} {u09.heading}"
+    orig_call = e2e_usage._call_tool_timed
+
+    def _strip_newer_message(
+        srv: Any, name: str, arguments: dict[str, Any], samples: list[float]
+    ) -> dict[str, Any]:
+        res = orig_call(srv, name, arguments, samples)
+        if name == "memory_recall" and arguments.get("query") == u09_s2_query:
+            for item in res.get("evidence") or []:
+                item["reasons"] = [
+                    r for r in (item.get("reasons") or []) if r != "newer message"
+                ]
+        return res
+
+    monkeypatch.setattr(e2e_usage, "_call_tool_timed", _strip_newer_message)
+
+    def _s14_subset_scenario(settings: Any, steps: e2e_benchmark._StepRecorder) -> str:
+        summary, metrics = e2e_usage.run_usage_lifecycle_scenario(
+            settings,
+            steps,
+            facts=written_subset,
+            filler_count=20,
+            ttf_timeout_seconds=5.0,
+        )
+        steps.metrics = metrics
+        return summary
+
+    report = e2e_benchmark.run_e2e_benchmark(
+        embedding_provider="hashed",
+        reranker="none",
+        scenarios=(("S14_usage_lifecycle_60", "S14 write-back failure", _s14_subset_scenario),),
+        workdir=tmp_path / "nonfatal-report",
+    )
+    assert report["summary"]["passed"] is False
+    assert "usage_rates_missing_from_step" not in report
+    usage = report.get("usage_metrics")
+    assert isinstance(usage, dict)
+    assert usage["facts_total"] == len(written_subset)
+    assert 0.0 <= usage["current_first_rate"] <= 1.0
+    assert 0.0 <= usage["current_top5_rate"] <= 1.0
+    assert usage["chat_update_written_note_top5_rate"] == 0.0
+    assert any("newer message" in item for item in usage["collected_failures"])
+    scenario = report["scenarios"][0]
+    assert scenario["passed"] is False
+    assert scenario["rates_missing_from_step"] is None
+    assert "newer message" in scenario["detail"]
+    table = e2e_benchmark.render_summary_table(report)
+    assert "Usage Lifecycle Metrics (" in table

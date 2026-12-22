@@ -11,9 +11,10 @@
   pool. Compare rerankers and embedders with a fixed pool, then test a note quota.
   Show quality against speed before a default changes.
 - **The merge favors weak word overlap.** An item that is weak in both channels can pass
-  an item that is the best in one channel. Fix this with no loss on the graded suite.
-- **The parent row has no S14 rates.** The end-to-end journey stops at a failed check.
-  Record the rates also when a check fails.
+  an item that is the best in one channel. No tested rule fixes this with no loss. The best
+  one adds the two votes only when each rank is 60 or better: hard 0.617 to 0.630 with no
+  reranker, 0.796 to 0.800 with gte, but it lowers some exact identifiers and one holdout
+  case. Test it again only if the reranker changes.
 
 ## Scale
 
