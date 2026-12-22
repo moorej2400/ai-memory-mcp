@@ -1,17 +1,31 @@
+"""Operational artifact fixture generator and smoke runner.
+
+This script exercises synthetic artifact batch ingest, ordered reads, FTS,
+burst vector lookup, and fused recall for operational verification. It is not
+a release retrieval quality gate; use ``ai-memory-retrieval-eval`` and
+``ai-memory-real-world-benchmark`` for quality gating.
+"""
+
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import math
+import sqlite3
 import statistics
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from ai_memory_mcp.artifacts.identity import artifact_id
+from ai_memory_mcp import constants
+from ai_memory_mcp.artifacts.identity import (
+    artifact_id,
+    artifact_uri as build_artifact_uri,
+)
 from ai_memory_mcp.artifacts.ingest import (
     ingest_artifact_batch,
     read_artifact_batch,
@@ -21,6 +35,13 @@ from ai_memory_mcp.artifacts.search import ArtifactSearch
 from ai_memory_mcp.artifacts.store import ArtifactStore
 from ai_memory_mcp.artifacts.vector_index import search_artifact_vectors
 from ai_memory_mcp.config import Settings
+from ai_memory_mcp.evidence_check import (
+    RawArtifactRecord,
+    has_affirmative_value,
+    response_citation_map,
+    response_execution_ok,
+    verify_raw_provenance,
+)
 from ai_memory_mcp.service import MemoryService
 
 SOURCE = "synthetic-chat"
@@ -328,6 +349,113 @@ def _contract() -> dict[str, Any]:
     )
 
 
+def _load_canonical_artifacts(artifact_db: Path) -> dict[str, RawArtifactRecord]:
+    records: dict[str, RawArtifactRecord] = {}
+    if not artifact_db.is_file():
+        return records
+    with closing(sqlite3.connect(f"{artifact_db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        with conn:
+            rows = conn.execute(
+                """
+                SELECT a.artifact_id, a.entity, a.source, a.source_instance,
+                       a.external_id, a.text_content, a.author_name, a.occurred_at,
+                       a.parent_artifact_id, p.entity
+                FROM artifacts a
+                LEFT JOIN artifacts p ON p.artifact_id = a.parent_artifact_id
+                WHERE a.deleted_at IS NULL
+                """
+            ).fetchall()
+    for row in rows:
+        aid = str(row[0])
+        entity = str(row[1])
+        uri = build_artifact_uri(entity, aid)
+        parent_id = str(row[8]) if row[8] else None
+        parent_entity = str(row[9]) if row[9] else None
+        parent_uri = (
+            build_artifact_uri(parent_entity, parent_id)
+            if parent_id and parent_entity
+            else None
+        )
+        records[uri] = RawArtifactRecord(
+            artifact_id=aid,
+            artifact_uri=uri,
+            entity=entity,
+            source=str(row[2]),
+            source_instance=str(row[3]),
+            external_id=str(row[4]),
+            text=str(row[5] or ""),
+            author_name=str(row[6] or "") or None,
+            occurred_at=str(row[7]) if row[7] else None,
+            parent_artifact_uri=parent_uri,
+        )
+    return records
+
+
+def validate_ordered_read(response: Any, expected_reference: str) -> None:
+    """Verify an ordered read returned non-None records in sequence containing the reference."""
+    records = list(getattr(response, "records", ()) or ())
+    if not records:
+        raise RuntimeError("The ordered artifact read returned no records.")
+    uris: list[str] = []
+    sequences: list[int] = []
+    for record in records:
+        if record is None:
+            raise RuntimeError("The ordered artifact read returned a null record.")
+        uri = getattr(record, "artifact_uri", None)
+        ext_id = getattr(record, "external_id", None)
+        if not isinstance(uri, str) or not uri.startswith("artifact://") or not ext_id:
+            raise RuntimeError("The ordered artifact read returned an invalid record.")
+        uris.append(uri)
+        seq = getattr(record, "source_sequence", None)
+        if isinstance(seq, int):
+            sequences.append(seq)
+    if expected_reference not in uris:
+        raise RuntimeError("The ordered artifact read omitted the target reference.")
+    if sequences and sequences != sorted(sequences):
+        raise RuntimeError("The ordered artifact read records are out of sequence.")
+
+
+def validate_fused_recall(
+    response: Any,
+    case: dict[str, Any],
+    canonical_records: dict[str, RawArtifactRecord],
+) -> tuple[int, bool, float]:
+    """Verify fused recall execution, answer text, provenance, and raw citations."""
+    exec_ok, detail = response_execution_ok(response)
+    if not exec_ok:
+        raise RuntimeError(f"Fused recall did not complete cleanly: {detail}")
+    expected = artifact_id(
+        SOURCE,
+        SOURCE_INSTANCE,
+        str(case["entity"]),
+        str(case["external_id"]),
+    )
+    evidence = list(getattr(response, "evidence", ()) or ())
+    if not evidence or evidence[0].memory_id != expected:
+        raise RuntimeError("A warm fused-recall result changed.")
+    top = evidence[0]
+    query_marker = str(case["query"])
+    if not has_affirmative_value(str(getattr(top, "text", "") or ""), query_marker):
+        raise RuntimeError("Fused recall evidence body omitted the canonical marker.")
+    citation_map = response_citation_map(response)
+    prov_ok, _matched = verify_raw_provenance(
+        top,
+        canonical_records,
+        citation_paths=citation_map,
+        expected_text=query_marker,
+    )
+    if not prov_ok:
+        raise RuntimeError("Fused recall evidence failed canonical raw provenance or citation check.")
+    ids = [item.memory_id for item in evidence]
+    rank = ids.index(expected) + 1
+    citation_failed = (
+        not response.citations
+        or not response.citations[0].path.startswith("artifact://")
+        or str(getattr(top, "artifact_uri", "") or "") not in citation_map.get(top.memory_id, set())
+    )
+    return rank, citation_failed, len(set(ids)) / len(ids)
+
+
 def run_benchmark(
     run_dir: Path,
     *,
@@ -383,7 +511,7 @@ def run_benchmark(
     with Path(generated.path).open("rb") as stream:
         batch = read_artifact_batch(
             stream,
-            max_bytes=settings.artifact_batch_max_bytes,
+            max_bytes=constants.ARTIFACT_BATCH_MAX_BYTES,
         )
     validation_seconds = time.perf_counter() - started
     started = time.perf_counter()
@@ -440,8 +568,7 @@ def run_benchmark(
 
     def read_action() -> None:
         response = search.read(message_reference, direction="around", limit=50)
-        if not response.records:
-            raise RuntimeError("The ordered artifact read returned no records.")
+        validate_ordered_read(response, message_reference)
 
     read_p50, read_p95 = _latencies(read_action, repeats)
     service = MemoryService(settings)
@@ -478,6 +605,7 @@ def run_benchmark(
     recall_ranks: list[int] = []
     citation_failures = 0
     diversity: list[float] = []
+    canonical_records = _load_canonical_artifacts(settings.artifact_db)
 
     def recall_action() -> None:
         nonlocal citation_failures, recall_index
@@ -490,29 +618,14 @@ def run_benchmark(
             artifact_kind=str(case["entity"]),
             limit=5,
         )
-        expected = artifact_id(
-            SOURCE,
-            SOURCE_INSTANCE,
-            str(case["entity"]),
-            str(case["external_id"]),
+        rank, citation_failed, div = validate_fused_recall(
+            response, case, canonical_records
         )
-        if not response.evidence or response.evidence[0].memory_id != expected:
-            raise RuntimeError("A warm fused-recall result changed.")
-        ids = [item.memory_id for item in response.evidence]
-        recall_ranks.append(ids.index(expected) + 1)
-        citation_failures += int(
-            not response.citations
-            or not response.citations[0].path.startswith("artifact://")
-        )
-        diversity.append(len(set(ids)) / len(ids))
+        recall_ranks.append(rank)
+        citation_failures += int(citation_failed)
+        diversity.append(div)
 
     recall_p50, recall_p95 = _latencies(recall_action, repeats)
-    absent = service.recall(
-        '"absent synthetic benchmark marker"',
-        source_label=SOURCE,
-        source_instance=SOURCE_INSTANCE,
-        limit=5,
-    )
     scoped_out = service.recall(
         f'"{cases[0]["query"]}"',
         source_label="other-synthetic-source",
@@ -521,6 +634,8 @@ def run_benchmark(
     )
     report.update(
         {
+            "benchmark_role": "operational_artifact_fixture_smoke",
+            "release_quality_gate": False,
             "validation_seconds": round(validation_seconds, 3),
             "ingest_seconds": round(ingest_seconds, 3),
             "database_bytes": _database_bytes(settings.artifact_db),
@@ -546,7 +661,6 @@ def run_benchmark(
                 rank <= 5 for rank in recall_ranks
             ),
             "mrr": statistics.mean(1.0 / rank for rank in recall_ranks),
-            "no_answer_accuracy": float(absent.status == "no_answer"),
             "scope_leakage_rate": float(bool(scoped_out.evidence)),
             "citation_failure_rate": citation_failures / len(recall_ranks),
             "document_diversity_at_5": statistics.mean(diversity),
@@ -561,7 +675,10 @@ def run_benchmark(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Generate and measure the synthetic artifact benchmark."
+        description=(
+            "Generate and run the operational synthetic artifact fixture smoke "
+            "benchmark (not a release quality gate)."
+        )
     )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--repeats", type=int, default=20)

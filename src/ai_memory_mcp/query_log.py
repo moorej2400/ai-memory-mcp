@@ -13,8 +13,10 @@ import uuid
 from collections import deque
 from typing import Any
 
+from . import constants
 from .audit import _rotate_recoverably, file_lock, utc_now
 from .config import Settings
+from .recall_masking import note_masker
 
 
 _MAX_PENDING_BYTES = 32 * 1024 * 1024
@@ -160,13 +162,12 @@ class QueryTrace:
     """Correlate one accepted request with worker stages and its exact response."""
 
     def __init__(self, settings: Settings, arguments: dict[str, Any], transport: str,
-                 *, request_id: str | None = None, response_version: str | None = None,
+                 *, request_id: str | None = None,
                  operation: str = "memory_recall"):
         self.settings = settings
         self.arguments = arguments
         self.transport = transport
         self.request_id = request_id or uuid.uuid4().hex
-        self.response_version = response_version
         self.operation = operation
         self.started = time.monotonic()
         self.enabled = settings.query_log_content and settings.audit_logging_enabled
@@ -180,6 +181,8 @@ class QueryTrace:
         if not self.enabled:
             return
         try:
+            # The diagnostics can also repeat a secret value of the query.
+            payload = note_masker(str(self.arguments.get("query") or ""))(payload)
             encoded = (json.dumps({
                 "schema_version": 1, "timestamp": utc_now(), "event": event,
                 "request_id": self.request_id, "process_id": os.getpid(),
@@ -198,11 +201,10 @@ class QueryTrace:
         self._token = _CURRENT.set(self)
         self.emit("worker_started" if self.transport == "worker" else "query_started",
                   arguments=self.arguments if self.transport != "worker" else None,
-                  response_version=self.response_version,
                   resource_limits={"workers": self.settings.recall_worker_count,
                                    "queue_capacity": self.settings.recall_queue_capacity,
                                    "deadline_seconds": self.settings.recall_timeout_seconds,
-                                   "ann_candidate_limit": self.settings.ann_candidate_limit})
+                                   "ann_candidate_limit": constants.ANN_CANDIDATE_LIMIT})
         return self
 
     def set_result(self, response: Any) -> Any:
@@ -225,7 +227,6 @@ class QueryTrace:
                 ("worker_" if self.transport == "worker" else "query_") + outcome,
                 elapsed_ms=round((time.monotonic() - self.started) * 1000, 3),
                 response=payload if self.transport != "worker" else None,
-                response_version=self.response_version,
                 execution_state=self.execution_state,
                 error_type=error_type.__name__ if error_type else None,
                 error=str(error) if error_type else None,

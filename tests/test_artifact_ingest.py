@@ -236,14 +236,17 @@ def test_replayed_object_batch_returns_receipt_before_reading_source_again(
     assert artifact_store.apply_batch(batch) == first
 
 
-def test_reused_batch_id_with_different_input_is_rejected(
+def test_reused_batch_id_with_different_input_uses_derived_batch_id(
     artifact_store: ArtifactStore,
 ) -> None:
-    artifact_store.apply_batch(message_batch())
-    changed = message_batch(text="Different")
+    first = artifact_store.apply_batch(message_batch(source_sequence=1))
+    changed = message_batch(text="Different", source_sequence=2)
     changed.input_sha256 = "f" * 64
-    with pytest.raises(ValueError, match="batch ID"):
-        artifact_store.apply_batch(changed)
+    second = artifact_store.apply_batch(changed)
+    assert second.batch_id == f"{first.batch_id}:{'f' * 12}"
+    assert second.accepted == 1
+    assert artifact_store.apply_batch(changed) == second
+    assert artifact_store.apply_batch(message_batch(source_sequence=1)) == first
 
 
 def test_reparenting_under_a_descendant_is_rejected_transactionally(
@@ -1182,24 +1185,190 @@ def test_parent_only_correction_updates_the_current_parent(
     assert artifact_store.event_count(current.artifact_id) == 2
 
 
-def test_parent_must_exist_before_its_child_in_the_batch(
+def test_child_before_parent_and_placeholders_fill_cleanly(
+    artifact_settings: Settings,
     artifact_store: ArtifactStore,
 ) -> None:
+    from ai_memory_mcp.artifacts.context import active_context_rows
+    from ai_memory_mcp.artifacts.distillation import list_pending_distillations
+    from ai_memory_mcp.artifacts.schema import connect_artifact_db
+    from ai_memory_mcp.artifacts.search import ArtifactSearch
+    from ai_memory_mcp.service import MemoryService
+
     child = _event(
         entity="message",
         external_id="message-1",
-        text="Child",
+        text="Child message before parent arrives",
         parent_entity="conversation",
         parent_external_id="conversation-1",
+        source_sequence=1,
     )
     parent = _event(
         entity="conversation",
         external_id="conversation-1",
-        text="Parent",
+        title="Real conversation title",
+        text="Parent body",
+        source_sequence=1,
     )
-    with pytest.raises(ValueError, match="parent"):
-        artifact_store.apply_batch(_batch([child, parent]))
-    assert artifact_store.count() == 0
+    # Child before parent in the same batch succeeds.
+    receipt = artifact_store.apply_batch(_batch([child, parent], batch_id="child-first"))
+    assert receipt.accepted == 2
+    assert artifact_store.count() == 2
+
+    # Missing parent, missing link target, and missing coverage parent create
+    # hidden placeholders that never show in counts, search, recall, pending,
+    # or context, and never hide a real child.
+    orphan = _event(
+        entity="message",
+        external_id="orphan-message",
+        text="Orphan signal phrase zephyr",
+        parent_entity="conversation",
+        parent_external_id="missing-conv",
+        links=[
+            {
+                "relation": "reply-to",
+                "target": {"entity": "message", "external_id": "missing-reply"},
+            }
+        ],
+        source_sequence=1,
+    )
+    orphan_batch = _batch(
+        [orphan],
+        batch_id="orphan-batch",
+        coverage=[
+            {
+                "parent": {"entity": "conversation", "external_id": "missing-cov"},
+                "entity": "message",
+                "complete": True,
+            }
+        ],
+    )
+    orphan_receipt = artifact_store.apply_batch(orphan_batch)
+    assert orphan_receipt.accepted == 1
+    # Only the 3 real artifacts are counted; the 3 placeholders stay hidden.
+    assert artifact_store.count() == 3
+    assert artifact_store.count("conversation") == 1
+    assert artifact_store.count("message") == 2
+
+    search = ArtifactSearch(artifact_settings)
+    hits = search.search("zephyr", limit=10)
+    assert [hit.external_id for hit in hits] == ["orphan-message"]
+    assert hits[0].parent_artifact_uri is None
+    assert search.search("missing-conv", limit=10) == []
+    assert search.search("missing-reply", limit=10) == []
+    assert search.search("missing-cov", limit=10) == []
+
+    pending_ids = {
+        candidate.artifact_id
+        for candidate in list_pending_distillations(artifact_settings, limit=20)
+    }
+    missing_conv_id = artifact_id(
+        "chat-source", "workspace", "conversation", "missing-conv"
+    )
+    assert missing_conv_id not in pending_ids
+
+    with connect_artifact_db(artifact_settings.artifact_db, read_only=True) as conn:
+        ctx = active_context_rows(conn, missing_conv_id, "conversation")
+        assert [row["external_id"] for row in ctx] == ["orphan-message"]
+
+    service = MemoryService(artifact_settings)
+    assert service.sync().ok
+    recalled = service.recall("zephyr", limit=5)
+    assert recalled.evidence
+    assert recalled.evidence[0].parent_artifact_uri is None
+    assert "zephyr" in recalled.model_dump_json()
+    assert "missing-conv" not in recalled.model_dump_json()
+
+    # Filling the placeholders in a later batch accepts them cleanly.
+    fill_receipt = artifact_store.apply_batch(
+        _batch(
+            [
+                _event(
+                    entity="conversation",
+                    external_id="missing-conv",
+                    title="Later conversation",
+                    text="Filled later",
+                ),
+                _event(
+                    entity="message",
+                    external_id="missing-reply",
+                    text="Original message filled later",
+                    parent_entity="conversation",
+                    parent_external_id="missing-conv",
+                ),
+            ],
+            batch_id="fill-placeholders",
+        )
+    )
+    assert fill_receipt.accepted == 2
+    assert artifact_store.count() == 5
+    pending_after = {
+        candidate.artifact_id
+        for candidate in list_pending_distillations(artifact_settings, limit=20)
+    }
+    assert missing_conv_id in pending_after
+    hits_after = search.search("zephyr", limit=10)
+    assert hits_after[0].parent_artifact_uri == f"artifact://conversation/{missing_conv_id}"
+
+
+@pytest.mark.parametrize("operation", ["delete", "redact"])
+def test_delete_and_redact_of_placeholder_parent_holds_and_hides_children(
+    artifact_settings: Settings,
+    artifact_store: ArtifactStore,
+    operation: str,
+) -> None:
+    from ai_memory_mcp.artifacts.search import ArtifactSearch
+
+    conv_ext = f"ph-{operation}-conv"
+    msg_ext = f"ph-{operation}-msg"
+    child = _event(
+        entity="message",
+        external_id=msg_ext,
+        text=f"Placeholder {operation} child signal",
+        parent_entity="conversation",
+        parent_external_id=conv_ext,
+        source_updated_at="2026-01-02T10:05:00Z",
+    )
+    assert artifact_store.apply_batch(_batch([child], batch_id=f"ph-{operation}-1")).accepted == 1
+    search = ArtifactSearch(artifact_settings)
+    hits = search.search(f"Placeholder {operation} child", limit=5)
+    assert [hit.external_id for hit in hits] == [msg_ext]
+    assert hits[0].parent_artifact_uri is None
+
+    remove_event = _event(
+        entity="conversation",
+        external_id=conv_ext,
+        operation=operation,  # type: ignore[arg-type]
+        source_updated_at="2026-01-02T10:09:00Z",
+    )
+    remove_receipt = artifact_store.apply_batch(
+        _batch([remove_event], batch_id=f"ph-{operation}-2")
+    )
+    if operation == "delete":
+        assert remove_receipt.tombstones >= 1
+    else:
+        assert remove_receipt.redactions == 1
+
+    # Children under the deleted or redacted placeholder parent are now hidden.
+    assert search.search(f"Placeholder {operation} child", limit=5) == []
+
+    # An older upsert for the placeholder parent stays stale (delete) or redacted (redact).
+    older_parent = _event(
+        entity="conversation",
+        external_id=conv_ext,
+        title="Older parent arrives late",
+        text="Should not resurrect",
+        source_updated_at="2026-01-02T10:01:00Z",
+    )
+    older_receipt = artifact_store.apply_batch(
+        _batch([older_parent], batch_id=f"ph-{operation}-3")
+    )
+    assert older_receipt.accepted == 0
+    if operation == "delete":
+        assert older_receipt.stale == 1
+    else:
+        assert older_receipt.redactions == 1
+    assert search.search(f"Placeholder {operation} child", limit=5) == []
 
 
 def test_complete_coverage_tombstones_an_omitted_child(
@@ -2428,14 +2597,119 @@ def test_jsonl_parser_rejects_oversized_input() -> None:
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "text,payload,secret_value",
     [
-        {"nested": {"access_token": "secret"}},
-        {"temporaryDownloadUrl": "https://example.invalid/file"},
-        {"url": "https://example.invalid/file?sig=secret"},
+        (
+            "Helios deploy token access_token=tok" + "9988776655",
+            {"nested": {"access_token": "tok" + "9988776655"}},
+            "tok" + "9988776655",
+        ),
+        (
+            "Helios temporaryDownloadUrl=https://example.invalid/file",
+            {"temporaryDownloadUrl": "https://example.invalid/file"},
+            "https://example.invalid/file",
+        ),
+        (
+            "Helios signed link https://example.invalid/file?sig=" + "AbCdEf0123456789",
+            {"url": "https://example.invalid/file?sig=" + "AbCdEf0123456789"},
+            "AbCdEf0123456789",
+        ),
     ],
 )
-def test_jsonl_parser_rejects_secret_material(payload: dict[str, object]) -> None:
-    raw = _jsonl(_manifest(), _message_record(payload))
-    with pytest.raises(ValueError, match="secret|authentication"):
-        read_artifact_batch(io.BytesIO(raw.encode()))
+def test_jsonl_parser_accepts_secret_material_and_recall_masks_by_default(
+    artifact_settings: Settings,
+    text: str,
+    payload: dict[str, object],
+    secret_value: str,
+) -> None:
+    from ai_memory_mcp.service import MemoryService
+
+    record = _message_record(payload)
+    record["payload"]["text"] = text  # type: ignore[index]
+    raw = _jsonl(_manifest(), record)
+    parsed = read_artifact_batch(io.BytesIO(raw.encode()))
+    assert parsed.events[0].payload.source_payload == payload
+
+    receipt = ArtifactStore(artifact_settings).apply_batch(parsed)
+    assert receipt.accepted == 1
+    stored = ArtifactStore(artifact_settings).get_by_external_id(
+        "chat-source", "workspace", "message", "message-1"
+    )
+    assert stored.text_content == text
+    assert secret_value in stored.payload_json
+
+    service = MemoryService(artifact_settings)
+    assert service.sync().ok
+    masked = service.recall("Helios", limit=5)
+    assert masked.evidence
+    assert secret_value not in masked.model_dump_json()
+    assert "[REDACTED_" in masked.model_dump_json()
+    unmasked = service.recall("Helios", limit=5, include_secrets=True)
+    assert secret_value in "\n".join(item.text for item in unmasked.evidence)
+
+
+def test_jsonl_parser_resilience_and_field_errors(
+    artifact_store: ArtifactStore,
+) -> None:
+    # Raw U+2028, U+2029, U+0085, UTF-8 BOM, lone surrogates, and long strings.
+    long_title = "T" * 2500
+    long_author = "A" * 600
+    long_alias = "https://example.invalid/" + "x" * 4500
+    event = {
+        "schema": "ai-memory/artifact-event@1",
+        "record": "event",
+        "entity": "message",
+        "operation": "upsert",
+        "external_id": "resilient-msg",
+        "payload": {
+            "title": long_title,
+            "text": "line\u2028sep\u2029nel\u0085cut ",
+            "content_format": "plain",
+            "author": {"name": long_author},
+            "aliases": [{"kind": "url", "value": long_alias}],
+            "source_payload": {"x": float("nan")},
+        },
+    }
+    manifest = _manifest(1)
+    raw = b"\xef\xbb\xbf" + (
+        json.dumps(manifest, ensure_ascii=False)
+        + "\r\n"
+        + json.dumps(event, ensure_ascii=False).replace("cut ", "cut \\ud83d end")
+        + "\r\n"
+    ).encode("utf-8")
+    parsed = read_artifact_batch(io.BytesIO(raw))
+    receipt = artifact_store.apply_batch(parsed)
+    assert receipt.accepted == 1
+    stored = artifact_store.get_by_external_id(
+        "chat-source", "workspace", "message", "resilient-msg"
+    )
+    assert stored.title == long_title
+    assert stored.author_name == long_author
+    assert "\ufffd" in stored.text_content
+    assert "\u2028" in stored.text_content
+    assert "\u2029" in stored.text_content
+    assert "\u0085" in stored.text_content
+
+    # Validation errors name the failing field path without leaking values.
+    secret_bad = "Super" + "SecretBadValue99"
+    bad_manifest = {**_manifest(1), "source": secret_bad}
+    with pytest.raises(ValueError) as manifest_exc:
+        read_artifact_batch(io.BytesIO(_jsonl(bad_manifest, _message_record()).encode()))
+    assert "source" in str(manifest_exc.value)
+    assert secret_bad not in str(manifest_exc.value)
+
+    bad_event = {
+        **_message_record(),
+        "source_sequence": 2**63,
+    }
+    with pytest.raises(ValueError) as seq_exc:
+        read_artifact_batch(io.BytesIO(_jsonl(_manifest(1), bad_event).encode()))
+    assert "line 2" in str(seq_exc.value)
+    assert "source_sequence" in str(seq_exc.value)
+
+    bad_alias_event = _message_record()
+    bad_alias_event["payload"]["aliases"] = [{"kind": "BadKind", "value": secret_bad}]  # type: ignore[index]
+    with pytest.raises(ValueError) as alias_exc:
+        read_artifact_batch(io.BytesIO(_jsonl(_manifest(1), bad_alias_event).encode()))
+    assert "payload.aliases.0.kind" in str(alias_exc.value)
+    assert secret_bad not in str(alias_exc.value)

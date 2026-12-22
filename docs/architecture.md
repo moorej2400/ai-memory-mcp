@@ -31,6 +31,23 @@ Distilled Markdown never makes the artifact database authoritative for an agent 
 
 A failed refresh does not change either authority.
 
+## Four-layer memory model
+
+AI Memory organizes durable context across four layers.
+Each layer serves a distinct retrieval and maintenance role.
+
+| Layer | Name | Storage | Purpose |
+|---|---|---|---|
+| Layer 1 | Raw artifacts | `.ai-memory/raw/artifacts.sqlite3` | Stores immutable chats, meetings, transcripts, and attachments with `artifact://` citations. |
+| Layer 2 | Vertical slices | Sections inside canonical Markdown notes | Stores atomic facts, procedures, preferences, decisions, and state updates. |
+| Layer 3 | Entity and concept notes | Primary and retrieval-only Markdown vaults | Connects durable topic pages through frontmatter scopes, `related` entries, and wikilinks. |
+| Layer 4 | Bounded briefings | `MEMORY.md` and `Briefings/<scope>.md` | Provides compact startup context without context rot. |
+
+Layer 4 enforces strict size limits during generation.
+The global `MEMORY.md` index stays at or below 200 lines and 20 KB.
+Each scoped `Briefings/<scope>.md` file stays at or below 120 lines and 12 KB.
+Agents read these briefings through `memory_briefing`.
+
 ## Internal data layout
 
 `AI_MEMORY_WORK_DIR` is the single configured root for Markdown and internal data.
@@ -60,7 +77,7 @@ flowchart TB
     C["Provider adapter"] --> D["Canonical artifact database"]
     P["Primary writable vault"] --> I["Memory indexer"]
     A["Retrieval-only vaults"] --> I
-    I --> MdSignals["Markdown signals<br/>exact, lexical, semantic, graph"]
+    I --> MdSignals["Markdown signals<br/>exact, lexical, semantic"]
     D --> ArtSignals["Artifact signals<br/>raw FTS and source representations"]
     Q["Agent query"] --> S["AI Memory MCP"]
     S --> MdSignals
@@ -74,6 +91,10 @@ flowchart TB
 
 Each signal group supplies its own ranked view.
 Fusion combines those views, and no group receives a rank penalty from list order.
+Markdown fusion blends reciprocal rank fusion with each channel score relative to the top score of that channel.
+Mixed-source fusion between Markdown and raw artifacts compares producer ranks, not embedding score magnitudes.
+Sender names are available during ranking and in the returned evidence.
+Explicit sender and conversation filters apply before candidate limits.
 
 ## Components
 
@@ -104,22 +125,26 @@ The index includes scope fields and source identities for segment visibility che
 The next successful synchronization rebuilds incompatible derived vector indexes.
 Canonical Markdown and artifact records do not change.
 
+The [historical message retrieval guide](historical-message-retrieval.md) explains sender filters and local model setup.
+
 ### Exact and lexical retrieval
 
 SQLite FTS5 supplies exact and lexical results.
 Exact matches get priority for identifiers, paths, filenames, and error text.
 Repository filters accept the canonical ID, owner and repository, repository name, or encoded folder name.
-Narrow scopes can combine independently corroborated evidence from multiple notes.
 
 ### Semantic retrieval
 
 A local embedding provider supplies paraphrase results.
 The default provider is Model2Vec with the `minishlab/potion-base-8M` model.
-Provision the model in the local Hugging Face cache before use.
+Setup caches the model in the local Hugging Face cache before normal use.
 Normal indexing and recall load the cached model without network access.
 If the model is not in the cache, the provider reports an error without a download.
-The hashed feature provider is the automatic fallback.
-The semantic index stays local and does not need an external API.
+
+The hashed feature provider acts as the automatic fallback.
+Recall reports this limited word and character similarity in its warnings.
+Recall does not describe hashed features as equivalent to language embeddings.
+The semantic index stays local and needs no external API.
 
 The index records the embedding provider that built it.
 A query always uses the recorded provider.
@@ -136,7 +161,11 @@ Each result still cites its canonical anchor record.
 
 The note graph supplies graph nodes, edges, neighbors, and paths.
 `src/ai_memory_mcp/graph_builder.py` builds the graph with `build_memory_graph`.
-`src/ai_memory_mcp/memory_graph.py` uses `MemoryGraph` to rank notes, find neighbors, and find paths.
+`src/ai_memory_mcp/memory_graph.py` uses `MemoryGraph` to find neighbors and paths.
+Recall uses the links between notes for a question that needs two linked notes.
+When the first note and a linked note cover more query words than any single result, the linked note follows directly after the first note.
+The linked note never ranks above the first note.
+The graph does not change the score of other results, because a benchmark showed no benefit.
 
 Each `memory_sync` builds the graph from the Markdown index snapshot of the same generation.
 The build covers all configured memory sources.
@@ -197,7 +226,7 @@ Graph ranking starts from seed notes.
 Label-token overlap with the query selects seed notes.
 The lexical and semantic results also supply seed notes.
 A bounded best-first expansion then follows the edges from each seed note.
-`AI_MEMORY_MCP_GRAPH_DEPTH` sets the expansion depth, with a default of 2 and a maximum of 4.
+The default expansion depth is `GRAPH_DEPTH` (2) in `src/ai_memory_mcp/constants.py`, with a maximum of 4.
 Each step multiplies the score by the edge confidence weight and by a 0.45 decay.
 
 Neighbor lookup uses breadth-first search.
@@ -211,28 +240,190 @@ The MCP tools do not expose the graph snapshot format.
 
 ### MCP facade
 
-The MCP facade gives agents five public tools.
+The MCP facade gives agents ten public tools.
 The facade applies scope rules before retrieval.
 The facade returns source paths and retrieval evidence.
 The facade runs recall in a bounded pool of supervised worker processes.
 Each worker keeps immutable generation data and local models warm.
 Queue time is part of the recall deadline.
+
 The facade rejects work when the bounded queue is full.
 The facade stops and reaps the worker when the recall deadline expires.
 The facade also stops the assigned worker after client cancellation.
 Process termination closes the worker generation lease and SQLite snapshot.
 
+The worker request specifies an internal response schema version.
+The worker rejects a request with a different version, and the error tells the user to restart the MCP server.
+An MCP parent also needs a restart before it can expose new tool arguments.
+
 | Tool | Function |
 |---|---|
-| `memory_recall` | Returns cited Markdown and artifact evidence. |
+| `memory_recall` | Returns cited Markdown and artifact evidence with default secret masking. |
+| `memory_read` | Reads one full canonical note or one slice by identifier or path. |
+| `memory_remember` | Saves one concise durable claim to canonical Markdown and queues a sync. |
+| `memory_feedback` | Records use, validation, contradiction, or supersession feedback for a memory. It cannot pin a memory. |
+| `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
 | `memory_artifact_read` | Returns ordered raw context for one artifact reference. |
-| `memory_upsert` | Creates or updates one validated schema-version-2 record. |
+| `memory_upsert` | Creates or updates one validated schema-version-2 record or slice. |
 | `memory_sync` | Publishes one coordinated derived generation. |
+| `memory_sync_status` | Reads the state of one sync job by its identifier. |
 | `memory_status` | Reports strict health for each required layer. |
 
 `memory_status` marks the index as stale when canonical Markdown differs from the published snapshot.
 `memory_status` reports the note graph in the `graph` field.
 The graph is stale when it does not match the published generation or the current Markdown index snapshot.
+
+### Slices and `memory_remember` write modes
+
+Each H2 or H3 section of a note is one slice.
+A later H1 section after the first H2 or H3 section is also one slice.
+H4, H5, and H6 headings stay inside their parent slice.
+A note without H2 or H3 headings has one preface slice with the anchor `#_overview`.
+The text between the title and the first section is also a slice with this anchor.
+`memory_remember` writes a claim only in its section.
+Earlier releases also copied the first claim line below the title.
+If a section contains all of that text, the index, the exact route, and the briefings ignore the copy.
+A replace removes the copy of the old claim from the note.
+The parser gives each slice a unique identifier, for example `#notes`, `#notes-2`, and `#notes-3`.
+The `line_start` and `line_end` values are 1-based line numbers of the Markdown file.
+
+`memory_remember` accepts the `mode` argument with one of these values:
+
+| Mode | Result |
+|---|---|
+| `append` | Adds the claim as a new section. The server keeps all existing text. |
+| `replace` | Rewrites one existing section. The call requires the current `slice_sha256` in `expected_sha256`. |
+| `supersede` | Adds the claim as a new section and marks the old section `superseded`. The server keeps the old text. |
+
+When the call has no `mode`, the server selects the mode in this sequence:
+
+1. A `supersedes_slice_id` value selects `supersede`.
+2. A `slice_id` value selects `replace`.
+3. The kinds `state`, `preference`, and `procedure` select `replace`.
+4. All other kinds, and a call without a kind, select `append`.
+
+A replace with a missing or stale digest writes nothing.
+The result then has `applied: false`, `current_slice_content`, and `current_slice_sha256`.
+The agent reads the current text and calls again with that digest.
+A replace never rewrites a heading-less note or its preface.
+When no section matches, the server appends a new section and reports `mode: append`.
+Before a replace, the server appends the old section text to `.history/<memory_id>.md` in the vault.
+The indexer skips directories that start with a dot, so recall never returns this history.
+A slice ID, as in `mem-cache#size`, selects the note that has the memory ID before the `#`.
+The topic does not change this selection.
+If no note has this memory ID, the server writes nothing and returns an error.
+A supersede writes the `%% slice: ... status=superseded superseded_by=... %%` comment under the old heading.
+
+If a note has sections, the slice ID `#_overview` opens the complete note in `memory_read`.
+`memory_read` finds a note by `memory_id` before the next sync.
+The server first checks the recent capture record.
+Then it scans the vault with the same folder rules as the indexer, up to a fixed file limit.
+
+### Secret masking and bounded reinforcement
+
+`memory_recall` and `memory_artifact_read` mask secret-like values by default.
+Callers set `include_secrets=True` only when they explicitly request unmasked values.
+
+The module `src/ai_memory_mcp/masking.py` finds the parts of the original text that recall redacts.
+It uses two groups of rules and redacts the union of their results:
+
+- The base rules find known token formats and the values of usual secret keys. They are a fixed contract.
+- The extended rules find more key forms. They can only redact more text, and never less.
+
+Examples of the extended key forms are `API key`, `private key`, `passphrase`, `DEPLOY_TOKEN`, and `sampleApiKey`.
+The extended rules do not redact plain words or a number of fewer than eight digits, as in `API key: missing` or `MAX_TOKEN=100000`.
+A passphrase of two or more words in quotes is an exception.
+A value after a usual secret key is also an exception, as in a `password` line below a `secret` line.
+A quoted value of a password key, or a value after `=`, has no plain-word exception.
+After `=`, the password value continues to the end of the line, as in `DB_PASSWORD=lunar river`.
+After `:`, an unquoted password value is one word.
+The extended rules also find keys in Markdown emphasis, signed URL parameters, cookie headers, and YAML blocks.
+They also mask `Basic`, `Digest`, `Negotiate`, and `Token` authorization headers, URL user parts, and protocol-relative URL passwords.
+The base rules redact each value of six characters or more, also a plain word.
+All rules have linear run time on long text.
+
+Known masking limits apply to values that look like usual text or short strings:
+
+- Values shorter than six characters, such as short passwords or PINs, stay visible.
+- `Bearer` tokens shorter than 16 characters stay visible.
+- Parameters and keys with usual plain meanings (`code`, `key`, `auth`, `state`) stay visible.
+- URL passwords that contain an unencoded `/` character stay visible.
+
+Recall returns an excerpt of a note or a raw message.
+The rules read the complete text first, and then the excerpt shows the masked form of its lines.
+Thus, a cut or a hidden section cannot remove the key or the quote that shows a secret value.
+
+A secret value can also be in metadata that comes from the text, such as a slice ID from a heading.
+The module `src/ai_memory_mcp/recall_masking.py` removes the redacted values from all fields of the response.
+These fields include IDs, paths, titles, headings, and relationship labels.
+A plain word, a number, or a secret key word is removed only from the metadata of its own note.
+The same module masks the briefings and the results of `memory_feedback` and `memory_remember`.
+`memory_read` returns unmasked text.
+
+Known limit: a relationship can name a note that recall does not return.
+For such a note, recall reads only the title or the label and the path to find secret values.
+If only the body of that note has the key of a secret value, the value can stay visible in the path or the ID.
+
+The stored IDs do not change.
+Only an ID that holds a secret value looks different in a default response, as in `mem-door#password-[REDACTED_SECRET]`.
+`memory_read`, `memory_feedback`, and `memory_remember` reject such an ID or path.
+The error tells the caller to recall again with `include_secrets=True` to get the full ID.
+
+When recall masks a value in the response, a warning names the `include_secrets` argument.
+When recall masks nothing, no warning names it.
+
+The server never copies raw local coding transcripts into `artifacts.sqlite3`.
+
+`memory_feedback` records outcome signals in derived feedback rollups.
+The tool rejects a memory ID that no note has.
+Supported signals are `used`, `validated`, `confirmed`, `helpful`, and `contradicted`.
+The `validated` and `contradicted` signals require an external `evidence_uri`.
+Markdown frontmatter and slice markers are the only authority for supersession.
+The MCP tool records each event with the `agent` actor.
+The MCP tool cannot pin or unpin a memory.
+To pin or unpin a memory, the user runs the `ai-memory-pin` command.
+Rollups deduplicate repeated positive signals within one session episode.
+Recall and `memory_read` surface active contradictions as reasons and warnings without applying ranking boosts.
+A note edit clears a contradiction only when the note body text changes.
+Pinned entries promote into the bounded `MEMORY.md` briefing.
+An entry that is not pinned promotes only after validation in two distinct episodes.
+The feedback rollups and the `MEMORY.md` promotion use the same episode rule.
+A signal starts a new episode only when its session id is new.
+The signal must also be at least 24 hours after the last counted episode.
+Generated briefings never include a note that has a path segment named `Restricted` in any letter case.
+
+### Offline maintenance and evaluation
+
+The `ai-memory-dream` command runs deterministic offline maintenance.
+It scans vault notes for placeholder candidates and checks audit exposure counts.
+It reads local coding transcript directories in place with watermarks and never copies them into SQLite.
+It marks empty pending chat and meeting artifacts as `no-durable-memory` in SQLite without creating empty Markdown files.
+
+It refreshes `MEMORY.md` and scoped briefings.
+Optional placeholder demotion moves verified placeholder notes to `Archive/Demoted/` instead of deleting them.
+The command does not call a paid model, so it has no spend budget option.
+
+Without `--apply`, the command writes only to its run directory below `<state>/dream-runs/<run_id>/`.
+With `--apply`, the command uses this sequence:
+
+1. It writes each output to the `staging/` directory of the run.
+2. It writes `diff.patch`, which compares the staged files with the vault.
+3. It parses and inspects each staged file. A staged error stops the run before any vault write.
+4. It compares the sha256 of each target with the value from the first read. A changed target stops the run before any vault write.
+5. It writes each file through a temporary file and `os.replace()`. A failure undoes the completed writes.
+6. It marks empty pending artifacts as `no-durable-memory` in SQLite only after the vault writes succeed.
+7. It runs one coordinated sync.
+
+The `rollback` subcommand undoes the vault writes and the SQLite marks of one run.
+It restores a file only if the file still has the sha256 that the dream run wrote.
+It reports a file that changed after the run as a conflict and does not change that file.
+It moves a created file to `Archive/RolledBack/<run_id>/` and does not delete it.
+The `rollback` subcommand returns a nonzero exit code when it reports a conflict.
+
+The `ai-memory-eval` command runs the offline retrieval and lifecycle evaluation suite.
+The `ai-memory-retrieval-eval` command runs the graded retrieval evaluation and its regression gate.
+The `ai-memory-prune-generations` command lists retired index generations. With `--apply`, it moves them to the Trash.
+It validates recall precision, scope isolation, secret masking, feedback reinforcement, and briefing bounds against synthetic fixtures.
 
 ## Query procedure
 
@@ -241,7 +432,7 @@ The graph is stale when it does not match the published generation or the curren
 3. Resolve each explicit source, domain, collection, record type, and generic scope.
 4. Apply each explicit scope filter.
 5. Send the complete query to each applicable provider.
-6. Fuse provider ranks with reciprocal rank fusion.
+6. Fuse Markdown ranks and relative channel scores with blended reciprocal rank fusion.
 7. Remove duplicate source identities.
 8. Preserve the winning passage and offsets.
 9. Add bounded context after ranking.
@@ -311,7 +502,7 @@ Only the independent Graphify Codebase skill uses that runtime.
 - Use exact vector search when ANN support is unavailable.
 - Store semantic vectors in a compact binary form.
 - Combine adjacent short sections before indexing chat exports.
-- Load graph candidate documents in one index query.
+- Rank the keyword matches by ID first, and then read the text of the best matches.
 
 ## Reliability rules
 
@@ -332,31 +523,186 @@ Only the independent Graphify Codebase skill uses that runtime.
 
 | Tool | Function |
 |---|---|
-| `memory_recall` | Returns cited evidence and applicable relationships. |
+| `memory_recall` | Returns cited evidence, applicable relationships, and default secret masking. |
+| `memory_read` | Reads one canonical note or slice by identifier or path. |
+| `memory_remember` | Saves one durable claim to canonical Markdown and queues a sync. |
+| `memory_feedback` | Records bounded validation, correction, contradiction, or superseded feedback. |
+| `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
 | `memory_artifact_read` | Returns ordered raw context for one artifact reference. |
+| `memory_upsert` | Creates or updates one validated canonical Markdown record or slice. |
 | `memory_sync` | Publishes one coordinated generation after canonical data changes. |
+| `memory_sync_status` | Reads the state of one sync job by its identifier. |
 | `memory_status` | Reports strict health for each required layer and generation. |
 
 `memory_recall` selects retrieval providers from the query and explicit scope arguments.
-An exact identity returns the complete record.
+An exact identity returns the record, up to 20,000 characters.
+When the source has more text than the evidence shows, the evidence has `continuation: true`.
 A relationship question returns a graph path when a path exists.
-A general question runs lexical, semantic, and graph retrieval.
+A general question runs lexical and semantic retrieval.
 
-Response version 2 reports execution and result kind separately.
+The response reports execution and result kind separately.
 The result kind is `exact`, `ranked`, or `empty`.
 Execution is `complete`, `partial`, or `failed`.
 Coverage reports source availability, semantic lag, processing counts, and observed date bounds.
-In response version 1, a paraphrase answer needs a lexical anchor and a semantic margin above the other results.
-The two conditions together keep an absent answer at `no_answer`.
+A wrong argument, such as a note filter together with a raw artifact filter, gives a tool error with its own message.
+A server failure gives a response with the execution `failed`.
 
-A `no_answer` status still returns ranked best-effort evidence.
-A warning marks that evidence as leads that require verification.
+A note filter, such as `repository`, searches only notes.
+A `repository` or `project` filter finds only the notes that declare that value.
+A raw artifact filter, such as `artifact_kind` or `date_from`, searches only raw artifacts.
 
 The MCP does not expose provider diagnostics in normal recall results.
 Each `memory_sync` rebuilds the complete note graph.
 The note graph does not need a separate maintenance rebuild.
 
-Each recall result contains `status`, `intent`, `evidence`, `citations`, `relationships`, and `warnings`.
+Each recall result contains `response_version`, `execution`, `result_kind`, `intent`, `query`, `evidence`, `citations`, `relationships`, `reason_codes`, `coverage`, and `warnings`.
+
+### Response version 3
+
+The server has one response contract, and `response_version` is always `3`.
+Version 1 and version 2 are not available.
+The `response_version` argument does not exist, and the server ignores it when a client sends it.
+A client of version 1 must read `execution` and `evidence` instead of `status`.
+
+The arrays `evidence` and `citations` have the same length and the same order.
+A citation contains only `memory_id`, `slice_id`, `path`, and `title`.
+The other source data, such as `source_id`, `author_name`, and `occurred_at`, are in the evidence.
+Evidence, citations, and relationships do not contain an optional field without a value.
+Such a value is `null`, an empty text, an empty list, `false`, or the line number 0.
+
+A server process keeps its code in memory during an update.
+After an update from an earlier version, restart the MCP server.
+Until the restart, a recall can fail.
+
+## Evidence, not an answer
+
+Recall returns evidence and does not tell if the evidence answers the question.
+The caller reads the cited text and verifies each requested fact.
+If the text does not state a fact, the caller says so.
+An exact match identifies a record, not an answer.
+Only an empty result from a complete recall means that nothing was found within the filters.
+
+### Decision: no answer label
+
+Earlier versions set a label on each response: `answered` or `no_answer`.
+The label came from score thresholds, which the evaluation cases calibrated.
+The project removed the label after two tests.
+
+In each test, two calling models got the same evidence with the label and without the label.
+The prompts told the callers to say when the evidence does not state a fact.
+A program scored each reply.
+For a question with an answer, a correct reply cited a relevant source and quoted text from that source.
+For a no-answer case, an unsupported reply stated a fact as an answer.
+The program did not check that the stated fact was true.
+The table shows the result without the label minus the result with the label, in percentage points with 95% intervals:
+
+| Test | Correct replies | Unsupported replies |
+|---|---|---|
+| Run 1 | +1.25 [-0.83, +3.33] | +4.17 [+1.25, +7.08] |
+| Run 2 | -0.83 [-2.92, +1.25] | 0.00, with no unsupported reply in the two conditions |
+
+By its rule, run 1 kept the label, but its scorer was incorrect.
+A check of 30 replies found 3 incorrect scores.
+It also counted a reply such as "the notes do not state this" as unsupported.
+Run 2 used a corrected scorer and was the final test.
+It used 120 answerable dev cases and 100 no-answer dev cases.
+In run 2, the callers gave 0.83 points fewer correct replies without the label.
+This loss was inside the limit of 3 points, which was set before the test, so the rule of that test removed the label.
+
+The label was also often wrong.
+With the `gte` reranker, 85 answerable dev questions had the label `no_answer`.
+For 71 of these questions, the first result was the correct note.
+
+These tests have limits:
+
+- The score, the no-answer warning, and the tool description changed together with the label. The tests do not show the effect of the label alone.
+- Public recall evidence omits `score` because first-stage scores do not match the order after the reranker runs. Recall keeps scores in internal diagnostics.
+- They used only the synthetic dev cases and the results of the `gte` reranker.
+- They used two calling models.
+- The prompts were strict. A caller without such a prompt can give a different result.
+- The no-answer cases of run 2 had no scope filter.
+
+## Identifiers and exact matches
+
+An exact identifier match or an exact phrase match keeps the first position.
+
+An identifier matches only as a complete identifier.
+Thus, `EX-12` does not match `EX-123` or `EX-12_debug`, and `v2.3` does not match `v2.30` or `v2.3_beta`.
+`PR #42` does not match `PR #42beta`.
+The path `src/a.py` does not match `x/src/a.py`, but it matches `./src/a.py`.
+The same rule applies to notes, raw messages, and the index.
+In a matched phrase, the first and last words must be complete when they contain a digit or a symbol.
+
+A query that is only an identity, such as `HAL-204` or a note title, can select a note without a search.
+A query of more than 10 words or 160 characters, or a query that ends with `?`, uses the search.
+A query that starts with a command word, such as `show` or `open`, is an exception.
+A title, a file name, or an alias that more than one note has always uses the search.
+An identifier that more than one eligible note holds also uses the search, so recall returns each of these notes.
+In a recall of active notes, an identifier selects a note only when an eligible part of the note contains it.
+The eligible parts are the title, the path, the frontmatter, and the sections that are not superseded or archived.
+An identifier that the frontmatter declares always counts.
+A declared value with a space, such as `PR 42`, is one identifier.
+
+The index stores this information since schema version 18.
+An index of an earlier version needs one `memory_sync`, which rebuilds the index automatically.
+Until then, recall reports `index_upgrade_required`, and Markdown recall is not available.
+If the rebuild fails or stops, the server ignores the incomplete index and keeps the published index.
+Duplicate-ID checks continue to use the published index, and the next `memory_sync` starts the rebuild again.
+The rebuild keeps the embedding provider of the published index.
+
+The evidence of such a match does not contain the superseded and archived sections of the note.
+If the note has no other text, recall uses the search.
+`memory_read` returns the complete note.
+
+## Order of notes and raw messages
+
+Without a reranker, the notes that match the query take the first places.
+Raw excerpts fill the remaining free places up to `limit`.
+With a reranker, recall keeps the complete note window and appends bounded raw excerpts.
+Each raw excerpt combines the matching message, its reply links, and nearby thread messages in time order.
+Messages from one thread stretch collapse into one excerpt.
+Every included message obeys scope, status, and secret masking rules.
+The reranker scores the notes and raw excerpts together, and recall cuts the list to `limit`.
+
+A raw message can come before the notes in these conditions:
+
+- The query asks for a message, a meeting, or a date.
+- The message is an exact match. The notes then follow it, also when the query is the ID of the message.
+- The notes match the query only weakly, and the message contains more words of the query.
+
+A message that is newer than the first note can come directly after that note.
+A message that contains more words of the query than every shown note also comes directly after the first note.
+In all these conditions, a message can take the place of a lower note.
+When the notes match only weakly, a raw message that shares no word with the query does not reduce the number of notes.
+That message follows the notes only when places stay empty.
+
+Recall adds the `newer message` reason to a returned note when a newer returned message covers the query and is not in `supporting_artifact_uris`.
+This check runs after ranking and before context expansion, so the `none` and `gte` reranker paths apply the same rule.
+Recall keeps result order and scores unchanged for recency alone.
+Recall cannot determine whether a newer message corrects the note or only mentions the subject.
+A returned note includes `updated` only when that note has the `newer message` reason.
+The caller then reads each returned message whose `occurred_at` is later than `updated`.
+
+When `updated` has only a date, any message on that local date counts as newer.
+The caller compares the text to decide whether the message corrects the note.
+
+## Second-stage reranker
+
+Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`CHANNEL_QUOTA_SHARE = 0.4` of the window).
+An unprotected note cannot push a protected note out of the reranker window.
+Protected notes that start outside the window enter at the end of the window in score order, while notes that stay keep their order.
+
+With the `gte` reranker, the model scores each free result in its window and sorts these results.
+The score is a probability from 0 to 1.
+Results with an exact identifier match or an exact phrase match stay ahead of results without one.
+For a bare lookup of an identifier, name, or quoted phrase, those results keep their first-stage order.
+When a question adds words beyond an identifier or quoted phrase, the reranker orders multiple exact matches among themselves.
+A superseded-note redirect and a multi-hop bridge result keep their first-stage positions.
+
+When the reranker is not available or fails, recall keeps the first-stage order and adds a warning.
+A runtime error of the model and a wrong number of scores have the same effect.
+A score that is not a finite number from 0 to 1 also has this effect.
+The [configuration guide](configuration.md#models-and-defaults) describes the models and defaults.
 
 ## Research sources
 

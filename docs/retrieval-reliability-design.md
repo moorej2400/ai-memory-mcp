@@ -97,13 +97,16 @@ An older snapshot can remain available during refresh without claiming that it c
 
 ### Separate execution from evidence
 
-Response version 2 uses three independent fields:
+The response uses three independent fields:
 
 | Field | Values | Meaning |
 | --- | --- | --- |
 | `execution` | `complete`, `partial`, `failed` | Whether the defined retrieval procedure finished. |
 | `result_kind` | `exact`, `ranked`, `empty` | Whether retrieval found a requested identity, ranked candidates, or no candidates. |
 | `reason_codes` | Typed reasons | Examples include timeout, coverage gaps, provider failure, or an exhausted search budget. |
+
+The response contains no field that tells if the evidence answers the question.
+The section [Evidence, not an answer](architecture.md#evidence-not-an-answer) gives the reason.
 
 `result_kind=exact` means identity resolution, not verification of descriptive claims.
 Ranked candidates can accompany partial execution without a claim of exhaustive results.
@@ -113,10 +116,8 @@ Coverage includes requested sources, supported date ranges, known intake gaps, a
 Coverage timestamps distinguish observed oldest records from a connector-confirmed complete history.
 The system cannot infer complete intake merely from a minimum stored date.
 
-The compatibility adapter preserves legacy completed-result behavior during migration.
-New clients receive retrieval states without the legacy answer-confidence gate.
-Incomplete execution returns an explicit tool error for legacy clients that cannot represent partial results safely.
-The new contract exposes useful partial evidence without overloading `no_answer`.
+The server has one response contract, so it needs no compatibility adapter.
+The contract exposes useful partial evidence.
 CLI, library, MCP schemas, tests, and canonical skill instructions must migrate together.
 
 ## B. Search coverage and time representation
@@ -186,7 +187,8 @@ Explicit identity-only requests retain their direct lookup path.
 Existing structured arguments retain their documented scope behavior.
 Exact dates serialize through the worker boundary in a canonical, timezone-aware format.
 Unsupported argument combinations return a clear validation error rather than a silently narrowed search.
-This work does not add new filters or a broader cross-source filter language.
+Historical-message follow-up adds explicit sender-name and parent-conversation filters.
+It does not infer these filters from ordinary query sentences.
 
 Scope restrictions apply before expansion, context reads, and graph traversal.
 These restrictions come from explicit arguments and access controls, not inferred sentence criteria.

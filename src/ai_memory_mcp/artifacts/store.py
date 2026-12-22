@@ -258,6 +258,7 @@ class ArtifactStore:
         }
         changed = 0
         pending_links: list[tuple[str, ArtifactPayload]] = []
+        accepted_ordinals: set[int] = set()
         distillation_roots: dict[str, str] = {}
         redacted_object_hashes: set[str] = set()
         quarantined_objects: list[tuple[Path, str]] = []
@@ -265,17 +266,19 @@ class ArtifactStore:
         with connect_artifact_db(self.settings.artifact_db) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                prior = connection.execute(
-                    "SELECT * FROM artifact_batches WHERE batch_id = ?",
-                    (manifest.batch_id,),
-                ).fetchone()
+                effective_batch_id, prior = self._resolve_batch_id(
+                    connection,
+                    manifest.batch_id,
+                    batch.input_sha256,
+                )
                 if prior is not None:
-                    if prior["input_sha256"] != batch.input_sha256:
-                        raise ValueError(
-                            "The artifact batch ID already has different input."
-                        )
                     connection.rollback()
-                    return self._receipt_from_batch(prior)
+                    return self._replay_receipt(prior, batch, prepared_objects)
+                if effective_batch_id != manifest.batch_id:
+                    manifest = manifest.model_copy(
+                        update={"batch_id": effective_batch_id}
+                    )
+                    batch = batch.model_copy(update={"manifest": manifest})
 
                 started_at = _utc_now()
                 connection.execute(
@@ -331,27 +334,7 @@ class ArtifactStore:
                         self._record_object(connection, prepared[0])
                     if disposition == "accepted":
                         counters["accepted"] += 1
-                        # A later redaction in this transaction owns final
-                        # object cleanup. Do not require its skipped handoff.
-                        if artifact_value not in redacted_artifacts:
-                            connection.execute(
-                                "DELETE FROM artifact_object_links "
-                                "WHERE artifact_id = ?",
-                                (artifact_value,),
-                            )
-                            if prepared is not None:
-                                self._link_object(
-                                    connection,
-                                    artifact_value,
-                                    prepared[0].sha256,
-                                    prepared[1],
-                                )
-                            elif isinstance(event.payload, ArtifactPayload):
-                                self._link_recorded_object(
-                                    connection,
-                                    artifact_value,
-                                    event.payload,
-                                )
+                        accepted_ordinals.add(ordinal)
                     elif disposition == "unchanged":
                         counters["unchanged"] += 1
                     elif disposition == "stale":
@@ -396,6 +379,7 @@ class ArtifactStore:
                     event_artifacts.append((event, artifact_value, event_value))
 
                 self._replace_links(connection, manifest, pending_links)
+                still_missing, linked_count = self._sync_object_links(connection, batch, prepared_objects, accepted_ordinals)
                 coverage_changed = self._apply_coverage(
                     connection,
                     batch,
@@ -403,7 +387,7 @@ class ArtifactStore:
                     counters,
                     distillation_roots,
                 )
-                changed += coverage_changed
+                changed += coverage_changed + linked_count
                 self._update_distillation_state(
                     connection,
                     distillation_roots,
@@ -463,8 +447,32 @@ class ArtifactStore:
             input_sha256=batch.input_sha256,
             committed_at=completed_at,
             artifacts_changed=changed,
+            missing_object_artifacts=still_missing,
             **counters,
         )
+
+    @staticmethod
+    def _resolve_batch_id(
+        connection: sqlite3.Connection,
+        batch_id: str,
+        input_sha256: str,
+    ) -> tuple[str, sqlite3.Row | None]:
+        prior = connection.execute(
+            "SELECT * FROM artifact_batches WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchone()
+        if prior is None:
+            return batch_id, None
+        if prior["input_sha256"] == input_sha256:
+            return batch_id, prior
+        derived = f"{batch_id}:{input_sha256[:12]}"
+        derived_prior = connection.execute(
+            "SELECT * FROM artifact_batches WHERE batch_id = ?",
+            (derived,),
+        ).fetchone()
+        if derived_prior is not None and derived_prior["input_sha256"] == input_sha256:
+            return derived, derived_prior
+        return derived, None
 
     def _replayed_batch_receipt(
         self,
@@ -476,15 +484,70 @@ class ArtifactStore:
             self.settings.artifact_db,
             read_only=True,
         ) as connection:
-            prior = connection.execute(
-                "SELECT * FROM artifact_batches WHERE batch_id = ?",
-                (batch.manifest.batch_id,),
-            ).fetchone()
+            _, prior = self._resolve_batch_id(
+                connection,
+                batch.manifest.batch_id,
+                batch.input_sha256,
+            )
         if prior is None:
             return None
-        if prior["input_sha256"] != batch.input_sha256:
-            raise ValueError("The artifact batch ID already has different input.")
-        return self._receipt_from_batch(prior)
+        return self._replay_receipt(prior, batch)
+
+    def _replay_receipt(
+        self,
+        prior: sqlite3.Row,
+        batch: ParsedArtifactBatch,
+        prepared_objects: dict[int, tuple[StoredObject, str]] | None = None,
+    ) -> ArtifactIngestReceipt:
+        with connect_artifact_db(self.settings.artifact_db, read_only=True) as connection:
+            still_missing, _ = self._sync_object_links(connection, batch, {}, set())
+        if still_missing:
+            if prepared_objects is None:
+                _, prepared_objects = self._prepare_objects(batch, self._redacted_artifact_ids(batch))
+            if prepared_objects:
+                with connect_artifact_db(self.settings.artifact_db) as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    still_missing, linked = self._sync_object_links(connection, batch, prepared_objects, set())
+                    connection.commit() if linked else connection.rollback()
+        return self._receipt_from_batch(prior).model_copy(update={"missing_object_artifacts": still_missing})
+
+    def _sync_object_links(
+        self,
+        connection: sqlite3.Connection,
+        batch: ParsedArtifactBatch,
+        prepared_objects: dict[int, tuple[StoredObject, str]],
+        accepted_ordinals: set[int],
+    ) -> tuple[list[str], int]:
+        """Reconcile object links for live upsert artifacts in one pass."""
+        m = batch.manifest
+        still_missing: list[str] = []
+        linked_count = 0
+        for ordinal, event in enumerate(batch.events):
+            if event.operation != "upsert" or not isinstance(event.payload, ArtifactPayload):
+                continue
+            aid = artifact_id(m.source, m.source_instance, event.entity, event.external_id)
+            if connection.execute(
+                "SELECT 1 FROM artifacts WHERE artifact_id = ? AND deleted_at IS NULL AND redacted_at IS NULL AND last_event_id != ''",
+                (aid,),
+            ).fetchone() is None:
+                continue
+            if event.payload.object is None:
+                if ordinal in accepted_ordinals:
+                    connection.execute("DELETE FROM artifact_object_links WHERE artifact_id = ?", (aid,))
+                continue
+            prepared = prepared_objects.get(ordinal)
+            linked = connection.execute("SELECT 1 FROM artifact_object_links WHERE artifact_id = ? LIMIT 1", (aid,)).fetchone()
+            if prepared is not None:
+                if ordinal in accepted_ordinals or linked is None:
+                    self._record_object(connection, prepared[0])
+                    connection.execute("DELETE FROM artifact_object_links WHERE artifact_id = ?", (aid,))
+                    self._link_object(connection, aid, prepared[0].sha256, prepared[1])
+                    if linked is None and ordinal not in accepted_ordinals:
+                        linked_count += 1
+                continue
+            if linked is None and event.external_id not in still_missing:
+                still_missing.append(event.external_id)
+        return still_missing, linked_count
 
     def _redacted_artifact_ids(self, batch: ParsedArtifactBatch) -> set[str]:
         manifest = batch.manifest
@@ -538,10 +601,11 @@ class ArtifactStore:
         batch: ParsedArtifactBatch,
         redacted_artifacts: set[str],
     ) -> tuple[ParsedArtifactBatch, dict[int, tuple[StoredObject, str]]]:
-        from .objects import store_object
+        from .objects import UnavailableObjectError, store_object, verify_object
 
         prepared_batch = batch.model_copy(deep=True)
         prepared: dict[int, tuple[StoredObject, str]] = {}
+        known: dict[str, StoredObject] | None = None
         for ordinal, event in enumerate(prepared_batch.events):
             value = artifact_id(
                 batch.manifest.source,
@@ -557,12 +621,31 @@ class ArtifactStore:
             object_input = payload.object
             source_path = object_input.local_source_path
             if source_path is None:
+                digest = object_input.expected_sha256
+                if digest is None:
+                    continue
+                if known is None:
+                    known = {s.sha256: s for s, _ in prepared.values()}
+                    with connect_artifact_db(self.settings.artifact_db, read_only=True) as connection:
+                        for row in connection.execute("SELECT sha256, byte_count, media_type, relative_path FROM artifact_objects"):
+                            known.setdefault(str(row[0]), StoredObject(sha256=str(row[0]), byte_count=int(row[1]), media_type=str(row[2] or ""), relative_path=str(row[3])))
+                stored = known.get(digest)
+                if stored is None:
+                    payload.object = object_input.model_copy(update={"expected_sha256": None})
+                elif (v := verify_object(self.settings, digest)).ok and v.byte_count == stored.byte_count:
+                    prepared[ordinal] = (stored, object_input.original_name or "")
+                else:
+                    raise ValueError("The accepted object hash failed stored-object verification.")
                 continue
-            stored = store_object(
-                self.settings,
-                source_path,
-                expected_sha256=object_input.expected_sha256,
-            )
+            try:
+                stored = store_object(
+                    self.settings, source_path, expected_sha256=object_input.expected_sha256
+                )
+            except (OSError, UnavailableObjectError):
+                payload.object = object_input.model_copy(
+                    update={"local_source_path": None, "expected_sha256": None}
+                )
+                continue
             media_type = object_input.media_type or stored.media_type
             if media_type != stored.media_type:
                 stored = stored.model_copy(update={"media_type": media_type})
@@ -576,6 +659,8 @@ class ArtifactStore:
                 }
             )
             prepared[ordinal] = (stored, original_name)
+            if known is not None:
+                known[stored.sha256] = stored
         return prepared_batch, prepared
 
     def _quarantine_unreferenced_objects(
@@ -742,38 +827,6 @@ class ArtifactStore:
             (artifact_value, digest, original_name),
         )
 
-    def _link_recorded_object(
-        self,
-        connection: sqlite3.Connection,
-        artifact_value: str,
-        payload: ArtifactPayload,
-    ) -> None:
-        """Re-link an accepted metadata-only snapshot to verified stored bytes."""
-        from .objects import verify_object
-
-        object_input = payload.object
-        digest = object_input.expected_sha256 if object_input is not None else None
-        if digest is None:
-            return
-        row = connection.execute(
-            "SELECT byte_count FROM artifact_objects WHERE sha256 = ?",
-            (digest,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("The accepted object hash is not in object storage.")
-        verification = verify_object(self.settings, digest)
-        if not verification.ok or verification.byte_count != int(row["byte_count"]):
-            raise ValueError("The accepted object hash failed stored-object verification.")
-        connection.execute(
-            "UPDATE artifact_objects SET last_verified_at = ? WHERE sha256 = ?",
-            (_utc_now(), digest),
-        )
-        self._link_object(
-            connection,
-            artifact_value,
-            digest,
-            object_input.original_name or "",
-        )
 
     def _apply_event(
         self,
@@ -921,14 +974,8 @@ class ArtifactStore:
                     not self._is_system_only_change(current, event),
                     prior_root_parent_value,
                 )
-            connection.execute(
-                """
-                INSERT INTO artifact_batch_events(
-                    batch_id, ordinal, event_id, disposition
-                ) VALUES (?, ?, ?, 'unchanged')
-                """,
-                (manifest.batch_id, ordinal, event_value),
-            )
+            # Skip inserting unchanged no-op rows into artifact_batch_events to
+            # prevent unbounded growth; counters["unchanged"] still tracks them.
             return (
                 "unchanged",
                 event_value,
@@ -942,6 +989,7 @@ class ArtifactStore:
             "SELECT * FROM artifacts WHERE artifact_id = ?",
             (artifact_value,),
         ).fetchone()
+        is_placeholder = current is not None and current["last_event_id"] == ""
         prior_parent_value = (
             str(current["parent_artifact_id"])
             if current is not None and current["parent_artifact_id"] is not None
@@ -990,7 +1038,7 @@ class ArtifactStore:
                 False,
                 None,
             )
-        if current is not None and event.operation != "redact":
+        if current is not None and not is_placeholder and event.operation != "redact":
             current_delete_is_coverage = False
             if current["deleted_at"] is not None:
                 last_event = connection.execute(
@@ -1095,7 +1143,9 @@ class ArtifactStore:
                         occurred_at = ?, source_updated_at = ?,
                         source_version = ?, source_sequence = ?,
                         text_content = ?, content_format = ?, payload_json = ?,
-                        payload_sha256 = ?, last_observed_at = ?,
+                        payload_sha256 = ?,
+                        first_observed_at = CASE WHEN last_event_id = '' THEN ? ELSE first_observed_at END,
+                        last_observed_at = ?,
                         last_event_id = ?, deleted_at = NULL, redacted_at = NULL
                     WHERE artifact_id = ?
                     """,
@@ -1113,6 +1163,7 @@ class ArtifactStore:
                         fields["content_format"],
                         payload_json,
                         payload_sha256,
+                        observed_at,
                         observed_at,
                         event_value,
                         artifact_value,
@@ -1271,6 +1322,46 @@ class ArtifactStore:
         )
 
     @staticmethod
+    def _ensure_placeholder(
+        connection: sqlite3.Connection,
+        manifest: Any,
+        entity: str,
+        external_id: str,
+    ) -> str:
+        target_value = artifact_id(
+            manifest.source,
+            manifest.source_instance,
+            entity,
+            external_id,
+        )
+        exists = connection.execute(
+            "SELECT 1 FROM artifacts WHERE artifact_id = ?",
+            (target_value,),
+        ).fetchone()
+        if exists is None:
+            observed_at = _iso(manifest.observed_at)
+            connection.execute(
+                """
+                INSERT INTO artifacts(
+                    artifact_id, source, source_instance, entity, external_id,
+                    payload_json, payload_sha256, first_observed_at,
+                    last_observed_at, last_event_id
+                ) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, ?, '')
+                """,
+                (
+                    target_value,
+                    manifest.source,
+                    manifest.source_instance,
+                    entity,
+                    external_id,
+                    sha256_text("{}"),
+                    observed_at,
+                    observed_at,
+                ),
+            )
+        return target_value
+
+    @staticmethod
     def _resolve_parent(
         connection: sqlite3.Connection,
         manifest: Any,
@@ -1278,20 +1369,12 @@ class ArtifactStore:
     ) -> str | None:
         if event.parent is None:
             return None
-        parent_value = artifact_id(
-            manifest.source,
-            manifest.source_instance,
+        parent_value = ArtifactStore._ensure_placeholder(
+            connection,
+            manifest,
             event.parent.entity,
             event.parent.external_id,
         )
-        exists = connection.execute(
-            "SELECT 1 FROM artifacts WHERE artifact_id = ?",
-            (parent_value,),
-        ).fetchone()
-        if exists is None:
-            raise ValueError(
-                f"Artifact parent does not exist before child {event.external_id}."
-            )
         child_value = artifact_id(
             manifest.source,
             manifest.source_instance,
@@ -1550,6 +1633,7 @@ class ArtifactStore:
                 FROM artifacts
                 WHERE parent_artifact_id = ?
                   AND deleted_at IS NULL AND redacted_at IS NULL
+                  AND last_event_id != ''
                 UNION ALL
                 SELECT child.artifact_id, child.external_id, child.entity,
                        child.parent_artifact_id, parent.depth + 1
@@ -1557,6 +1641,7 @@ class ArtifactStore:
                 JOIN descendants AS parent
                   ON child.parent_artifact_id = parent.artifact_id
                 WHERE child.deleted_at IS NULL AND child.redacted_at IS NULL
+                  AND child.last_event_id != ''
             )
             SELECT descendant.*, parent.entity AS parent_entity,
                    parent.external_id AS parent_external_id
@@ -1634,20 +1719,12 @@ class ArtifactStore:
                 (source_value,),
             )
             for link in payload.links:
-                target_value = artifact_id(
-                    manifest.source,
-                    manifest.source_instance,
+                target_value = ArtifactStore._ensure_placeholder(
+                    connection,
+                    manifest,
                     link.target.entity,
                     link.target.external_id,
                 )
-                target = connection.execute(
-                    "SELECT 1 FROM artifacts WHERE artifact_id = ?",
-                    (target_value,),
-                ).fetchone()
-                if target is None:
-                    raise ValueError(
-                        f"Artifact link target does not exist: {link.target.external_id}."
-                    )
                 connection.execute(
                     """
                     INSERT INTO artifact_links(
@@ -1682,9 +1759,9 @@ class ArtifactStore:
             if claim_key in seen_claims:
                 continue
             seen_claims.add(claim_key)
-            parent_value = artifact_id(
-                manifest.source,
-                manifest.source_instance,
+            parent_value = ArtifactStore._ensure_placeholder(
+                connection,
+                manifest,
                 claim.parent.entity,
                 claim.parent.external_id,
             )
@@ -1692,10 +1769,6 @@ class ArtifactStore:
                 "SELECT last_event_id FROM artifacts WHERE artifact_id = ?",
                 (parent_value,),
             ).fetchone()
-            if parent is None:
-                raise ValueError(
-                    "A complete coverage claim requires an existing parent."
-                )
 
             parent_inputs = [
                 (event, event_value)
@@ -1732,6 +1805,7 @@ class ArtifactStore:
                 "entity = ?",
                 "deleted_at IS NULL",
                 "redacted_at IS NULL",
+                "last_event_id != ''",
                 # A delayed snapshot cannot remove state observed after that snapshot.
                 "last_observed_at <= ?",
             ]
@@ -2125,7 +2199,8 @@ class ArtifactStore:
     def count(self, entity: str | None = None) -> int:
         query = (
             "SELECT count(*) FROM artifacts "
-            "WHERE deleted_at IS NULL AND redacted_at IS NULL"
+            "WHERE deleted_at IS NULL AND redacted_at IS NULL "
+            "AND last_event_id != ''"
         )
         parameters: tuple[str, ...] = ()
         if entity is not None:

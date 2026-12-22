@@ -168,6 +168,21 @@ def related_link_targets(values: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(targets))
 
 
+def link_target_anchor(value: str) -> str:
+    """Return the optional #heading or ^slice anchor from an Obsidian link."""
+    raw = value.strip()
+    if raw[:2] == "[[" and raw[-2:] == "]]":
+        raw = raw[2:-2]
+    raw = raw.partition("|")[0].strip()
+    hash_idx = raw.find("#")
+    caret_idx = raw.find("^")
+    if hash_idx >= 0 and (caret_idx < 0 or hash_idx < caret_idx):
+        return raw[hash_idx:].strip()
+    if caret_idx >= 0:
+        return raw[caret_idx:].strip()
+    return ""
+
+
 def normalized_link_target(value: str) -> str:
     """Return the note portion of an Obsidian link.
 

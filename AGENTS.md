@@ -82,3 +82,49 @@ Read [docs/writing-standard.md](docs/writing-standard.md) before you change tech
 - Check all changed Markdown links.
 - Run the applicable tests before you finish.
 - Review changed documentation against the STE checklist.
+
+## Benchmarks for each change
+
+Do these steps for each change to the system. The owner does not have to ask.
+A change to documentation only does not need them.
+
+1. Run the benchmarks before you commit. Use the same commands on the parent
+   commit when you need a "before" value that the history does not have.
+   - The full test suite.
+   - The graded benchmark (`benchmarks/eval`): `model2vec` with reranker `none`
+     and with reranker `gte`.
+   - The hard benchmark (`benchmarks/eval-hard`): `model2vec` with reranker
+     `none` and with reranker `gte`.
+   - The planted-fact benchmark (`real_world_benchmark`) at size `standard`.
+   - The end-to-end benchmark (`e2e_benchmark`) in release mode.
+2. Compare each value with the last row for the same benchmark version in
+   `benchmarks/history.jsonl`. If a value is worse, fix the cause, or write the
+   loss and the reason in the commit message and in the report to the owner.
+   Do not hide a loss in a tolerance.
+3. Add one row for each benchmark run to `benchmarks/history.jsonl`. Commit the
+   rows in the same commit as the change. The commit then shows the code and
+   its values together, and `git log -p benchmarks/history.jsonl` shows the
+   values over time. Use the record script. Give it the JSON report of each
+   run and a short note:
+   `python scripts/record_benchmark_history.py <report.json>... --note "<change>"`.
+
+Each row is one JSON object on one line. Put these fields in it:
+- `date`: the UTC date of the run.
+- `benchmark` and `version`: the benchmark name and its contract version or
+  lock hash. Compare values only when the version is the same.
+- `config`: the embedding provider and the reranker.
+- `metrics`: the headline values, for example MRR@10, R@1, R@5, nDCG@10, leaks,
+  and pass counts.
+- `latency_ms` and `device`: the latency and `cpu` or `gpu`. Latency changes
+  with the machine, so use it only to find large changes.
+- `note`: one short line about the change.
+
+The benchmarks will become harder and more realistic over time. That is
+correct. When you change a benchmark, its version changes. In the same commit,
+also run the new version on the parent commit and add those rows with the note
+`new benchmark version, parent code`. The history then has a "before" and an
+"after" value on the same version for each benchmark change.
+
+Do not put private data in the history: no private benchmark sets, private
+results, machine names, user names, or paths. Keep results of private sets
+outside the repository.

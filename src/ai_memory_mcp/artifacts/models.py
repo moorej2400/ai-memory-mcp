@@ -54,13 +54,13 @@ class ArtifactReference(StrictModel):
 
 class ArtifactActor(StrictModel):
     id: str | None = Field(default=None, max_length=2048)
-    name: str | None = Field(default=None, max_length=500)
+    name: str | None = None
     id_confidence: Literal["stable", "inferred", "display-name-only"] | None = None
 
 
 class ArtifactAlias(StrictModel):
     kind: str = Field(pattern=ENTITY_PATTERN.pattern)
-    value: str = Field(min_length=1, max_length=4096)
+    value: str = Field(min_length=1)
 
 
 class ArtifactLink(StrictModel):
@@ -76,7 +76,7 @@ class ArtifactObjectInput(StrictModel):
 
 
 class ArtifactPayload(StrictModel):
-    title: str | None = Field(default=None, max_length=2000)
+    title: str | None = None
     occurred_at: datetime | None = None
     text: str | None = None
     content_format: Literal["plain", "markdown", "html", "vtt"] | None = None
@@ -150,7 +150,7 @@ class ArtifactEvent(StrictModel):
     external_id: str = Field(min_length=1, max_length=2048)
     parent: ArtifactReference | None = None
     source_version: str | None = Field(default=None, max_length=1000)
-    source_sequence: int | None = Field(default=None, ge=0)
+    source_sequence: int | None = Field(default=None, ge=0, le=(2**63 - 1))
     source_updated_at: datetime | None = None
     payload: ArtifactPayload | RedactionPayload | None = None
 
@@ -185,10 +185,12 @@ class ArtifactIngestReceipt(StrictModel):
     tombstones: int = 0
     redactions: int = 0
     artifacts_changed: int = 0
+    missing_object_artifacts: list[str] = Field(default_factory=list)
     status: Literal["ok", "error"] = "ok"
 
 
 class ArtifactScope(StrictModel):
+    author_name: str | None = Field(default=None, min_length=1, max_length=500)
     source: str | None = Field(default=None, pattern=SOURCE_PATTERN.pattern)
     source_instance: str | None = Field(
         default=None, pattern=SOURCE_PATTERN.pattern
@@ -220,6 +222,7 @@ class ArtifactSearchHit(StrictModel):
     parent_artifact_uri: str | None = None
     meeting_artifact_uri: str | None = None
     continuation: bool = False
+    supporting_artifact_uris: list[str] = Field(default_factory=list)
 
 
 class ArtifactReadRecord(StrictModel):

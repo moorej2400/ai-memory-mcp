@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,20 @@ class ScriptError(RuntimeError):
 
 def repository_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def _load_constants():
+    """Load ``ai_memory_mcp/constants.py`` directly with the standard library."""
+    constants_path = repository_root() / "src" / "ai_memory_mcp" / "constants.py"
+    spec = importlib.util.spec_from_file_location("_ai_memory_constants", constants_path)
+    if spec is None or spec.loader is None:
+        raise ScriptError(f"Constants file is missing: {constants_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CONSTANTS = _load_constants()
 
 
 def venv_bin_dir(venv_root: Path) -> Path:
@@ -77,8 +92,7 @@ def load_environment(root: Path | None = None) -> None:
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
             value = value[1:-1]
-        if not os.environ.get(name, "").strip():
-            os.environ[name] = value
+        os.environ.setdefault(name, value)
 
 
 def expand_path(value: str) -> Path:
@@ -112,17 +126,11 @@ class MemorySource:
 
 def memory_sources() -> list[MemorySource]:
     """Resolve every configured memory source, mirroring ``config.Settings``."""
-    primary_root = (
-        os.environ.get("AI_MEMORY_WORK_DIR", "").strip()
-        or os.environ.get("AI_MEMORY_DIR", "").strip()
-    )
+    primary_root = os.environ.get("AI_MEMORY_WORK_DIR", "").strip()
     if not primary_root:
         raise ScriptError("AI_MEMORY_WORK_DIR is not set.")
 
-    primary_id = (
-        os.environ.get("AI_MEMORY_PRIMARY_SOURCE_ID", "").strip().casefold()
-        or "core"
-    )
+    primary_id = CONSTANTS.PRIMARY_SOURCE_ID
     configured: dict[str, str] = {primary_id: primary_root}
 
     raw = os.environ.get("AI_MEMORY_RETRIEVAL_SOURCES", "").strip()
@@ -142,10 +150,6 @@ def memory_sources() -> list[MemorySource]:
             if source_id in configured:
                 raise ScriptError(f"Duplicate memory source ID: {source_id}")
             configured[source_id] = str(value)
-
-    personal = os.environ.get("AI_MEMORY_PERSONAL_DIR", "").strip()
-    if personal and "personal" not in configured:
-        configured["personal"] = personal
 
     sources: list[MemorySource] = []
     seen_roots: dict[str, str] = {}

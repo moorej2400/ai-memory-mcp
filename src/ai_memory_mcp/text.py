@@ -1,22 +1,29 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import yaml
 
+from .constants import CHUNK_OVERLAP_CHARS
 from .frontmatter import split_frontmatter
+from .masking import mask_secrets_in_text as mask_secrets_in_text
 from .models import MemoryChunk, MemoryDocument
 from .wikilinks import related_values
 
-TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/#@+-]*")
+TOKEN_RE = re.compile(r"[^\W_](?:[^\W_]|[_.:/#@+-])*", re.UNICODE)
+_CJK_RUN_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+"
+)
 IDENTIFIER_RE = re.compile(
     r"\b(?:[A-Z][A-Z0-9]{1,12}-\d+|PR\s*#?\d+|#[0-9]{2,}|"
-    r"[A-Za-z]:\\[^\s`]+|(?:[\w.-]+/)+[\w.-]+)\b",
+    r"[A-Za-z]:\\[^\s`]+|(?:[\w.-]+/)+[\w.-]+|"
+    r"(?-i:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+))\b",
     re.IGNORECASE,
 )
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
@@ -30,7 +37,9 @@ EMBED_QUERY_OVERLAP_CHARACTERS = 500
 
 
 def normalize_token(value: str) -> str:
-    return value.casefold().strip("._:/#@+-")
+    cleaned = value.casefold().lstrip("._:/#@+-")
+    # Keep trailing '+' / '#' so literals such as C++, C#, F#, and g++ stay distinct.
+    return cleaned.rstrip("._:/@-")
 
 
 def tokenize(value: str) -> list[str]:
@@ -45,11 +54,55 @@ def _quoted_term(term: str) -> str:
     return f'"{term.replace(chr(34), chr(34) * 2)}"'
 
 
+FTS_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "did",
+        "do", "does", "for", "from", "had", "has", "have", "how", "i", "if",
+        "in", "into", "is", "it", "its", "me", "my", "no", "not", "of", "on",
+        "or", "our", "out", "so", "that", "the", "their", "them", "then",
+        "there", "these", "they", "this", "to", "us", "was", "we", "were",
+        "what", "when", "where", "which", "who", "why", "will", "with", "you",
+        "your",
+    }
+)
+
+
+def normalize_version_tokens(tokens: list[str]) -> list[str]:
+    """Add zero-padded / unpadded dotted version variants (e.g. 26.12.1 <-> 26.12.01)."""
+    expanded: list[str] = list(tokens)
+    for token in tokens:
+        if "." in token and all(part.isdigit() for part in token.split(".")):
+            parts = token.split(".")
+            if len(parts) >= 3:
+                unpadded = ".".join(str(int(part)) for part in parts)
+                padded2 = ".".join(part.zfill(2) if len(part) == 1 else part for part in parts)
+                for variant in (unpadded, padded2):
+                    if variant not in expanded:
+                        expanded.append(variant)
+    return expanded
+
+
+def cjk_bigrams(value: str) -> list[str]:
+    """Return overlapping 2-character shingles for unspaced CJK runs."""
+    shingles: dict[str, None] = {}
+    for match in _CJK_RUN_RE.finditer(value):
+        run = match.group(0)
+        if len(run) >= 2:
+            for index in range(len(run) - 1):
+                shingles[run[index : index + 2]] = None
+    return list(shingles)
+
+
 def fts_expressions(query: str) -> list[str]:
-    """Build bounded alternative FTS groups across the complete query."""
-    terms = list(dict.fromkeys(tokenize(query)))
-    if not terms:
+    """Build bounded alternative FTS groups across the complete query, stripping stopwords."""
+    raw_terms = list(dict.fromkeys(tokenize(query)))
+    if not raw_terms:
         return ['""']
+    content_terms = [t for t in raw_terms if t not in FTS_STOPWORDS]
+    terms = normalize_version_tokens(content_terms or raw_terms)
+    for bigram in cjk_bigrams(query):
+        if bigram not in terms:
+            terms.append(bigram)
     if len(terms) <= MAX_FTS_TERMS:
         return [" OR ".join(_quoted_term(term) for term in terms)]
     step = MAX_FTS_TERMS - FTS_GROUP_OVERLAP
@@ -99,12 +152,180 @@ def query_windows(query: str) -> list[str]:
     return result
 
 
+# The lexical index keeps "_", "-", ":", "/", and "#" inside a token, so a
+# key such as posting_batch_size is one token. These patterns find compound
+# tokens whose parts must also be searchable as plain words.
+_COMPOUND_TOKEN_RE = re.compile(
+    r"[A-Za-z0-9]+(?:[_\-:/#][A-Za-z0-9]+)+"
+    r"|[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+"
+    r"|[_\-:/#]+[A-Za-z0-9]+"
+    r"|[A-Za-z0-9]+[_\-:/#]+"
+)
+_COMPOUND_PART_RE = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+
+
+def compound_subtokens(value: str) -> list[str]:
+    """Return the parts of snake_case, kebab-case, path, and camelCase tokens."""
+    parts: dict[str, None] = {}
+    for match in _COMPOUND_TOKEN_RE.finditer(value):
+        for part in _COMPOUND_PART_RE.findall(match.group(0)):
+            normalized = part.casefold()
+            if len(normalized) > 1:
+                parts[normalized] = None
+    return list(parts)
+
+
+def index_subtokens(value: str) -> list[str]:
+    """Return searchable subtokens (compound parts and CJK bigrams) for FTS indexing."""
+    subtokens: dict[str, None] = dict.fromkeys(compound_subtokens(value))
+    for bigram in cjk_bigrams(value):
+        subtokens[bigram] = None
+    return list(subtokens)
+
+
+_PR_IDENTIFIER_RE = re.compile(r"PR\s*#?\s*(\d+)", re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=1024)
+def identifier_pattern(identifier: str) -> re.Pattern[str]:
+    """Return the pattern that finds a whole identifier in a text.
+
+    One matcher serves the index, notes, and raw messages. A letter, a
+    digit, "_", ".", or "-" next to the identifier makes it part of a longer
+    one, so EX-12 does not match EX-123 or EX-12_debug, #42 does not match
+    #420, and v2.3 does not match v2.30. A "." before an end of sentence does
+    not count. For a path, "/" is also part of the boundary, so src/a.py does
+    not match x/src/a.py. It matches ./src/a.py and /src/a.py. A ticket ID
+    next to "/", as in a URL, still matches. A PR number matches "PR 42",
+    "PR#42", and "PR #42". The match ignores case.
+    """
+    identifier = identifier.strip()
+    path = "/" in identifier or "\\" in identifier
+    if identifier.startswith("#"):
+        # The text before "#" names the tracker, as in PR#42 or sample#42.
+        before = ""
+    else:
+        before = r"(?<![\w/.-])(?:\.{0,2}/)?" if path else r"(?<![\w.-])"
+    after = r"(?![\w/\\-]|\.\w)" if path else r"(?![\w-]|\.\w)"
+    pr = _PR_IDENTIFIER_RE.fullmatch(identifier)
+    body = r"PR\s*#?\s*" + pr.group(1) if pr is not None else re.escape(identifier)
+    return re.compile(before + body + after, re.IGNORECASE)
+
+
+def identifier_in(identifier: str, text: str) -> bool:
+    """Return True when ``text`` holds ``identifier`` as a whole identifier."""
+    return bool(identifier.strip()) and identifier_pattern(identifier).search(text) is not None
+
+
+def phrase_in(phrase: str, folded: str) -> bool:
+    """Return True when a case-folded text holds a case-folded phrase.
+
+    Every alphanumeric phrase edge must fall on a whole-word boundary, so
+    "port" does not match "export", "rate limit" does not match "corporate
+    limitations", "release v2.3" does not match "release v2.30", and
+    "src/a.py" does not match "x/src/a.py".
+    """
+    words = phrase.split()
+    if not words:
+        return False
+    first, last = words[0], words[-1]
+    check_start = first[0].isalnum()
+    check_end = last[-1].isalnum()
+    first_is_path = "/" in first or "\\" in first
+    last_is_path = "/" in last or "\\" in last
+    first_has_non_alpha = any(not ch.isalpha() for ch in first)
+    last_has_non_alpha = any(not ch.isalpha() for ch in last)
+    if first_is_path:
+        before = r"(?:^|[^\w/.-])(?:\.{0,2}/)?$"
+    elif first_has_non_alpha:
+        before = r"(?:^|[^\w.-])$"
+    else:
+        before = r"(?:^|[^\w])$"
+    if last_is_path:
+        after = r"[\w/\\-]|\.\w"
+    elif last_has_non_alpha:
+        after = r"[\w-]|\.\w"
+    else:
+        after = r"\w"
+    start = folded.find(phrase)
+    while start >= 0:
+        end = start + len(phrase)
+        if not (
+            check_start and re.search(before, folded[max(0, start - 4) : start]) is None
+        ) and not (check_end and re.match(after, folded[end : end + 2])):
+            return True
+        start = folded.find(phrase, start + 1)
+    return False
+
+
 def query_identifiers(value: str) -> list[str]:
-    return list(dict.fromkeys(match.group(0).strip() for match in IDENTIFIER_RE.finditer(value)))
+    """Return the whole identifiers of a text, in the spelling of the text.
+
+    A part of a longer identifier does not count, so EX-12-3 does not give
+    EX-12. A path keeps its full form.
+    """
+    found: dict[str, None] = {}
+    for match in IDENTIFIER_RE.finditer(value):
+        identifier = match.group(0).strip()
+        if "/" in identifier or "\\" in identifier or identifier_pattern(
+            identifier
+        ).match(value, match.start()):
+            found[identifier] = None
+    return list(found)
 
 
 def content_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+CANONICAL_STATUSES = frozenset({"active", "needs-review", "superseded", "archived"})
+_ARCHIVED_STATUSES = frozenset(
+    {
+        "archived",
+        "archive",
+        "deprecated",
+        "obsolete",
+        "retired",
+        "deleted",
+        "inactive",
+        "stale",
+    }
+)
+_SUPERSEDED_STATUSES = frozenset({"superseded", "replaced"})
+_NEEDS_REVIEW_STATUSES = frozenset(
+    {"needs-review", "needs_review", "needs review", "review"}
+)
+_ACTIVE_STATUSES = frozenset(
+    {
+        "",
+        "active",
+        "draft",
+        "living-document",
+        "living",
+        "in-progress",
+        "in_progress",
+        "completed",
+        "complete",
+        "current",
+        "published",
+        "verified",
+        "open",
+        "wip",
+    }
+)
+
+
+def _normalize_status(value: Any) -> str:
+    raw = str(value or "").strip().casefold()
+    if raw in _ARCHIVED_STATUSES:
+        return "archived"
+    if raw in _SUPERSEDED_STATUSES:
+        return "superseded"
+    if raw in _NEEDS_REVIEW_STATUSES:
+        return "needs-review"
+    if raw in _ACTIVE_STATUSES:
+        return "active"
+    return "active"
 
 
 def _as_strings(value: Any) -> list[str]:
@@ -120,15 +341,27 @@ def _frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     if header is None:
         return {}, raw
     try:
-        metadata = yaml.safe_load(header) or {}
-    except yaml.YAMLError:
-        metadata = {}
-    return metadata if isinstance(metadata, dict) else {}, body
+        metadata = yaml.safe_load(header)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML frontmatter: {exc}") from exc
+    if metadata is None:
+        return {}, body
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            f"Invalid YAML frontmatter: expected a mapping, got {type(metadata).__name__}"
+        )
+    return metadata, body
 
 
 def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDocument:
     raw = path.read_text(encoding="utf-8-sig")
     metadata, body = _frontmatter(raw)
+    # `body` is a suffix of `raw`. Count the file lines before it so slice
+    # spans can report real 1-based file line numbers.
+    body_prefix = raw[: len(raw) - len(body)]
+    body_line_offset = len(body_prefix.splitlines())
+    if body_prefix and not body_prefix.endswith(("\n", "\r")):
+        body_line_offset -= 1
     relative = path.relative_to(root).as_posix()
     source_path = f"{source_id}/{relative}"
     h1 = re.search(r"^#\s+(.+?)\s*$", body, re.MULTILINE)
@@ -139,12 +372,64 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
     related = related_values(metadata.get("related"))
     scope_kind = str(metadata.get("scope_kind") or primary.get("kind") or "reference")
     scope_id = str(metadata.get("scope_id") or primary.get("id") or "")
-    identifiers = query_identifiers(raw)
-    identifiers.extend(
-        str(primary.get("id", "")).split()
-        if primary.get("id")
-        else []
-    )
+    # Only the fields that declare identifiers describe the whole note.
+    # Values in supersedes, aliases, repos, or provenance are not identifiers
+    # of this note's content. A value with spaces, as in "PR 42", is one
+    # identifier.
+    primary_id = str(primary.get("id") or "").strip()
+    ticket_primary_id = primary_id if scope_kind.casefold() == "ticket" else ""
+    declared_identifiers = [
+        value
+        for item in (*_as_strings(metadata.get("identifiers")), ticket_primary_id)
+        for value in (item.strip(), *query_identifiers(item))
+        if value
+    ]
+    status = _normalize_status(metadata.get("status"))
+    if status in {"archived", "superseded"}:
+        eligible_body = body
+    else:
+        from .slices import active_sections
+
+        eligible_body, _ = active_sections(body)
+    identifiers = [
+        value
+        for value in (
+            *declared_identifiers,
+            *query_identifiers(title),
+            *query_identifiers(eligible_body),
+            ticket_primary_id,
+        )
+        if value
+    ]
+    projects = [
+        item
+        for item in (
+            *_as_strings(metadata.get("projects")),
+            *_as_strings(metadata.get("related_projects")),
+        )
+        if item.strip()
+    ]
+    repos = [
+        item
+        for item in (
+            *_as_strings(metadata.get("repos")),
+            *_as_strings(metadata.get("related_repos")),
+        )
+        if item.strip()
+    ]
+    supersedes = [
+        item.strip()
+        for item in _as_strings(metadata.get("supersedes"))
+        if item.strip()
+    ]
+    raw_superseded_by = metadata.get("superseded_by")
+    if isinstance(raw_superseded_by, list):
+        superseded_by = next(
+            (str(item).strip() for item in raw_superseded_by if str(item).strip()),
+            "",
+        )
+    else:
+        superseded_by = str(raw_superseded_by or "").strip()
     return MemoryDocument(
         memory_id=str(metadata.get("memory_id") or f"path:{source_path.casefold()}"),
         source_id=source_id,
@@ -152,7 +437,7 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
         title=title,
         body=body,
         artifact_references=list(dict.fromkeys(re.findall(r"artifact://[a-z][a-z0-9-]*/art_[a-z0-9]{20,80}", raw)))[:50],
-        status=str(metadata.get("status") or "active"),
+        status=status,
         root_scope=str(metadata.get("domain") or metadata.get("root_scope") or "general"),
         schema_version=int(metadata.get("schema_version") or 1),
         record_type=str(metadata.get("record_type") or metadata.get("type") or "note"),
@@ -164,27 +449,68 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
         related=related,
         aliases=_as_strings(metadata.get("aliases")),
         identifiers=list(dict.fromkeys(identifiers)),
-        projects=_as_strings(metadata.get("related_projects")),
-        repos=_as_strings(metadata.get("related_repos")),
+        projects=list(dict.fromkeys(projects)),
+        repos=list(dict.fromkeys(repos)),
         tools=_as_strings(metadata.get("related_tools")),
         content_hash=content_hash(raw),
         mtime_ns=path.stat().st_mtime_ns,
+        supersedes=supersedes,
+        superseded_by=superseded_by,
+        body_line_offset=body_line_offset,
+        declared_identifiers=list(dict.fromkeys(declared_identifiers)),
     )
 
 
+FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def deduplicate_leading_heading(text: str) -> str:
+    """Collapse accidental duplicate leading Markdown heading lines."""
+    lines = text.splitlines()
+    if len(lines) >= 2 and lines[0].strip().startswith("#") and lines[0].strip() == lines[1].strip():
+        return "\n".join([lines[0], *lines[2:]])
+    return text
+
+
 def split_sections(body: str) -> list[tuple[str, str]]:
-    matches = list(HEADING_RE.finditer(body))
-    if not matches:
+    """Split Markdown into (heading, content) sections while ignoring fenced code blocks."""
+    lines = body.splitlines(keepends=True)
+    heading_spans: list[tuple[int, int, str]] = []
+    offset = 0
+    in_fence_char: str | None = None
+    in_fence_len = 0
+
+    for line in lines:
+        line_len = len(line)
+        stripped_line = line.rstrip("\r\n")
+        fence_match = FENCE_RE.match(stripped_line)
+        if fence_match is not None:
+            marker = fence_match.group(1)
+            char = marker[0]
+            length = len(marker)
+            if in_fence_char is None:
+                in_fence_char = char
+                in_fence_len = length
+            elif char == in_fence_char and length >= in_fence_len and stripped_line[fence_match.end():].strip() == "":
+                in_fence_char = None
+                in_fence_len = 0
+        elif in_fence_char is None:
+            match = HEADING_RE.match(stripped_line)
+            if match is not None:
+                heading_spans.append((offset, offset + line_len, match.group(2).strip()))
+        offset += line_len
+
+    if not heading_spans:
         return [("", body.strip())] if body.strip() else []
     sections: list[tuple[str, str]] = []
-    preface = body[: matches[0].start()].strip()
+    preface = body[: heading_spans[0][0]].strip()
     if preface:
         sections.append(("", preface))
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
-        text = body[match.end() : end].strip()
-        if text or match.group(2):
-            sections.append((match.group(2).strip(), text))
+    for index, (start, end_of_heading, heading_text) in enumerate(heading_spans):
+        end = heading_spans[index + 1][0] if index + 1 < len(heading_spans) else len(body)
+        text = body[end_of_heading:end].strip()
+        if text or heading_text:
+            sections.append((heading_text, text))
     return sections
 
 
@@ -208,82 +534,177 @@ def semantic_vector(text: str, dimensions: int) -> dict[int, float]:
     return {key: value / norm for key, value in features.items()}
 
 
-def _split_long_block(value: str) -> list[str]:
+def _split_long_block(
+    value: str,
+    *,
+    max_chars: int = MAX_CHUNK_CHARS,
+    overlap_chars: int = CHUNK_OVERLAP_CHARS,
+) -> list[str]:
+    if len(value) <= max_chars:
+        stripped = value.strip()
+        return [stripped] if stripped else []
+    overlap = min(max(0, overlap_chars), max_chars // 4)
     parts: list[str] = []
-    remaining = value
-    while len(remaining) > MAX_CHUNK_CHARS:
-        minimum = MAX_CHUNK_CHARS // 2
-        cut = remaining.rfind("\n", minimum, MAX_CHUNK_CHARS)
+    start = 0
+    length = len(value)
+    while start < length:
+        if length - start <= max_chars:
+            piece = value[start:].strip()
+            if piece:
+                parts.append(piece)
+            break
+        end_limit = start + max_chars
+        minimum = start + max_chars // 2
+        cut = value.rfind("\n", minimum, end_limit)
         if cut < minimum:
-            cut = remaining.rfind(" ", minimum, MAX_CHUNK_CHARS)
+            cut = value.rfind(" ", minimum, end_limit)
         if cut < minimum:
-            cut = MAX_CHUNK_CHARS
-        parts.append(remaining[:cut].strip())
-        remaining = remaining[cut:].strip()
-    if remaining:
-        parts.append(remaining)
+            cut = end_limit
+        piece = value[start:cut].strip()
+        if piece:
+            parts.append(piece)
+        next_start = max(start + 1, cut - overlap)
+        if next_start < cut:
+            newline = value.find("\n", next_start, cut)
+            space = value.find(" ", next_start, cut)
+            if newline != -1 and newline + 1 < cut:
+                next_start = newline + 1
+            elif space != -1 and space + 1 < cut:
+                next_start = space + 1
+        while next_start < length and value[next_start] in " \t\r\n":
+            next_start += 1
+        if next_start <= start:
+            next_start = cut
+        start = next_start
     return parts
 
 
-def _bounded_sections(body: str) -> list[tuple[str, str]]:
-    # Chat exports can create one heading for each short message. Coalescing
-    # those sections prevents tens of thousands of tiny FTS rows per document.
-    chunks: list[tuple[str, str]] = []
-    blocks: list[str] = []
-    headings: list[str] = []
-    length = 0
-
-    def flush() -> None:
-        nonlocal length
-        if not blocks:
-            return
-        named = [heading for heading in headings if heading]
-        heading = named[0] if named else ""
-        if len(named) > 1 and named[-1] != heading:
-            heading = f"{heading} … {named[-1]}"
-        chunks.append((heading, "\n\n".join(blocks)))
-        blocks.clear()
-        headings.clear()
-        length = 0
-
-    for heading, text in split_sections(body):
-        block = f"## {heading}\n{text}".strip() if heading else text.strip()
-        for piece in _split_long_block(block):
-            added = len(piece) + (2 if blocks else 0)
-            if blocks and length + added > MAX_CHUNK_CHARS:
-                flush()
-            blocks.append(piece)
-            headings.append(heading)
-            length += len(piece) + (2 if len(blocks) > 1 else 0)
-            if length >= TARGET_CHUNK_CHARS:
-                flush()
-    flush()
-    return chunks
+def _strip_slice_comments(text: str, comment_re: re.Pattern[str]) -> str:
+    """Remove Obsidian-hidden `%% slice: ... %%` lines outside fenced code blocks."""
+    kept: list[str] = []
+    in_fence_char: str | None = None
+    in_fence_len = 0
+    for line in text.splitlines():
+        fence_match = FENCE_RE.match(line)
+        if fence_match is not None:
+            marker = fence_match.group(1)
+            char = marker[0]
+            length = len(marker)
+            if in_fence_char is None:
+                in_fence_char = char
+                in_fence_len = length
+            elif (
+                char == in_fence_char
+                and length >= in_fence_len
+                and line[fence_match.end() :].strip() == ""
+            ):
+                in_fence_char = None
+                in_fence_len = 0
+            kept.append(line)
+            continue
+        if in_fence_char is None and comment_re.match(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def chunk_document(document: MemoryDocument, provider) -> list[MemoryChunk]:
     """`provider` satisfies embedding.EmbeddingProvider (duck-typed to avoid
-    an import cycle: embedding.py imports semantic_vector from this module)."""
+    an import cycle: embedding.py imports semantic_vector from this module).
+
+    Aligns chunks directly with `parse_markdown_slices` so distinct H2/H3
+    sections are never coalesced across slice boundaries and slice metadata
+    comments never leak into FTS, vectors, or snippets.
+    """
+    from .slices import (
+        PREFACE_SLICE_ANCHOR,
+        SLICE_COMMENT_RE,
+        own_preface,
+        parse_markdown_slices,
+    )
+
+    line_offset = document.body_line_offset
+    doc_slices = parse_markdown_slices(
+        document.memory_id,
+        document.title,
+        document.body,
+        default_status=document.status,
+        line_offset=line_offset,
+    )
     chunks: list[MemoryChunk] = []
-    for ordinal, (heading, text) in enumerate(
-        _bounded_sections(document.body)
-    ):
-        contextual = "\n".join(
-            part for part in (document.title, heading, text) if part
-        )
-        chunks.append(
-            MemoryChunk(
-                chunk_id=f"{document.memory_id}:{ordinal}",
-                memory_id=document.memory_id,
-                source_id=document.source_id,
-                path=document.path,
-                title=document.title,
-                heading=heading,
-                ordinal=ordinal,
-                text=text,
-                vector=provider.embed(contextual),
+    ordinal = 0
+
+    # Preserve substantive non-H1 preface text before the first H2/H3 heading
+    # so document summaries remain searchable without coalescing into section 1.
+    if doc_slices and doc_slices[0].line_start > line_offset + 1:
+        preface_clean = own_preface(document.body, doc_slices, line_offset=line_offset)
+        if preface_clean:
+            preface_sha = content_hash(preface_clean)
+            preface_slice_id = f"{document.memory_id}#{PREFACE_SLICE_ANCHOR}"
+            preface_line_end = doc_slices[0].line_start - 1
+            for piece in _split_long_block(
+                preface_clean, max_chars=TARGET_CHUNK_CHARS
+            ):
+                contextual = "\n".join(
+                    part for part in (document.title, piece) if part
+                )
+                chunks.append(
+                    MemoryChunk(
+                        chunk_id=f"{document.memory_id}:{ordinal}",
+                        memory_id=document.memory_id,
+                        source_id=document.source_id,
+                        path=document.path,
+                        title=document.title,
+                        heading="",
+                        ordinal=ordinal,
+                        text=piece,
+                        vector=provider.embed(contextual),
+                        slice_id=preface_slice_id,
+                        slice_kind="fact",
+                        slice_status=document.status,
+                        slice_sha256=preface_sha,
+                        line_start=line_offset + 1,
+                        line_end=preface_line_end,
+                    )
+                )
+                ordinal += 1
+
+    for doc_slice in doc_slices:
+        clean_body = _strip_slice_comments(doc_slice.body, SLICE_COMMENT_RE)
+        if not clean_body and not doc_slice.heading:
+            continue
+        if clean_body.startswith("#"):
+            block = clean_body
+        elif doc_slice.heading:
+            block = f"## {doc_slice.heading}\n{clean_body}".strip()
+        else:
+            block = clean_body
+        for piece in _split_long_block(block, max_chars=TARGET_CHUNK_CHARS):
+            contextual = "\n".join(
+                part
+                for part in (document.title, doc_slice.heading, piece)
+                if part
             )
-        )
+            chunks.append(
+                MemoryChunk(
+                    chunk_id=f"{document.memory_id}:{ordinal}",
+                    memory_id=document.memory_id,
+                    source_id=document.source_id,
+                    path=document.path,
+                    title=document.title,
+                    heading=doc_slice.heading,
+                    ordinal=ordinal,
+                    text=piece,
+                    vector=provider.embed(contextual),
+                    slice_id=doc_slice.slice_id,
+                    slice_kind=doc_slice.kind,
+                    slice_status=doc_slice.status,
+                    slice_sha256=doc_slice.slice_sha256,
+                    line_start=doc_slice.line_start,
+                    line_end=doc_slice.line_end,
+                )
+            )
+            ordinal += 1
     return chunks
 
 

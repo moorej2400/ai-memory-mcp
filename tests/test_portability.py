@@ -64,10 +64,13 @@ def test_dotenv_preserves_explicit_process_overrides(
     monkeypatch.delenv("AI_MEMORY_TEST_FIRST", raising=False)
     monkeypatch.setenv("AI_MEMORY_TEST_SECOND", "from-process")
 
-    _load_dotenv(env_file)
+    try:
+        _load_dotenv(env_file)
 
-    assert os.environ["AI_MEMORY_TEST_FIRST"] == "from-file"
-    assert os.environ["AI_MEMORY_TEST_SECOND"] == "from-process"
+        assert os.environ["AI_MEMORY_TEST_FIRST"] == "from-file"
+        assert os.environ["AI_MEMORY_TEST_SECOND"] == "from-process"
+    finally:
+        os.environ.pop("AI_MEMORY_TEST_FIRST", None)
 
 
 def test_runtime_scripts_do_not_depend_on_the_original_machine_path(

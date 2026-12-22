@@ -3,45 +3,16 @@
 The repository uses an untracked `.env` file.
 Process environment variables have priority over `.env` values.
 
-Copy `.env.example` when you create the configuration manually.
+Most installations need only `AI_MEMORY_WORK_DIR`.
+Run setup, set the notes folder, and start your client.
 
-## Memory paths
+## User settings
 
-| Variable | Function |
-|---|---|
-| `AI_MEMORY_WORK_DIR` | Sets the only writable memory vault. |
-| `AI_MEMORY_PRIMARY_SOURCE_ID` | Sets the primary source ID. The default is `core`. |
-| `AI_MEMORY_RETRIEVAL_SOURCES` | Maps retrieval-only source IDs to vault directories. |
-| `AI_MEMORY_PERSONAL_DIR` | Sets the optional `personal` retrieval-only source. |
-| `AI_MEMORY_MCP_STATE_DIR` | Sets the derived AI Memory index directory. |
-| `AI_MEMORY_GRAPH_PATH` | Sets the legacy graph file. AI Memory reads this file only when no generation exists. |
-| `AI_MEMORY_GRAPHIFY_STATE_DIR` | Sets the legacy Graphify state directory. The default legacy graph file is in this directory. |
-| `AI_MEMORY_LOG_DIR` | Sets the local index and retrieval log directory. |
-| `AI_MEMORY_ARTIFACT_DB` | Sets the canonical raw artifact database file. |
-| `AI_MEMORY_ARTIFACT_OBJECTS_DIR` | Sets the attachment object directory. |
-| `AI_MEMORY_ARTIFACT_BACKUP_DIR` | Sets the artifact backup directory. |
-| `AI_MEMORY_ARTIFACT_BATCH_MAX_BYTES` | Sets the maximum uncompressed intake batch size. |
-| `AI_MEMORY_GENERATION_RETENTION_COUNT` | Sets the minimum derived generation count. The effective minimum is two. |
-| `AI_MEMORY_GENERATION_LEASE_TTL_SECONDS` | Sets the stale recall lease limit. The default is 86400 seconds. |
-
-`AI_MEMORY_WORK_DIR` also sets the default internal data root.
-The default internal data root is `AI_MEMORY_WORK_DIR/.ai-memory/`.
-
-| Internal path | Default |
-|---|---|
-| Raw artifact database | `.ai-memory/raw/artifacts.sqlite3` |
-| Attachment objects | `.ai-memory/raw/objects/` |
-| Artifact backups | `.ai-memory/backups/` |
-| Migration data | `.ai-memory/migration/` |
-| Provider state | `.ai-memory/provider-state/` |
-| Derived indexes | `.ai-memory/indexes/` |
-| Logs | `.ai-memory/logs/` |
-
-The setup command derives these paths from `AI_MEMORY_WORK_DIR`.
-Do not set individual path variables for a standard installation.
-Use individual path variables only for compatibility or an advanced storage layout.
-An existing `.env` keeps each explicit path override.
-Do not remove an override until you create and verify the applicable migration backup.
+| Variable | Default | Function |
+|---|---|---|
+| `AI_MEMORY_WORK_DIR` | `~/AI-Memory` | Sets the only writable Markdown notes folder. |
+| `AI_MEMORY_RETRIEVAL_SOURCES` | `{}` | Maps optional extra read-only Markdown source IDs to folders as JSON. |
+| `AI_MEMORY_DATA_DIR` | `<AI_MEMORY_WORK_DIR>/.ai-memory` | Sets the folder for derived indexes, logs, raw artifacts, and backups. |
 
 Use a JSON object for `AI_MEMORY_RETRIEVAL_SOURCES`:
 
@@ -52,112 +23,79 @@ AI_MEMORY_RETRIEVAL_SOURCES='{"archive":"C:/memory/archive","reference":"D:/memo
 Source IDs must start with a letter.
 Use only lowercase letters, numbers, and hyphens.
 
-`AI_MEMORY_GRAPH_PATH` and `AI_MEMORY_GRAPHIFY_STATE_DIR` are legacy read fallbacks.
-AI Memory builds the note graph in each coordinated generation.
-AI Memory reads the legacy graph file only when no coordinated generation exists.
-The default legacy graph file is `.ai-memory/provider-state/graphify/corpora/ai-memory/graphify-out/graph.json`.
-AI Memory does not write this file.
-The [retirement script](operations.md#upgrade-an-installation-that-used-graphify) uses `AI_MEMORY_GRAPHIFY_STATE_DIR` to find the legacy state.
-
-The server writes no Markdown files.
-The AI Memory skill writes new records only under `AI_MEMORY_WORK_DIR`.
+The server writes no Markdown files outside `AI_MEMORY_WORK_DIR`.
 The indexer reads all configured sources without changing them.
-The indexer excludes the hidden `.ai-memory` directory.
+The indexer excludes the hidden `.ai-memory` folder.
 
-The default artifact batch limit is 268435456 bytes.
-Set a positive integer when you override this limit.
+## Data folder layout
+
+`AI_MEMORY_DATA_DIR` holds all internal data under one folder.
+If you do not set `AI_MEMORY_DATA_DIR`, the server uses `<AI_MEMORY_WORK_DIR>/.ai-memory`.
+
+| Internal path | Location under `AI_MEMORY_DATA_DIR` |
+|---|---|
+| Raw artifact database | `raw/artifacts.sqlite3` |
+| Attachment objects | `raw/objects/` |
+| Artifact backups | `backups/` |
+| Migration data | `migration/` |
+| Provider state | `provider-state/` |
+| Derived indexes | `indexes/` |
+| Logs | `logs/` |
+
+Small vault-scoped coordination files (capture locks, pending note IDs, history lock, and vault migration state) stay in `<AI_MEMORY_WORK_DIR>/.ai-memory/` so they remain with the notes folder.
 
 The system retains the active derived generation and one verified previous generation.
-An active recall lease can temporarily retain an additional generation.
-Generation retention never removes canonical artifacts or required attachment objects.
+Sync moves superseded derived files to `retired-generations` and never deletes a file.
+The [prune procedure](operations.md#reclaim-disk-space-from-retired-generations) reclaims retired files.
 
-## Retrieval evaluation
+## Models and defaults
 
-| Variable | Function |
-|---|---|
-| `AI_MEMORY_RETRIEVAL_EVAL_CASES` | Sets the local retrieval evaluation cases as a JSON list of pairs. |
+Setup installs and downloads two local models:
 
-Each pair contains one question and one expected evidence marker.
-The [retrieval evaluation](operations.md#run-the-retrieval-evaluation) requires at least one pair.
+- Embedding model: `minishlab/potion-base-8M` (`model2vec`).
+- Second-stage reranker: `Alibaba-NLP/gte-reranker-modernbert-base` (`gte`).
 
-```dotenv
-AI_MEMORY_RETRIEVAL_EVAL_CASES='[["<question>","<expected-marker>"]]'
+At runtime, the server loads both models from the local cache only.
+The server makes no network calls after setup.
+If a model is missing from the local cache, recall continues with the fallback order and reports a warning to run setup.
+
+One shared local model host loads the `gte` reranker for all recall workers in a state folder.
+The model host stops after 900 seconds of idle time and starts again on the next recall.
+Tuned constants and limits live in `src/ai_memory_mcp/constants.py`.
+
+### Computer without a GPU
+
+On a computer without a GPU, the `gte` reranker runs on the processor.
+Each recall takes about 1 to 2 seconds on a fast processor, and longer on an older processor.
+If reranking takes too long and times out, recall answers in first-stage order with a warning.
+
+On Linux without a GPU, install the CPU build of PyTorch in `.venv` before running setup so `pip` does not download CUDA wheels:
+
+```bash
+pip3 install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
-The evaluation also reads `GRAPHIFY_MEMORY_RETRIEVAL_EVAL_CASES` when `AI_MEMORY_RETRIEVAL_EVAL_CASES` has no value.
-Earlier releases used this legacy name.
+## Upgrading from earlier `.env` files
 
-## Removed variables
+Earlier releases accepted individual path variables and tuning variables.
 
-AI Memory does not read these variables:
+- If your `.env` sets a removed data path (`AI_MEMORY_MCP_STATE_DIR`, `AI_MEMORY_LOG_DIR`, `AI_MEMORY_ARTIFACT_DB`, `AI_MEMORY_ARTIFACT_OBJECTS_DIR`, `AI_MEMORY_ARTIFACT_BACKUP_DIR`), `AI_MEMORY_DIR`, or `AI_MEMORY_PERSONAL_DIR` to a different location than the standard layout, startup stops and lists all mismatches in one error message.
+- If your `.env` sets `AI_MEMORY_PRIMARY_SOURCE_ID` to a value other than `core`, startup stops and names `PRIMARY_SOURCE_ID` in `src/ai_memory_mcp/constants.py`.
+- If your `.env` sets `AI_MEMORY_ARCHIVE_SOURCES`, startup stops; remove that folder from `AI_MEMORY_RETRIEVAL_SOURCES` and remove `AI_MEMORY_ARCHIVE_SOURCES`.
+- To migrate an external data folder, set `AI_MEMORY_DATA_DIR` to the folder that holds `indexes`, `logs`, `raw`, and `backups`, and remove the old path variables.
+- If your database file has another name, stop all servers and make a backup of the file.
+  If `raw/artifacts.sqlite3` already exists, move that file aside first. Do not overwrite it.
+  Then rename your database file to `raw/artifacts.sqlite3` and remove `AI_MEMORY_ARTIFACT_DB`.
+- To migrate `AI_MEMORY_PERSONAL_DIR`, move that path into `AI_MEMORY_RETRIEVAL_SOURCES` and remove `AI_MEMORY_PERSONAL_DIR`.
+- If a removed path variable already matches the standard layout, startup continues.
+- For any other unknown or removed `AI_MEMORY_*` variable (including legacy graph paths `AI_MEMORY_GRAPHIFY_STATE_DIR` and `AI_MEMORY_GRAPH_PATH`, removed tuning variables, or spelling errors), startup prints one warning line saying the names have no effect and can be removed, then continues.
 
-- `GRAPHIFY_GLOBAL_MCP_URL`
-- `GRAPHIFY_OPENAI_BASE_URL`
-- `GRAPHIFY_OPENAI_API_KEY`
-- `GRAPHIFY_OPENAI_MODEL`
-- `GRAPHIFY_OPENAI_TOKEN_BUDGET`
-- `GRAPHIFY_OPENAI_MAX_CONCURRENCY`
-- `GRAPHIFY_OPENAI_API_TIMEOUT`
-- `GRAPHIFY_MAX_RETRIES`
-- `GRAPHIFY_MEMORY_REFRESH_SCRIPT`
-- `GRAPHIFY_MEMORY_EXTRACT_SCRIPT`
-- `AI_MEMORY_GRAPHIFY_PYTHON`
-- `AI_MEMORY_GRAPHIFY_MCP_EXE`
-
-An existing `.env` file can contain these variables from an earlier release.
-Remove each variable that no other tool uses.
-
-The setup command installs `.graphify-runtime` only with `--with-graphify-codebase` or `-WithGraphifyCodebase`.
-Only the independent Graphify Codebase skill uses this runtime.
-
-## MCP server
-
-| Variable | Default | Function |
-|---|---:|---|
-| `AI_MEMORY_MCP_HOST` | `127.0.0.1` | Sets the HTTP host. |
-| `AI_MEMORY_MCP_PORT` | `4334` | Sets the HTTP port. |
-| `AI_MEMORY_MCP_RESULT_LIMIT` | `8` | Sets the default result limit. |
-| `AI_MEMORY_MCP_RECALL_TIMEOUT_SECONDS` | `30` | Sets the recall worker deadline. |
-| `AI_MEMORY_RECALL_WORKERS` | `2` | Sets the supervised worker count. |
-| `AI_MEMORY_RECALL_QUEUE_CAPACITY` | `8` | Sets the bounded waiting request count. |
-| `AI_MEMORY_RECALL_WORKER_MAX_REQUESTS` | `500` | Sets the worker recycle interval. |
-| `AI_MEMORY_VECTOR_BLOCK_SIZE` | `1024` | Sets the exact-search vector block size. |
-| `AI_MEMORY_VECTOR_MAX_VECTORS` | `200000` | Sets the exact-search vector work limit. |
-| `AI_MEMORY_VECTOR_MAX_SECONDS` | `8` | Sets the exact-search elapsed work limit. |
-| `AI_MEMORY_ANN_CANDIDATE_LIMIT` | `10000` | Sets the maximum ANN candidate count. |
-| `AI_MEMORY_CONTEXT_MAX_CHARACTERS` | `5000` | Sets the expanded context limit. |
-| `AI_MEMORY_MCP_SEMANTIC_DIMENSIONS` | `1024` | Sets the hashed semantic vector size. |
-| `AI_MEMORY_MCP_EMBEDDING_PROVIDER` | `auto` | Selects `model2vec`, `hashed`, or `auto`. |
-| `AI_MEMORY_MCP_EMBEDDING_MODEL` | `minishlab/potion-base-8M` | Sets the Model2Vec model name. |
-| `AI_MEMORY_MCP_RRF_K` | `60` | Sets the RRF constant. |
-| `AI_MEMORY_MCP_GRAPH_DEPTH` | `2` | Sets the graph traversal depth. |
-| `AI_MEMORY_AUDIT_LOGGING` | `true` | Enables local index and retrieval logs. |
-| `AI_MEMORY_QUERY_LOG_CONTENT` | `false` | Enables private query, response, and stage logs. |
-| `AI_MEMORY_AUDIT_LOG_MAX_BYTES` | `25000000` | Sets the active JSONL log size limit. |
-| `AI_MEMORY_AUDIT_LOCK_TIMEOUT_SECONDS` | `10` | Sets the audit log lock timeout. |
-| `AI_MEMORY_INDEX_LOCK_TIMEOUT_SECONDS` | `300` | Sets the index publisher lock timeout. |
-
-The server accepts only a loopback host.
-The HTTP transport does not provide authentication.
-
-The recall deadline contains failed work.
-It does not define acceptable retrieval performance.
-Response version 2 reports a deadline as failed execution, not an empty search.
-
-The standard retrieval log contains query hashes, evidence digests, and metadata.
-The optional private query log contains full query arguments and returned values.
-Both flags must be `true` for private query logs.
-Keep the log directory outside the repository.
-See [Query Logging](query-logging.md) for setup, record fields, and failure limits.
-
-## Repository privacy
+## Developer-only variables
 
 | Variable | Function |
 |---|---|
-| `AI_MEMORY_PRIVATE_REPOSITORY_TERMS` | Sets local terms that must not occur in commit-eligible files. Separate each term with a vertical bar. |
-
-The portability test reads this value from the ignored `.env` file.
-Keep organization names, private domains, ticket prefixes, and user-specific paths in this local value.
+| `AI_MEMORY_PRIVATE_REPOSITORY_TERMS` | Sets pipe-separated local terms banned from commit-eligible files by `tests/test_portability.py`. |
+| `AI_MEMORY_RETRIEVAL_EVAL_CASES` | Sets local retrieval evaluation pairs `[question, marker]` for `scripts/run_retrieval_eval.py`. |
 
 ## Client configuration
 

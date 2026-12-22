@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import heapq
 import json
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any
-
-from .text import tokenize
+from typing import Any, Callable
 
 
 GRAPH_SNAPSHOT_FORMAT = "ai-memory-graph@1"
@@ -147,100 +144,62 @@ class MemoryGraph:
     def _node_allowed(
         self,
         node_id: str,
-        allowed_paths: frozenset[str] | None,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> bool:
-        if allowed_paths is None:
+        if path_filter is None:
             return True
-        source = self._path_key(self.nodes[node_id].get("source_file"))
+        raw = str(self.nodes[node_id].get("source_file") or "")
         # Scope nodes contain no source document. They can connect allowed
         # documents, but a disallowed document can never become an intermediate.
-        return not source or source in allowed_paths
+        if not raw:
+            return True
+        return path_filter(raw)
 
-    @staticmethod
-    def _edge_weight(edge: dict[str, Any]) -> float:
-        confidence = str(edge.get("confidence") or "").casefold()
-        return {
-            "declared": 1.0,
-            "high": 0.9,
-            "medium": 0.65,
-            "low": 0.35,
-        }.get(confidence, 0.5)
-
-    def rank(
+    def direct_note_neighbors(
         self,
-        query: str,
-        candidate_paths: list[str],
-        limit: int = 30,
+        path: str,
         *,
-        allowed_paths: set[str] | frozenset[str] | None = None,
-        max_depth: int = 2,
-    ) -> list[str]:
+        path_filter: Callable[[str], bool] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return 1-hop note-to-note neighbors linked by declared-related or body-link."""
         self._load()
-        allowed = (
-            frozenset(self._path_key(path) for path in allowed_paths)
-            if allowed_paths is not None
-            else None
-        )
-        query_tokens = set(tokenize(query))
-        path_priority = {
-            self._path_key(path): len(candidate_paths) - rank
-            for rank, path in enumerate(candidate_paths)
+        starts = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(path), set())
+            if self._node_allowed(node_id, path_filter)
         }
-        seed_scores: list[tuple[float, str]] = []
-        for node_id, node in self.nodes.items():
-            if not self._node_allowed(node_id, allowed):
-                continue
-            label_tokens = set(tokenize(str(node.get("label", ""))))
-            overlap = len(query_tokens & label_tokens)
-            source = self._path_key(self._source_path(node.get("source_file")))
-            path_score = path_priority.get(source, 0)
-            if overlap or path_score:
-                seed_scores.append(
-                    (overlap * 4.0 + path_score * 0.25, node_id)
-                )
-        seed_scores.sort(reverse=True)
-        path_scores: dict[str, tuple[float, str]] = {}
-        bounded_depth = max(0, min(max_depth, 4))
-        for seed_score, seed_id in seed_scores[: max(limit * 3, limit)]:
-            queue = [(-seed_score, 0, seed_id)]
-            best_scores = {(seed_id, 0): seed_score}
-            while queue:
-                negative_score, distance, node_id = heapq.heappop(queue)
-                score = -negative_score
-                if score < best_scores.get((node_id, distance), 0.0):
+        if not starts:
+            return []
+        seen: set[str] = set()
+        results: list[dict[str, Any]] = []
+        for node_id in starts:
+            for neighbor_id, edge in self.adjacency.get(node_id, []):
+                relation = str(edge.get("relation") or "")
+                if relation not in {"declared-related", "body-link"}:
                     continue
-                source = self._source_path(
-                    self.nodes[node_id].get("source_file")
-                )
-                key = self._path_key(source)
-                if source and (
-                    key not in path_scores or score > path_scores[key][0]
+                if neighbor_id in starts or not self._node_allowed(
+                    neighbor_id, path_filter
                 ):
-                    path_scores[key] = (score, source)
-                if distance >= bounded_depth:
                     continue
-                for neighbor_id, edge in self.adjacency.get(node_id, []):
-                    if not self._node_allowed(neighbor_id, allowed):
-                        continue
-                    next_score = (
-                        score
-                        * self._edge_weight(edge)
-                        * 0.45
-                    )
-                    state = (neighbor_id, distance + 1)
-                    if next_score <= best_scores.get(state, 0.0):
-                        continue
-                    # A stronger path must replace a weaker path discovered first.
-                    best_scores[state] = next_score
-                    heapq.heappush(
-                        queue,
-                        (-next_score, distance + 1, neighbor_id),
-                    )
-        ranked = sorted(
-            path_scores.values(),
-            key=lambda item: (-item[0], item[1].casefold()),
-        )
-        return [path for _, path in ranked[:limit]]
+                node = self.nodes[neighbor_id]
+                neighbor_path = self._source_path(node.get("source_file"))
+                if not neighbor_path:
+                    continue
+                key = self._path_key(neighbor_path)
+                if key in seen:
+                    continue
+                seen.add(key)
+                results.append(
+                    {
+                        "node_id": neighbor_id,
+                        "label": str(node.get("label") or ""),
+                        "path": neighbor_path,
+                        "relation": relation,
+                        "confidence": str(edge.get("confidence") or ""),
+                        "anchor": str(edge.get("anchor") or ""),
+                    }
+                )
+        return results
 
     def neighbors(
         self,
@@ -248,15 +207,16 @@ class MemoryGraph:
         depth: int = 1,
         limit: int = 20,
         *,
-        allowed_paths: set[str] | frozenset[str] | None = None,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> list[dict[str, Any]]:
         self._load()
-        allowed = (
-            frozenset(self._path_key(item) for item in allowed_paths)
-            if allowed_paths is not None
-            else None
-        )
-        starts = self.source_nodes.get(self._path_key(path), set())
+        starts = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(path), set())
+            if self._node_allowed(node_id, path_filter)
+        }
+        if not starts:
+            return []
         queue = deque((node_id, 0) for node_id in starts)
         visited = set(starts)
         results: list[dict[str, Any]] = []
@@ -265,9 +225,11 @@ class MemoryGraph:
             if distance >= depth:
                 continue
             for neighbor_id, edge in self.adjacency.get(node_id, []):
+                if len(results) >= limit:
+                    break
                 if (
                     neighbor_id in visited
-                    or not self._node_allowed(neighbor_id, allowed)
+                    or not self._node_allowed(neighbor_id, path_filter)
                 ):
                     continue
                 visited.add(neighbor_id)
@@ -291,16 +253,19 @@ class MemoryGraph:
         target_path: str,
         max_depth: int = 6,
         *,
-        allowed_paths: set[str] | frozenset[str] | None = None,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> list[dict[str, Any]]:
         self._load()
-        allowed = (
-            frozenset(self._path_key(item) for item in allowed_paths)
-            if allowed_paths is not None
-            else None
-        )
-        starts = self.source_nodes.get(self._path_key(source_path), set())
-        targets = self.source_nodes.get(self._path_key(target_path), set())
+        starts = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(source_path), set())
+            if self._node_allowed(node_id, path_filter)
+        }
+        targets = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(target_path), set())
+            if self._node_allowed(node_id, path_filter)
+        }
         if not starts or not targets:
             return []
         queue = deque(starts)
@@ -319,7 +284,7 @@ class MemoryGraph:
             for neighbor_id, edge in self.adjacency.get(node_id, []):
                 if (
                     neighbor_id in parents
-                    or not self._node_allowed(neighbor_id, allowed)
+                    or not self._node_allowed(neighbor_id, path_filter)
                 ):
                     continue
                 parents[neighbor_id] = (node_id, edge)

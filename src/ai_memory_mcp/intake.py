@@ -114,13 +114,6 @@ def inspect_markdown(
         if h1 is None or h1.group(1).strip() != title.strip():
             issues.append(_issue(path, "title-h1", "The title and H1 must match."))
 
-    if h1 is not None:
-        after_h1 = body[h1.end() :]
-        next_heading = re.search(r"(?m)^#{1,6}\s+", after_h1)
-        summary = after_h1[: next_heading.start()] if next_heading else after_h1
-        if not any(line.strip() for line in summary.splitlines()):
-            issues.append(_issue(path, "summary", "The note needs a summary after its H1."))
-
     for field in ("related", "aliases", "provenance"):
         value = metadata.get(field)
         if value is not None and not isinstance(value, list):
@@ -135,22 +128,12 @@ def inspect_markdown(
     return InspectedNote(path, metadata, body, tuple(issues))
 
 
-def _markdown_paths(root: Path) -> list[Path]:
-    return sorted(
-        (
-            path
-            for path in root.rglob("*.md")
-            if not any(part.startswith(".") for part in path.relative_to(root).parts)
-            and not any(part.casefold() == "restricted" for part in path.relative_to(root).parts)
-        ),
-        key=lambda value: value.as_posix().casefold(),
-    )
-
-
 def inspect_vault(root: Path, *, require_current: bool = False) -> dict[str, Any]:
+    from .index import _eligible_markdown
+
     notes: list[InspectedNote] = []
     issues: list[IntakeIssue] = []
-    for note_path in _markdown_paths(root):
+    for note_path in _eligible_markdown(root, strict=True):
         relative = note_path.relative_to(root).as_posix()
         inspected = inspect_markdown(
             note_path.read_text(encoding="utf-8-sig"),

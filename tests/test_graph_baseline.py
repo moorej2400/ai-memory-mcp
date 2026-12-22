@@ -7,6 +7,7 @@ scope isolation for the same input.
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import shutil
 from pathlib import Path
@@ -17,6 +18,7 @@ from ai_memory_mcp.artifacts.schema import migrate_artifact_db
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.memory_graph import MemoryGraph
 from ai_memory_mcp.service import MemoryService
+from ai_memory_mcp.retrieval import MAX_SLICES_PER_DOC
 
 DEMO = "core/Repos/demo/Tickets/DEMO-777/_ticket.md"
 REFRESH = "core/Workflows/Graph Refresh.md"
@@ -71,22 +73,6 @@ def test_native_graph_relationships(synced) -> None:
     assert len(payload["links"]) == 17
 
 
-def test_label_match_ranking(graph: MemoryGraph) -> None:
-    assert graph.rank("guarded memory refresh", [], limit=10) == [
-        REFRESH,
-        DEMO,
-        AUTHORITY,
-        RETRY,
-    ]
-
-
-def test_seed_ranking_without_label_match(graph: MemoryGraph) -> None:
-    assert graph.rank("rotation", ["core/Policies/Active Rotation.md"], limit=10) == [
-        "core/Policies/Active Rotation.md",
-        "core/Policies/Old Rotation.md",
-    ]
-
-
 def test_neighbors(graph: MemoryGraph) -> None:
     neighbors = graph.neighbors(DEMO, depth=2)
     assert [(item["path"], item["distance"], item["relation"]) for item in neighbors] == [
@@ -116,42 +102,47 @@ def test_path(graph: MemoryGraph) -> None:
 
 def test_scope_isolation(graph: MemoryGraph) -> None:
     allowed = {DEMO, AUTHORITY}
-    assert graph.rank("guarded memory refresh", [], limit=10, allowed_paths=allowed) == [
-        DEMO,
-        AUTHORITY,
-    ]
-    scoped = graph.neighbors(DEMO, depth=2, allowed_paths=allowed)
+    scoped = graph.neighbors(
+        DEMO, depth=2, path_filter=lambda raw: raw in allowed
+    )
     assert {item["path"] for item in scoped} == {"", AUTHORITY}
-    assert graph.path(REFRESH, AUTHORITY, allowed_paths={REFRESH}) == []
+    assert (
+        graph.path(
+            REFRESH, AUTHORITY, path_filter=lambda raw: raw in {REFRESH}
+        )
+        == []
+    )
 
 
 def test_legacy_snapshot_compatibility(project_root: Path) -> None:
     legacy = MemoryGraph(project_root / "benchmarks" / "fixtures" / "graph.json")
     health = legacy.health()
     assert (health["available"], health["nodes"], health["edges"]) == (True, 5, 4)
-    assert legacy.rank("snapshot recovery", [], limit=10) == [
-        RECOVERY,
-        REFRESH,
-        AUTHORITY,
-        RETRY,
-        DEMO,
-    ]
     chain = legacy.path(RETRY, RECOVERY)
     assert [(step["relation"], step["confidence"]) for step in chain] == [
         ("uses_bounded_retry", "INFERRED"),
         ("preserves", "EXTRACTED"),
     ]
-    assert legacy.path(RETRY, RECOVERY, allowed_paths={RETRY, RECOVERY}) == []
+    assert (
+        legacy.path(
+            RETRY, RECOVERY, path_filter=lambda raw: raw in {RETRY, RECOVERY}
+        )
+        == []
+    )
 
 
 def test_graph_assisted_recall(synced) -> None:
     service = synced[0]
     response = service.recall(
         "What does DEMO-777 say about memory refresh safety?",
-        limit=5,
+        limit=6,
     )
-    assert response.status == "answered"
-    assert [citation.path for citation in response.citations] == [
+    paths = [citation.path for citation in response.citations]
+    # A matching note may contribute up to MAX_SLICES_PER_DOC slices, so six
+    # results are needed to see five distinct notes.
+    assert max(Counter(paths).values()) <= MAX_SLICES_PER_DOC
+    unique_paths = list(dict.fromkeys(paths))
+    assert unique_paths[:5] == [
         DEMO,
         REFRESH,
         AUTHORITY,
@@ -159,7 +150,87 @@ def test_graph_assisted_recall(synced) -> None:
         RETRY,
     ]
     packet = service.engine.search("guarded refresh rollback", limit=5)
-    top = packet.results[0]
-    assert top.path == REFRESH
-    assert top.ranks["graph"] == 1
-    assert AUTHORITY in top.graph_neighbors
+    assert packet.results[0].path == REFRESH
+
+
+def test_memory_graph_neighbors_stops_at_limit_and_passes_original_case(
+    tmp_path: Path,
+) -> None:
+    nodes = [
+        {"id": "scope::shared", "label": "Shared Scope", "source_file": ""},
+        {
+            "id": "core::mem-start",
+            "label": "Start Note",
+            "source_file": "core/Notes/StartNode.md",
+        },
+    ]
+    links = [
+        {
+            "source": "core::mem-start",
+            "target": "scope::shared",
+            "relation": "belongs-to",
+            "confidence": "DECLARED",
+        }
+    ]
+    for idx in range(60):
+        node_id = f"core::mem-{idx:03d}"
+        nodes.append(
+            {
+                "id": node_id,
+                "label": f"Note {idx:03d}",
+                "source_file": f"core/Notes/MixedCase_{idx:03d}.md",
+            }
+        )
+        links.append(
+            {
+                "source": node_id,
+                "target": "scope::shared",
+                "relation": "belongs-to",
+                "confidence": "DECLARED",
+            }
+        )
+    graph_file = tmp_path / "graph.json"
+    graph_file.write_text(
+        json.dumps({"graph": {}, "nodes": nodes, "links": links}),
+        encoding="utf-8",
+    )
+    graph = MemoryGraph(graph_file)
+
+    seen_all_ok: list[str] = []
+
+    def allow_all(raw: str) -> bool:
+        seen_all_ok.append(raw)
+        return True
+
+    neighbors_ok = graph.neighbors(
+        "core/Notes/StartNode.md",
+        depth=2,
+        limit=5,
+        path_filter=allow_all,
+    )
+    assert len(neighbors_ok) == 5
+    # Start node + at most 4 note neighbors (the 1st result is the scope node).
+    assert len(seen_all_ok) <= 5
+    assert "core/Notes/StartNode.md" in seen_all_ok
+    assert any("MixedCase_" in raw for raw in seen_all_ok)
+
+    revoked = {
+        "core/Notes/MixedCase_000.md",
+        "core/Notes/MixedCase_001.md",
+        "core/Notes/MixedCase_002.md",
+    }
+    seen_with_revoked: list[str] = []
+
+    def allow_unrevoked(raw: str) -> bool:
+        seen_with_revoked.append(raw)
+        return raw not in revoked
+
+    neighbors_revoked = graph.neighbors(
+        "core/Notes/StartNode.md",
+        depth=2,
+        limit=5,
+        path_filter=allow_unrevoked,
+    )
+    assert len(neighbors_revoked) == 5
+    assert all(nb["path"] not in revoked for nb in neighbors_revoked)
+    assert len(seen_with_revoked) <= 5 + len(revoked)

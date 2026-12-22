@@ -45,6 +45,10 @@ The command reads Markdown from all configured memory sources.
 The command publishes one Markdown SQLite snapshot.
 The command does not change the Markdown files.
 The command skips publication when no Markdown file changed.
+If a note has a read error, a parse error, or a duplicate `memory_id`, the command publishes nothing and exits with status 1.
+The error names a maximum of five of these files. Correct or move each file, then sync again.
+The indexer skips a symbolic link to a file, because its target can be a restricted file or a file outside the vault.
+To add notes from a different folder, use `AI_MEMORY_RETRIEVAL_SOURCES`.
 
 This maintenance command does not publish a coordinated generation.
 
@@ -153,6 +157,9 @@ Use `mark-no-durable-memory` for a reviewed meeting or conversation.
 Use `backup` to create a consistent SQLite database backup.
 Use `migrate-legacy` to stage a supported legacy import.
 
+The `search`, `read`, and `pending` commands mask secret-like values by default.
+Pass `--include-secrets` to return unmasked values from those commands.
+
 ## Back up and check raw artifacts
 
 Treat the active database file and its WAL files as one database unit.
@@ -173,7 +180,7 @@ The command uses the SQLite backup API.
 The command checks database integrity and foreign keys before publication.
 The command does not remove an older backup.
 The database backup does not contain attachment object files.
-Back up `AI_MEMORY_ARTIFACT_OBJECTS_DIR` with the applicable filesystem backup.
+Back up `<AI_MEMORY_DATA_DIR>/raw/objects` (default `<AI_MEMORY_WORK_DIR>/.ai-memory/raw/objects`) with the applicable filesystem backup.
 
 Check the active artifact database:
 
@@ -344,22 +351,82 @@ Use the HTTP transport when a local client needs an endpoint:
 The default HTTP endpoint is `http://127.0.0.1:4334/mcp`.
 The server rejects non-loopback hosts because this transport has no authentication.
 
-## Interpret recall results
+## Manage the model host
 
-Use response version 2 for new clients.
-This version separates execution state from result kind.
+The model host is a background process that loads the reranker model one time.
+All recall workers of one state directory use it.
+See [Models and defaults](configuration.md#models-and-defaults) for the defaults.
+
+The first recall that needs the reranker starts the model host.
+You do not start it manually.
+
+To show the state of the model host, run this command:
+
+```bash
+./.venv/bin/ai-memory-model-host status
+```
+
+```powershell
+.\.venv\Scripts\ai-memory-model-host.exe status
+```
+
+The command writes JSON.
+The `running` field shows whether a model host runs.
+The `fingerprint_matches` field shows whether the model host uses the current model configuration.
+The `host` field shows the process ID, request count, model load time, and peak memory.
+
+To stop the model host, run this command:
+
+```bash
+./.venv/bin/ai-memory-model-host stop
+```
+
+```powershell
+.\.venv\Scripts\ai-memory-model-host.exe stop
+```
+
+Stop the model host after you change the reranker package or the model files.
+The next recall starts a new model host.
+
+The model host writes start and stop events to `host.log` in its directory.
+The log does not contain query text.
+When the log becomes larger than 1 MB, the next start moves it to `host.previous.log`.
+
+If recall reports `reranker_unavailable`, do these steps:
+
+1. Run the `status` command.
+2. Read `host.log` in the `model-host` directory of the derived index directory.
+3. Run the `stop` command.
+4. Run a recall again.
+
+The model host runs by default (`MODEL_HOST_MODE = "auto"` in `src/ai_memory_mcp/constants.py`).
+
+## Interpret recall results
 
 `execution` is `complete`, `partial`, or `failed`.
 `result_kind` is `exact`, `ranked`, or `empty`.
 Do not interpret failed execution as an absent memory.
 
+Results are evidence, not verified answers.
+Read the cited text before you use a fact.
+Only an empty result from a complete recall means that nothing was found within the filters.
+To get an unmasked secret value, set `include_secrets` only when the user asks for it.
+
+After an update of the package, restart the MCP server.
+Until the restart, a recall can fail.
+
+`memory_status` shows the embedding provider of each index in `embedding_provider`.
+The value `hashed` means that similarity uses word and character features, not a language model.
+Recall does not repeat this information.
+
+An ID or a path with the label `[REDACTED_SECRET]` contains a secret value.
+Other tools reject this ID or path.
+To get the full ID, recall again with `include_secrets=True`.
+
 Read `reason_codes` when execution is partial or failed.
 Read `coverage` for semantic lag, source availability, and representation counts.
-Use `memory_artifact_read` to inspect a raw citation.
+Use `memory_artifact_read` to inspect a raw citation. It masks secret values in the same way as recall.
 Use `supporting_artifact_uris` to inspect evidence for a distilled memory.
-
-Response version 1 remains available during client migration.
-Version 1 returns a tool error when it cannot represent an incomplete result safely.
 
 ## Update client registrations
 
@@ -382,9 +449,74 @@ Restart each configured client after the command finishes.
 Use `memory_sync` after canonical Markdown or artifact data changes.
 The tool publishes one generation for Markdown, artifact vectors, and the note graph.
 The system keeps the active generation and one verified previous generation.
-An active recall lease prevents removal of its pinned generation.
-Retention removes only old derived snapshots after pointer and integrity checks.
+An active recall lease prevents the move of its pinned generation.
 Retention never removes raw artifacts, revisions, tombstones, or required attachment objects.
+
+Sync never deletes a file.
+Sync moves superseded derived snapshots to the `retired-generations` directory in the index directory.
+The `retirement-ledger.jsonl` file in that directory records the time of each move.
+
+A read error can occur when sync checks a previous generation.
+In that condition, sync moves no file and tries again at the next publication.
+The `retention` record in `generation-health.json` then contains `deferred` with the value `true`.
+
+### Reclaim disk space from retired generations
+
+The `ai-memory-prune-generations` command finds two types of candidates:
+
+- Items in `retired-generations` that are older than the retention age.
+- A legacy `.ai-memory/indexes` directory in the vault when the index directory is at a different location.
+
+The command never selects the active generation or the last good generation.
+The command also never selects a generation that an active recall lease pins.
+The command does not select a legacy directory that has a change in the retention age.
+
+The default retention age is `GENERATION_RETENTION_DAYS` (7 days) in `src/ai_memory_mcp/constants.py`.
+Use `--min-age-days` on the command line to override it for one run.
+
+The command makes no change by default.
+The command shows each candidate with its size and age, and the total size.
+
+To reclaim disk space, do these steps:
+
+1. Show the candidates:
+
+   ```bash
+   ai-memory-prune-generations
+   ```
+
+2. Examine the list of candidates.
+3. Move the candidates to the Trash:
+
+   ```bash
+   ai-memory-prune-generations --apply
+   ```
+
+4. Empty the Trash when you do not need the files.
+
+With `--apply`, the command waits for a sync that runs.
+Sync cannot move files while the command works.
+
+On macOS, the command moves each candidate to `~/.Trash`.
+On Linux, the command uses the XDG Trash and writes a `.trashinfo` record for each candidate.
+A file manager can then restore the candidate to its initial location.
+
+On Windows, the command has no supported Trash location.
+On Windows, `--apply` stops with an error unless you also add `--permanent`.
+
+The `--permanent` flag deletes each candidate.
+You cannot recover a candidate after a permanent deletion.
+
+```bash
+ai-memory-prune-generations --apply --permanent
+```
+
+Use `--min-age-days` to set a different retention age for one run.
+Use `--json` to show the result as JSON.
+
+The command stops before it changes a file when a generation check fails.
+The command then exits with status 2.
+Run the command again after the cause of the error is gone.
 
 ## Recover from a damaged graph
 
@@ -414,7 +546,7 @@ Each case contains one question and one expected evidence marker.
 
 Use real questions and expected evidence markers from the configured vault.
 Set `AI_MEMORY_RETRIEVAL_EVAL_CASES` before you run the script.
-The [configuration guide](configuration.md#retrieval-evaluation) gives the value format.
+The [configuration guide](configuration.md#developer-only-variables) gives the value format.
 
 Run the retrieval evaluation:
 
@@ -438,7 +570,7 @@ The retrieval log records safe counts, digests, component latency, and generatio
 Artifact routes record query hashes, evidence digests, and metadata.
 Intake and distillation logs record counts, latency, storage size, and sanitized failures.
 
-Read these files under `AI_MEMORY_LOG_DIR`:
+Read these files under `<AI_MEMORY_DATA_DIR>/logs` (default `<AI_MEMORY_WORK_DIR>/.ai-memory/logs`):
 
 - `index.jsonl`
 - `generation.jsonl`
@@ -446,7 +578,6 @@ Read these files under `AI_MEMORY_LOG_DIR`:
 - `distillation.jsonl`
 - `retrieval.jsonl`
 
-The default directory is `AI_MEMORY_WORK_DIR\.ai-memory\logs`.
 The logger moves a full active log to a timestamped local archive.
 
 The standard audit logs do not contain raw artifact text or sensitive queries.
@@ -519,7 +650,7 @@ The script unregisters the earlier login launcher and moves the launcher file to
 The script changes a launcher only when the launcher starts a script in this repository.
 The script reports and keeps a launcher that starts another checkout.
 The script moves the legacy Graphify state directory to the `provider-state/` archive directory.
-Both archive directories are under `AI_MEMORY_WORK_DIR/.ai-memory/backups/graphify-retirement/<stamp>/`.
+Both archive directories are under `<AI_MEMORY_DATA_DIR>/backups/graphify-retirement/<stamp>/` (default `AI_MEMORY_WORK_DIR/.ai-memory/backups/graphify-retirement/<stamp>/`).
 The script does not delete a file.
 
 The script looks for the earlier login launcher at these locations:

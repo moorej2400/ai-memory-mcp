@@ -238,6 +238,22 @@ def _migration_history_complete(connection: sqlite3.Connection, version: int) ->
     return [int(row[0]) for row in rows] == list(range(1, version + 1))
 
 
+_ARTIFACTS_FTS_UPDATE_DELETE_TRIGGER = """
+    CREATE TRIGGER artifacts_fts_update_delete
+    BEFORE UPDATE ON artifacts
+    WHEN old.deleted_at IS NULL AND old.redacted_at IS NULL
+    BEGIN
+        INSERT INTO artifacts_fts(
+            artifacts_fts, rowid, title, author_name,
+            text_content, external_id
+        ) VALUES (
+            'delete', old.rowid, old.title, old.author_name,
+            old.text_content, old.external_id
+        );
+    END
+    """
+
+
 MIGRATION_1_STATEMENTS = (
     """
     CREATE TABLE artifact_metadata (
@@ -423,6 +439,10 @@ MIGRATION_1_STATEMENTS = (
         ON artifacts(parent_artifact_id, entity, occurred_at, artifact_id)
     """,
     """
+    CREATE INDEX IF NOT EXISTS idx_artifacts_author_name
+        ON artifacts(author_name COLLATE NOCASE)
+    """,
+    """
     CREATE INDEX artifact_events_artifact_idx
         ON artifact_events(artifact_id, observed_at, event_id)
     """,
@@ -442,7 +462,7 @@ MIGRATION_1_STATEMENTS = (
         external_id,
         content='artifacts',
         content_rowid='rowid',
-        tokenize='unicode61 remove_diacritics 2 tokenchars ''_-:/#'''
+        tokenize='unicode61 remove_diacritics 2 tokenchars ''_-:/#+'''
     )
     """,
     """
@@ -472,20 +492,7 @@ MIGRATION_1_STATEMENTS = (
         );
     END
     """,
-    """
-    CREATE TRIGGER artifacts_fts_update_delete
-    AFTER UPDATE ON artifacts
-    WHEN old.deleted_at IS NULL AND old.redacted_at IS NULL
-    BEGIN
-        INSERT INTO artifacts_fts(
-            artifacts_fts, rowid, title, author_name,
-            text_content, external_id
-        ) VALUES (
-            'delete', old.rowid, old.title, old.author_name,
-            old.text_content, old.external_id
-        );
-    END
-    """,
+    _ARTIFACTS_FTS_UPDATE_DELETE_TRIGGER,
     """
     CREATE TRIGGER artifacts_fts_update_insert
     AFTER UPDATE ON artifacts
@@ -951,6 +958,21 @@ def migrate_artifact_db(settings: Settings) -> MigrationResult:
                 "The artifact database schema is newer than this application."
             )
         if from_version == ARTIFACT_SCHEMA_VERSION:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_artifacts_author_name "
+                    "ON artifacts(author_name COLLATE NOCASE)"
+                )
+                connection.execute(
+                    "DROP TRIGGER IF EXISTS artifacts_fts_update_delete"
+                )
+                connection.execute(_ARTIFACTS_FTS_UPDATE_DELETE_TRIGGER)
+            except BaseException:
+                connection.rollback()
+                raise
+            else:
+                connection.commit()
             return MigrationResult(
                 from_version=from_version,
                 to_version=from_version,
@@ -1028,6 +1050,14 @@ def migrate_artifact_db(settings: Settings) -> MigrationResult:
                     "AND memory_id IS NOT NULL AND memory_path IS NOT NULL"
                 )
                 connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_artifacts_author_name "
+                    "ON artifacts(author_name COLLATE NOCASE)"
+                )
+                connection.execute(
+                    "DROP TRIGGER IF EXISTS artifacts_fts_update_delete"
+                )
+                connection.execute(_ARTIFACTS_FTS_UPDATE_DELETE_TRIGGER)
+                connection.execute(
                     "INSERT INTO artifact_schema_migrations VALUES (?, ?, ?)",
                     (7, datetime.now(timezone.utc).isoformat(), __version__),
                 )
@@ -1078,6 +1108,46 @@ def artifact_database_status(settings: Settings) -> ArtifactDatabaseStatus:
     with connect_artifact_db(path, read_only=True) as connection:
         version = _migration_version(connection)
         integrity = str(connection.execute("PRAGMA quick_check").fetchone()[0])
+        if integrity == "ok":
+            fts_exists = connection.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'artifacts_fts_docsize'"
+            ).fetchone()
+            artifacts_exists = connection.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'artifacts'"
+            ).fetchone()
+            if fts_exists and artifacts_exists:
+                try:
+                    active_rows = int(
+                        connection.execute(
+                            "SELECT count(*) FROM artifacts "
+                            "WHERE deleted_at IS NULL AND redacted_at IS NULL"
+                        ).fetchone()[0]
+                    )
+                    fts_rows = int(
+                        connection.execute(
+                            "SELECT count(*) FROM artifacts_fts_docsize"
+                        ).fetchone()[0]
+                    )
+                    if fts_rows != active_rows:
+                        integrity = (
+                            f"fts_corrupt:docsize={fts_rows},active={active_rows}"
+                        )
+                    else:
+                        stale_fts_rows = int(
+                            connection.execute(
+                                "SELECT count(*) FROM artifacts_fts_docsize "
+                                "WHERE id NOT IN ("
+                                "    SELECT rowid FROM artifacts "
+                                "    WHERE deleted_at IS NULL AND redacted_at IS NULL"
+                                ")"
+                            ).fetchone()[0]
+                        )
+                        if stale_fts_rows > 0:
+                            integrity = f"fts_corrupt:stale_docsize={stale_fts_rows}"
+                except sqlite3.DatabaseError as exc:
+                    integrity = f"fts_corrupt:{exc}"
         counter = 0
         metadata_exists = connection.execute(
             "SELECT 1 FROM sqlite_master "
@@ -1098,3 +1168,34 @@ def artifact_database_status(settings: Settings) -> ArtifactDatabaseStatus:
         change_counter=counter,
         byte_count=path.stat().st_size,
     )
+
+
+def rebuild_artifact_fts(settings: Settings) -> dict[str, object]:
+    """Rebuild artifacts_fts from canonical active artifact rows."""
+    path = settings.artifact_db.expanduser()
+    if not path.is_file():
+        raise FileNotFoundError("Artifact database is not available.")
+    before = artifact_database_status(settings)
+    with connect_artifact_db(path, read_only=False) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute(
+                "INSERT INTO artifacts_fts(artifacts_fts) VALUES('delete-all')"
+            )
+            connection.execute(
+                "INSERT INTO artifacts_fts(rowid, title, author_name, text_content, external_id) "
+                "SELECT rowid, title, author_name, text_content, external_id "
+                "FROM artifacts WHERE deleted_at IS NULL AND redacted_at IS NULL"
+            )
+        except BaseException:
+            connection.rollback()
+            raise
+        else:
+            connection.commit()
+    after = artifact_database_status(settings)
+    return {
+        "path": str(path),
+        "before_integrity": before.integrity,
+        "after_integrity": after.integrity,
+        "ok": after.integrity == "ok",
+    }

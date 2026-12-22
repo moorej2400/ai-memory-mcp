@@ -11,7 +11,6 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from copy import deepcopy
 from datetime import datetime, timezone
 
 import pytest
@@ -24,7 +23,7 @@ from ai_memory_mcp.recall_worker import (
     _close_pools, _pool_for, _WarmWorker, _stop_subprocess,
     recall_in_worker_async, WorkerCancelled, WorkerDeadlineExceeded,
 )
-from ai_memory_mcp.retrieval import RetrievalEngine, merge_artifact_evidence
+from ai_memory_mcp.retrieval import merge_artifact_evidence
 from ai_memory_mcp.server import create_server
 from ai_memory_mcp.service import MemoryService
 from ai_memory_mcp.text import fts_expressions, tokenize
@@ -38,25 +37,10 @@ def _hit(identity, text, score, ranks, *, segment="tail"):
     )
 
 
-def test_graph_prefix_cannot_replace_a_matching_passage(artifact_settings):
-    engine = object.__new__(RetrievalEngine)
-    engine.settings = artifact_settings
-    lexical = _hit("manual", "The recovery marker is ORBIT-721.", .4, {"lexical": 1})
-    semantic = _hit("manual", lexical.text, .8, {"semantic": 1})
-    graph = _hit("manual", "General introduction.", 1.0, {"graph": 1}, segment="first")
-    for rankings in (
-        {"lexical": [lexical], "semantic": [semantic], "graph": [graph]},
-        {"graph": [graph], "semantic": [semantic], "lexical": [lexical]},
-    ):
-        result = engine._fuse(deepcopy(rankings))[0]
-        assert result.segment_id == "tail"
-        assert "ORBIT-721" in result.text
-
-
-def test_raw_lead_cannot_reverse_markdown_answer_ranking(artifact_settings):
+def test_raw_lead_cannot_reverse_the_note_order(artifact_settings):
     correct = _hit("correct", "The recovery marker is ORBIT-721.", .31, {"lexical": 1, "semantic": 2})
     unrelated = _hit("unrelated", "Storage overview.", .10, {"lexical": 2, "semantic": 1, "graph": 1})
-    packet = EvidencePacket("ORBIT-721 recovery", "answered", [correct, unrelated], {}, {})
+    packet = EvidencePacket("ORBIT-721 recovery", [correct, unrelated], {}, {}, True)
     raw = ArtifactSearchHit(
         artifact_id="art_" + "a" * 32, artifact_uri="artifact://message/art_" + "a" * 32,
         entity="message", source="synthetic", source_instance="sample",
@@ -67,7 +51,27 @@ def test_raw_lead_cannot_reverse_markdown_answer_ranking(artifact_settings):
         now=datetime.now(timezone.utc), limit=1,
     )
     assert result.results[0].memory_id == "correct"
-    assert result.answer_status == "answered"
+
+
+def test_a_message_that_fits_better_than_each_note_comes_second(artifact_settings):
+    notes = [_hit(f"bay-{n}", f"The spare mixer in bay {n}.", .9 - n / 10, {"lexical": n}) for n in range(1, 6)]
+
+    def merged(text: str) -> list[str]:
+        raw = ArtifactSearchHit(
+            artifact_id="art_" + "a" * 32, artifact_uri="artifact://message/art_" + "a" * 32,
+            entity="message", source="synthetic", source_instance="sample", text=text, score=.9,
+        )
+        packet = EvidencePacket("spare key bakery", notes, {}, {}, True)
+        result = merge_artifact_evidence(
+            packet.query, packet, [raw], settings=artifact_settings,
+            now=datetime.now(timezone.utc), limit=5,
+        )
+        return [hit.memory_id[:5] for hit in result.results]
+
+    assert merged("The spare key for the bakery is with Robin.") == [
+        "bay-1", "art_a", "bay-2", "bay-3", "bay-4"
+    ]
+    assert merged("Where is the spare part?") == ["bay-1", "bay-2", "bay-3", "bay-4", "bay-5"]
 
 
 def test_fts_preserves_every_accepted_query_term():
@@ -124,24 +128,21 @@ def test_missing_providers_fail_in_the_real_worker(artifact_settings, scope):
     assert "artifact_unavailable" in response.reason_codes
 
 
-def test_both_versions_keep_flat_structured_output(benchmark_settings):
+def test_the_structured_output_is_flat(benchmark_settings):
     service = MemoryService(benchmark_settings)
     assert service.sync().ok
     server = create_server(benchmark_settings)
-    async def call(version):
+    async def call():
         return await server._tool_manager.call_tool(
-            "memory_recall", {"query": "ALPHA-142", "response_version": version},
-            convert_result=True,
+            "memory_recall", {"query": "ALPHA-142"}, convert_result=True,
         )
     try:
-        old = asyncio.run(call("1"))[1]
-        new = asyncio.run(call("2"))[1]
+        output = asyncio.run(call())[1]
     finally:
         _close_pools()
-    assert old["status"] == "answered"
-    assert new["execution"] == "complete"
-    assert "result" not in old and "result" not in new
-    assert "_execution_state" not in old
+    assert output["execution"] == "complete"
+    assert "result" not in output
+    assert "_execution_state" not in output
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -184,7 +185,7 @@ def test_recall_does_not_queue_behind_the_default_async_executor(benchmark_setti
             response = await asyncio.wait_for(
                 recall_in_worker_async(benchmark_settings, {"query": "ALPHA-142"}), 4
             )
-            assert response.status == "answered"
+            assert response.evidence
         finally:
             gate.set()
             await blocked
@@ -221,9 +222,12 @@ def test_production_pool_stop_releases_the_sqlite_snapshot_and_lease(benchmark_s
     process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     pool.available.put(_WarmWorker(process))
-    from ai_memory_mcp.recall_worker import RecallWorkerEnvelope, _serialize_settings
+    from ai_memory_mcp.recall_worker import (
+        RESPONSE_SCHEMA_VERSION, RecallWorkerEnvelope, _serialize_settings,
+    )
     payload = RecallWorkerEnvelope(settings=_serialize_settings(settings),
-                                   arguments={"query": "release snapshot"}).model_dump_json().encode()
+                                   arguments={"query": "release snapshot"},
+                                   response_schema_version=RESPONSE_SCHEMA_VERSION).model_dump_json().encode()
     event = threading.Event()
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:

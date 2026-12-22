@@ -42,6 +42,42 @@ Do not change the frozen cases during retrieval performance work.
 Do not change the frozen fixtures during retrieval performance work.
 The benchmark lock detects a contract change.
 
+## Run the retrieval evaluation gate
+
+The graded retrieval evaluation is the regression gate for ranking work.
+It has 568 graded queries with a fixed dev and holdout split.
+It compares the production recall pipeline with a plain BM25 baseline.
+
+Run the gate:
+
+```bash
+./.venv/bin/ai-memory-retrieval-eval
+```
+
+On Windows, run this command:
+
+```powershell
+.\.venv\Scripts\ai-memory-retrieval-eval.exe
+```
+
+The command exits with 1 when the gate fails.
+The gate fails when restricted content or out-of-scope content leaks.
+The gate also fails when a superseded note comes before its active note.
+A headline metric that falls more than 0.02 below the baseline also fails the gate.
+These rules apply to each configuration.
+
+The retrieval evaluation guide lists the current gate result of each configuration.
+
+With `--reranker gte`, the gate also compares production with the BM25 baseline.
+Without a reranker, the report shows the BM25 comparison, but the comparison does not fail the gate.
+Each configuration has its own baseline file in `benchmarks/eval/`.
+
+Tune ranking with the dev split only.
+Do not change the cases or fixtures during ranking work.
+The `ai-memory-eval` command is a smoke test for masking and mutation workflows.
+It is not the retrieval gate.
+See the [retrieval evaluation guide](../benchmarks/eval/README.md).
+
 ## Run the mixed real-world benchmark
 
 Run the standard synthetic workload:

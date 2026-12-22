@@ -18,14 +18,15 @@ from pathlib import Path
 
 from .audit import file_lock
 from .config import Settings
-from .models import SyncJobResponse, SyncResponse
-from .platform_paths import subprocess_python
+from .constants import SYNC_TIMEOUT_SECONDS as _DEFAULT_DEADLINE_SECONDS
+from .models import SyncJobResponse
+from .platform_paths import pid_is_running, subprocess_python
 from .recall_worker import _deserialize_settings, _serialize_settings
 from .service import MemoryService
 
 _SCHEMA = "ai-memory/sync-job@1"
 _LOCK_SECONDS = 5.0
-_DEFAULT_DEADLINE_SECONDS = 1800.0
+_STDIN_ENVELOPE = "-"
 
 
 def _now() -> str:
@@ -36,52 +37,61 @@ def _paths(settings: Settings) -> tuple[Path, Path]:
     return settings.state_dir / "sync-job.lock", settings.state_dir / "sync-jobs.jsonl"
 
 
+def _parse_record(raw_line: bytes) -> dict:
+    record = json.loads(raw_line)
+    if not isinstance(record, dict) or record.get("schema") != _SCHEMA:
+        raise ValueError("Unknown sync job schema")
+    SyncJobResponse.model_validate(record["job"])
+    return record
+
+
 def _read(journal: Path) -> dict | None:
     if not journal.exists():
         return None
-    # A torn or unknown record is an error, not permission to start another sync.
     with journal.open("rb") as handle:
         lines = handle.readlines()
-    if not lines or not lines[-1].endswith(b"\n"):
-        raise RuntimeError("The sync job journal is incomplete.")
+    if not lines:
+        return None
+    # Drop an incomplete trailing line caused by a crash mid-append.
+    if not lines[-1].endswith(b"\n"):
+        lines = lines[:-1]
+    else:
+        try:
+            return _parse_record(lines[-1])
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            # Also tolerate a truncated tail even if a newline followed it.
+            lines = lines[:-1]
+        except (KeyError, ValueError, TypeError) as exc:
+            raise RuntimeError("The sync job journal is invalid.") from exc
+    while lines and not lines[-1].strip():
+        lines = lines[:-1]
+    if not lines:
+        return None
     try:
-        record = json.loads(lines[-1])
-        if record["schema"] != _SCHEMA:
-            raise ValueError("Unknown sync job schema")
-        SyncJobResponse.model_validate(record["job"])
-        return record
-    except (KeyError, ValueError, TypeError) as exc:
+        return _parse_record(lines[-1])
+    except (UnicodeDecodeError, KeyError, ValueError, TypeError) as exc:
         raise RuntimeError("The sync job journal is invalid.") from exc
 
 
 def _append(journal: Path, record: dict) -> None:
     journal.parent.mkdir(parents=True, exist_ok=True)
+    prefix = b""
+    if journal.exists() and journal.stat().st_size > 0:
+        with journal.open("rb") as check:
+            check.seek(-1, os.SEEK_END)
+            if check.read(1) != b"\n":
+                # Separate a new complete record from a torn trailing fragment.
+                prefix = b"\n"
     with journal.open("ab") as handle:
-        handle.write((json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"))
+        handle.write(prefix + (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"))
         handle.flush()
         os.fsync(handle.fileno())
 
 
 def _alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
-        finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    # The shared probe never sends a signal on Windows, where os.kill stops
+    # the target process.
+    return pid_is_running(pid)
 
 
 def _reconcile(journal: Path, record: dict | None) -> dict | None:
@@ -109,10 +119,18 @@ def sync_job_status(settings: Settings, job_id: str | None = None) -> SyncJobRes
     with file_lock(lock, _LOCK_SECONDS):
         record = _reconcile(journal, _read(journal))
         if job_id is not None and record is not None and record["job"]["job_id"] != job_id:
-            with journal.open("r", encoding="utf-8") as handle:
-                for line in handle:
-                    candidate = json.loads(line)
-                    if candidate["job"]["job_id"] == job_id:
+            with journal.open("rb") as handle:
+                raw_lines = handle.readlines()
+            if raw_lines and not raw_lines[-1].endswith(b"\n"):
+                raw_lines = raw_lines[:-1]
+            for raw_line in raw_lines:
+                if not raw_line.strip():
+                    continue
+                try:
+                    candidate = _parse_record(raw_line)
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if candidate["job"]["job_id"] == job_id:
                         record = candidate
             if record["job"]["job_id"] != job_id:
                 return None
@@ -128,27 +146,30 @@ def enqueue_sync(settings: Settings) -> SyncJobResponse:
                 record = {**record, "job": {**record["job"], "pending_refresh": True}}
                 _append(journal, record)
             return SyncJobResponse.model_validate({**record["job"], "coalesced": True})
-        seconds = float(os.getenv("AI_MEMORY_MCP_SYNC_TIMEOUT_SECONDS", str(_DEFAULT_DEADLINE_SECONDS)))
-        if not 1 <= seconds <= 86400:
-            raise ValueError("The sync deadline must be from 1 through 86400 seconds.")
+        seconds = _DEFAULT_DEADLINE_SECONDS
         job_id = uuid.uuid4().hex
         deadline = time.time() + seconds
         job = SyncJobResponse(job_id=job_id, state="queued", stage="waiting-for-worker", queued_at=_now(), deadline_at=datetime.fromtimestamp(deadline, timezone.utc).isoformat())
         record = {"schema": _SCHEMA, "job": job.model_dump(mode="json"), "queued_epoch": time.time(), "deadline_epoch": deadline, "pid": 0}
         # Store the exact settings at admission. A later server process can have
         # different environment variables, so the child must not reload .env.
-        envelope = settings.state_dir / f"sync-job-{job_id}.json"
-        # Settings carry local paths, not credentials. Restrict the envelope
-        # anyway because paths can disclose the layout of a private vault.
-        descriptor = os.open(envelope, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(_serialize_settings(settings), handle)
+        serialized_settings = json.dumps(
+            _serialize_settings(settings),
+            separators=(",", ":"),
+        ).encode("utf-8")
         _append(journal, record)
         python, environment = subprocess_python()
-        command = [python, "-m", "ai_memory_mcp.sync_worker", str(envelope), job_id]
+        command = [python, "-m", "ai_memory_mcp.sync_worker", _STDIN_ENVELOPE, job_id]
         options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if os.name == "nt" else {"start_new_session": True})
         try:
-            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, close_fds=True, **options)
+            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, close_fds=True, **options)
+            stdin = getattr(child, "stdin", None)
+            if stdin is not None:
+                try:
+                    stdin.write(serialized_settings)
+                    stdin.flush()
+                finally:
+                    stdin.close()
         except OSError as exc:
             failed = {**record, "job": {**record["job"], "state": "failed", "stage": "launch", "finished_at": _now(), "error": f"The sync worker did not start: {type(exc).__name__}."}}
             _append(journal, failed)
@@ -174,10 +195,15 @@ def _transition(settings: Settings, job_id: str, **changes: object) -> bool:
         return True
 
 
-def _run(envelope: Path, job_id: str) -> None:
+def _run(envelope: Path | Settings | str, job_id: str) -> None:
     if len(job_id) != 32 or any(c not in "0123456789abcdef" for c in job_id):
         raise ValueError("Invalid sync job identifier")
-    settings = _deserialize_settings(json.loads(envelope.read_text(encoding="utf-8")))
+    if isinstance(envelope, Settings):
+        settings = envelope
+    elif str(envelope) == _STDIN_ENVELOPE:
+        settings = _deserialize_settings(json.loads(sys.stdin.read()))
+    else:
+        settings = _deserialize_settings(json.loads(Path(envelope).read_text(encoding="utf-8")))
     lock, journal = _paths(settings)
     with file_lock(lock, _LOCK_SECONDS):
         record = _read(journal)
@@ -198,7 +224,11 @@ def _run(envelope: Path, job_id: str) -> None:
     threading.Thread(target=enforce_deadline, daemon=True, name="sync-deadline").start()
     try:
         while True:
-            result = MemoryService(settings).sync()
+            service = MemoryService(settings)
+            try:
+                result = service.sync(synchronous_compaction=True)
+            except TypeError:
+                result = service.sync()
             lock, journal = _paths(settings)
             with file_lock(lock, _LOCK_SECONDS):
                 latest = _read(journal)

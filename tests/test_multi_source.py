@@ -6,7 +6,6 @@ import sqlite3
 from pathlib import Path
 
 from ai_memory_mcp.config import MemorySource, Settings
-from ai_memory_mcp.memory_graph import MemoryGraph
 from ai_memory_mcp.index import MemoryIndex, build_index, current_index_path
 from ai_memory_mcp.models import ScopeFilter
 from ai_memory_mcp.retrieval import RetrievalEngine
@@ -81,8 +80,7 @@ def test_recall_searches_primary_and_retrieval_only_sources(
     assert result["documents"] == 2
     assert result["parse_errors"] == []
     assert before == after
-    assert response.status == "answered"
-    assert response.citations[0].source_id == "archive"
+    assert response.evidence[0].source_id == "archive"
     assert response.citations[0].path == "archive/Notes/Shared.md"
 
 
@@ -150,7 +148,6 @@ def test_settings_load_named_retrieval_sources(
     archive = tmp_path / "archive"
     reference = tmp_path / "reference"
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(core))
-    monkeypatch.setenv("AI_MEMORY_PRIMARY_SOURCE_ID", "core")
     monkeypatch.setenv(
         "AI_MEMORY_RETRIEVAL_SOURCES",
         json.dumps(
@@ -160,7 +157,6 @@ def test_settings_load_named_retrieval_sources(
             }
         ),
     )
-    monkeypatch.setenv("AI_MEMORY_PERSONAL_DIR", "")
 
     settings = Settings.from_env()
 
@@ -361,66 +357,3 @@ def test_graph_traversal_cannot_cross_a_scoped_source(tmp_path: Path) -> None:
     assert neighbors["declared_related"] == []
     assert relationship_path["found"] is False
     assert relationship_path["path"] == []
-
-
-def test_weighted_multi_hop_decay_applies_once_per_edge(tmp_path: Path) -> None:
-    graph_path = tmp_path / "weighted-graph.json"
-    graph_path.write_text(
-        json.dumps(
-            {
-                "graph": {},
-                "nodes": [
-                    {"id": "a", "label": "A", "source_file": "core/A.md"},
-                    {"id": "x", "label": "Scope node"},
-                    {"id": "b", "label": "B", "source_file": "core/B.md"},
-                    {"id": "c", "label": "C", "source_file": "core/C.md"},
-                ],
-                "links": [
-                    {"source": "a", "target": "x", "confidence": "high"},
-                    {"source": "x", "target": "b", "confidence": "high"},
-                    {"source": "a", "target": "c", "confidence": "low"},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    adapter = MemoryGraph(graph_path, source_ids=("core",))
-
-    ranked = adapter.rank("", ["core/A.md"], limit=4, max_depth=2)
-
-    assert ranked.index("core/B.md") < ranked.index("core/C.md")
-
-
-def test_weighted_traversal_replaces_a_weaker_path_found_first(
-    tmp_path: Path,
-) -> None:
-    graph_path = tmp_path / "weighted-relaxation.json"
-    graph_path.write_text(
-        json.dumps(
-            {
-                "graph": {},
-                "nodes": [
-                    {"id": "a", "label": "A", "source_file": "core/A.md"},
-                    {"id": "x", "label": "X"},
-                    {"id": "y", "label": "Y"},
-                    {"id": "u", "label": "U"},
-                    {"id": "z", "label": "Z", "source_file": "core/Z.md"},
-                    {"id": "w", "label": "W", "source_file": "core/W.md"},
-                ],
-                "links": [
-                    {"source": "a", "target": "x", "confidence": "low"},
-                    {"source": "a", "target": "y", "confidence": "high"},
-                    {"source": "y", "target": "x", "confidence": "high"},
-                    {"source": "x", "target": "z", "confidence": "high"},
-                    {"source": "a", "target": "u", "confidence": "high"},
-                    {"source": "u", "target": "w", "confidence": "low"},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    adapter = MemoryGraph(graph_path, source_ids=("core",))
-
-    ranked = adapter.rank("", ["core/A.md"], limit=6, max_depth=3)
-
-    assert ranked.index("core/Z.md") < ranked.index("core/W.md")

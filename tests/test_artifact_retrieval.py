@@ -67,7 +67,7 @@ def _raw_batch(
     )
 
 
-def test_raw_paraphrase_is_a_lead_not_an_answer(
+def test_a_raw_paraphrase_has_the_raw_warning(
     artifact_settings: Settings,
 ) -> None:
     ArtifactStore(artifact_settings).apply_batch(
@@ -79,19 +79,17 @@ def test_raw_paraphrase_is_a_lead_not_an_answer(
         "How do we change the credential?",
         source_label="chat-source",
     )
-    assert response.status == "no_answer"
     assert response.evidence
     assert response.evidence[0].evidence_class == "raw"
     assert any("Raw artifact" in warning for warning in response.warnings)
 
 
-def test_exact_raw_phrase_can_answer(artifact_settings: Settings) -> None:
+def test_an_exact_raw_phrase_leads(artifact_settings: Settings) -> None:
     ArtifactStore(artifact_settings).apply_batch(_raw_batch())
     response = MemoryService(artifact_settings).recall(
         '"Use the documented rotation procedure."',
         source_label="chat-source",
     )
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "raw"
     assert response.citations[0].path.startswith("artifact://")
     assert any("Raw artifact" in warning for warning in response.warnings)
@@ -128,6 +126,7 @@ def test_artifact_producers_receive_independent_fusion_ranks(
             source="chat-source",
             source_instance="workspace",
             evidence_class="burst",
+            text="Synthetic burst passage with sufficient length for vector fusion ranking.",
             score=1.0,
         ),
     ]
@@ -157,6 +156,7 @@ def test_artifact_producer_agreement_adds_both_fusion_votes(
         "entity": "message",
         "source": "chat-source",
         "source_instance": "workspace",
+        "text": "Synthetic artifact passage with sufficient length for producer agreement.",
         "score": 1.0,
     }
     raw = ArtifactSearchHit(
@@ -177,7 +177,9 @@ def test_artifact_producer_agreement_adds_both_fusion_votes(
 
     hit = packet.results[0]
     assert hit.ranks == {"artifact-fts": 1, "artifact-vector": 1}
-    assert hit.score >= (2.0 / (artifact_settings.rrf_k + 1))
+    from ai_memory_mcp import constants
+    assert hit.score > (1.0 / (constants.RRF_K + 1))
+    assert hit.score < (2.0 / (constants.RRF_K + 1))  # Correlated producers are not two full votes.
 
 
 def test_empty_exact_candidate_does_not_answer_from_a_burst(
@@ -190,7 +192,7 @@ def test_empty_exact_candidate_does_not_answer_from_a_burst(
         source="chat-source",
         source_instance="workspace",
         evidence_class="burst",
-        text="Unrelated content.",
+        text="Unrelated content from another conversation.",
         score=1.0,
     )
 
@@ -203,11 +205,10 @@ def test_empty_exact_candidate_does_not_answer_from_a_burst(
         limit=10,
     )
 
-    assert packet.answer_status == "no_answer"
     assert packet.results[0].reasons == []
 
 
-def test_exact_raw_phrase_after_five_thousand_characters_can_answer(
+def test_an_exact_raw_phrase_after_five_thousand_characters_is_shown(
     artifact_settings: Settings,
 ) -> None:
     phrase = "late exact evidence marker"
@@ -220,7 +221,6 @@ def test_exact_raw_phrase_after_five_thousand_characters_can_answer(
         source_label="chat-source",
     )
 
-    assert response.status == "answered"
     assert phrase in response.evidence[0].text
     assert len(response.evidence[0].text) <= 5000
 
@@ -234,7 +234,6 @@ def test_artifact_recall_works_without_a_markdown_index(
         '"Use the documented rotation procedure."',
         source_label="chat-source",
     )
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "raw"
     assert not artifact_settings.pointer_path.exists()
 
@@ -248,7 +247,6 @@ def test_exact_artifact_uri_routes_to_the_focus(
         artifact_id("chat-source", "workspace", "message", "message-1"),
     )
     response = MemoryService(artifact_settings).recall(reference)
-    assert response.status == "answered"
     assert response.intent == "exact"
     assert response.citations[0].path == reference
 
@@ -263,7 +261,6 @@ def test_exact_artifact_uri_enforces_artifact_scope(
     )
     response = MemoryService(artifact_settings).recall(reference, source_label="different-source")
     assert response.evidence == []
-    assert response.status == "no_answer"
     assert response._execution_state.execution == "complete"
 
 
@@ -320,7 +317,6 @@ def test_old_exact_external_identifier_can_answer(
         "old-message",
         source_label="chat-source",
     )
-    assert response.status == "answered"
     assert response.evidence[0].reasons == ["exact identifier"]
 
 
@@ -352,7 +348,6 @@ def test_exact_alias_identifier_short_circuits_hybrid_search(
         artifact_kind="meeting",
     )
 
-    assert response.status == "answered"
     assert response.intent == "exact"
     assert response.evidence[0].artifact_uri is not None
     assert response.evidence[0].artifact_uri.startswith("artifact://meeting/")
@@ -377,7 +372,6 @@ def test_namespaced_external_identifier_answers_by_provider_id(
         artifact_kind="recording",
     )
 
-    assert response.status == "answered"
     assert response.intent == "exact"
     assert response.evidence[0].artifact_uri is not None
     assert response.evidence[0].artifact_uri.startswith("artifact://recording/")
@@ -395,7 +389,6 @@ def test_markdown_recall_works_when_artifact_database_is_missing(
         artifact_backup_dir=tmp_path / "missing" / "backups",
     )
     response = MemoryService(settings).recall("ALPHA-142", limit=1)
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "distilled"
     assert not settings.artifact_db.exists()
 
@@ -427,9 +420,8 @@ def test_markdown_recall_works_when_artifact_database_path_is_rejected(
     markdown = service.recall("ALPHA-142", limit=1)
     artifact = service.recall("ALPHA-142", source_label="chat-source", limit=1)
 
-    assert markdown.status == "answered"
     assert markdown.evidence[0].evidence_class == "distilled"
-    assert artifact.status == "no_answer"
+    assert artifact.evidence == []
     assert artifact.warnings == [
         "Artifact database is not available for this filter."
     ]
@@ -455,7 +447,6 @@ def test_raw_recall_survives_artifact_semantic_provider_failure(
         limit=1,
     )
 
-    assert response.status == "answered"
     assert response.evidence[0].evidence_class == "raw"
     assert "Artifact semantic index is not available" in response.warnings[-1]
 
@@ -478,13 +469,12 @@ def test_markdown_recall_survives_raw_artifact_search_failure(
     markdown = service.recall("ALPHA-142", limit=1)
     artifact = service.recall("ALPHA-142", source_label="chat-source", limit=1)
 
-    assert markdown.status == "answered"
     assert markdown.evidence[0].evidence_class == "distilled"
-    assert "Artifact database is not available." in markdown.warnings
-    assert artifact.status == "no_answer"
-    assert artifact.warnings == [
-        "Artifact database is not available for this filter."
-    ]
+    assert any("corrupt" in warning.lower() for warning in markdown.warnings)
+    assert "artifact_fts_corrupt" in markdown._execution_state.reason_codes
+    assert any("corrupt" in warning.lower() for warning in artifact.warnings)
+    assert "artifact_fts_corrupt" in artifact._execution_state.reason_codes
+    assert "artifact_vector" in artifact._execution_state.completed_providers
 
 
 def test_distilled_note_outranks_stale_raw_paraphrase(
@@ -549,7 +539,6 @@ def test_artifact_no_hit_audit_hashes_the_query(
         sensitive_marker,
         source_label="chat-source",
     )
-    assert response.status == "no_answer"
     record = json.loads(
         (settings.resolved_log_dir / "retrieval.jsonl")
         .read_text(encoding="utf-8")
@@ -580,7 +569,6 @@ def test_artifact_failure_audit_hashes_the_query(
         sensitive_marker,
         source_label="chat-source",
     )
-    assert response.status == "no_answer"
     assert response.warnings == [
         "Artifact database is not available for this filter."
     ]
@@ -612,3 +600,159 @@ def test_status_and_ordered_read_include_artifact_state(
     read = service.artifact_read(reference, include_payload=True)
     assert read.focus == reference
     assert read.records[0].text == "Use the documented rotation procedure."
+
+
+def test_artifact_read_include_payload_masks_dict_secrets_by_default(
+    artifact_settings: Settings,
+) -> None:
+    secret_pw = "Tr0ub4" + "dor99xk"
+    basic_val = "Basic " + "dXNlcjpwYXNzd29yZA"
+    batch = _raw_batch(
+        batch_id="batch-payload-secret",
+        external_id="message-payload-secret",
+        text="Deployment metadata",
+    )
+    batch.events[0].payload.source_payload = {
+        "password": secret_pw,
+        "headers": {"Authorization": basic_val},
+        "plain_word": "winter",
+    }
+    ArtifactStore(artifact_settings).apply_batch(batch)
+    service = MemoryService(artifact_settings)
+    reference = artifact_uri(
+        "message",
+        artifact_id("chat-source", "workspace", "message", "message-payload-secret"),
+    )
+
+    masked = service.artifact_read(reference, include_payload=True)
+    payload_json = masked.model_dump_json()
+    assert secret_pw not in payload_json
+    assert "dXNlcjpwYXNzd29yZA" not in payload_json
+    assert "[REDACTED_SECRET]" in payload_json
+    assert "winter" in payload_json
+
+    revealed = service.artifact_read(
+        reference, include_payload=True, include_secrets=True
+    )
+    revealed_json = revealed.model_dump_json()
+    assert secret_pw in revealed_json
+    assert "dXNlcjpwYXNzd29yZA" in revealed_json
+
+
+def test_historical_instructions_survive_vector_distractors(artifact_settings):
+    """A strong lexical match must not lose to a page of weak vector matches."""
+    from ai_memory_mcp.models import EvidencePacket, SearchHit
+
+    target = ArtifactSearchHit(
+        artifact_id="instructions", artifact_uri="artifact://message/instructions",
+        entity="message", source="chat-source", source_instance="workspace",
+        author_name="Morgan, Casey", text="Dashboard local setup: use the emulator and bootstrap your identity.",
+        score=0.98,
+    )
+    distractors = [ArtifactSearchHit(
+        artifact_id=f"noise-{i}", artifact_uri=f"artifact://message/noise-{i}",
+        entity="message", source="chat-source", source_instance="workspace",
+        text="A local service is running.", evidence_class="burst", score=0.9,
+    ) for i in range(64)]
+    summaries = EvidencePacket(query="", plan={}, diagnostics={}, results=[
+        SearchHit(memory_id="generic", source_id="core", path="generic.md", title="Local setup",
+                  heading="", text="Generic setup for another application", score=0.9)
+    ])
+    result = merge_artifact_evidence(
+        "Casey dashboard local setup", summaries, [target, *distractors],
+        settings=artifact_settings, now=datetime.now(timezone.utc), limit=8,
+    )
+    # Markdown reported no answer and the generic note covers only half of
+    # the query, so the message that covers all of it leads.
+    assert result.results[0].memory_id == "instructions"
+    assert "generic" in [hit.memory_id for hit in result.results]
+    raw_results = [hit for hit in result.results if hit.evidence_class != "distilled"]
+    assert raw_results[0].memory_id == "instructions"
+    assert raw_results[0].author_name == "Morgan, Casey"
+
+
+def test_author_scope_reaches_recall_and_exact_lookup(artifact_settings):
+    from ai_memory_mcp.artifacts.models import ArtifactActor
+    store = ArtifactStore(artifact_settings)
+    for i, name in enumerate(["Morgan, Casey", "Lee, Taylor"]):
+        batch = _raw_batch(batch_id=f"author-{i}", external_id=f"author-message-{i}", text="Dashboard emulator setup instructions.")
+        batch.events[0].payload.author = ArtifactActor(name=name)
+        store.apply_batch(batch)
+    service = MemoryService(artifact_settings)
+    assert service.sync().ok
+    result = service.recall("dashboard emulator", author_name="morgan, casey", artifact_kind="message")
+    assert result.evidence
+    assert all(x.author_name == "Morgan, Casey" for x in result.evidence)
+    exact = service.recall(result.evidence[0].artifact_uri, author_name="Lee, Taylor")
+    assert not exact.evidence
+    # The status shows the provider. A recall does not repeat it as a warning.
+    assert not any("hashed" in w for w in result.warnings)
+    status = service.status(include_quality=False)
+    assert status.artifact_vector.embedding_provider == "hashed"
+
+
+def test_conversation_filter_applies_before_lexical_limit(artifact_settings):
+    from ai_memory_mcp.artifacts.models import ArtifactReference
+    store = ArtifactStore(artifact_settings)
+    for i in range(2):
+        store.apply_batch(_raw_batch(batch_id=f"parent-{i}", external_id=f"chat-{i}", entity="conversation"))
+        batch = _raw_batch(batch_id=f"child-{i}", external_id=f"child-{i}", text="Dashboard emulator setup instructions.")
+        batch.events[0].parent = ArtifactReference(entity="conversation", external_id=f"chat-{i}")
+        store.apply_batch(batch)
+    service = MemoryService(artifact_settings)
+    assert service.sync().ok
+    parent = artifact_uri("conversation", artifact_id("chat-source", "workspace", "conversation", "chat-0"))
+    result = service.recall("dashboard emulator", conversation=parent)
+    assert result.evidence
+    assert all(x.parent_artifact_uri == parent for x in result.evidence)
+
+
+def test_worker_preserves_sender_filter(artifact_settings):
+    from ai_memory_mcp.artifacts.models import ArtifactActor
+    from ai_memory_mcp.recall_worker import recall_in_worker, _close_pools
+    batch = _raw_batch(text="Dashboard local emulator setup.")
+    batch.events[0].payload.author = ArtifactActor(name="Morgan, Casey")
+    ArtifactStore(artifact_settings).apply_batch(batch)
+    assert MemoryService(artifact_settings).sync().ok
+    try:
+        response = recall_in_worker(artifact_settings, {
+            "query": "dashboard local", "author_name": "Morgan, Casey", "artifact_kind": "message"
+        })
+        assert response.evidence[0].author_name == "Morgan, Casey"
+    finally:
+        _close_pools()
+
+
+def test_artifact_read_payload_masks_non_ascii_quote_and_backslash_secrets(artifact_settings):
+    umlaut_secret = "Schl\u00fcssel" + "7TanZq91"
+    quote_secret = 'Wal"rus' + "7TanZq91"
+    backslash_secret = r"Wal\rus" + "7TanZq91"
+    cases = [
+        ("umlaut-dict", {"password": umlaut_secret, "nested": {"copy": umlaut_secret}}, umlaut_secret),
+        ("quote-dict", {"password": quote_secret, "nested": {"copy": quote_secret}}, quote_secret),
+        ("quote-string", {"note": f"password: {quote_secret}"}, quote_secret),
+        ("backslash-dict", {"password": backslash_secret, "nested": {"copy": backslash_secret}}, backslash_secret),
+        ("backslash-string", {"note": f"password: {backslash_secret}"}, backslash_secret),
+    ]
+    store = ArtifactStore(artifact_settings)
+    service = MemoryService(artifact_settings)
+    for idx, (slug, source_payload, secret) in enumerate(cases):
+        batch = _raw_batch(
+            batch_id=f"payload-mask-{idx}",
+            external_id=f"payload-msg-{slug}",
+            text="Plain body text without credentials.",
+        )
+        batch.events[0].payload.source_payload = source_payload
+        store.apply_batch(batch)
+        uri = artifact_uri(
+            "message",
+            artifact_id("chat-source", "workspace", "message", f"payload-msg-{slug}"),
+        )
+        masked = service.artifact_read(uri, include_payload=True)
+        masked_payload = masked.records[0].payload["source_payload"]
+        assert secret not in str(masked_payload), f"{slug} leaked default read payload"
+        assert "[REDACTED_SECRET]" in str(masked_payload), f"{slug} missing redaction marker"
+        revealed = service.artifact_read(uri, include_payload=True, include_secrets=True)
+        assert revealed.records[0].payload["source_payload"] == source_payload
+        if "nested" in source_payload:
+            assert masked_payload["nested"]["copy"] == "[REDACTED_SECRET]"

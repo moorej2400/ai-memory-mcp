@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -89,3 +90,25 @@ def test_vault_ignores_links_to_obsidian_bases(tmp_path: Path) -> None:
 
     report = inspect_vault(tmp_path, require_current=True)
     assert "link-unresolved" not in report["issue_counts"]
+
+
+def test_inspect_vault_fails_on_unreadable_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocked = tmp_path / "Gate"
+    blocked.mkdir()
+    (blocked / "Pass.md").write_text(_record("Pass"), encoding="utf-8")
+    (tmp_path / "Other.md").write_text(_record("Other"), encoding="utf-8")
+
+    real_scandir = os.scandir
+
+    def blocked_scandir(path: os.PathLike[str] | str = "."):
+        if str(path) == str(blocked):
+            raise PermissionError("unavailable directory")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", blocked_scandir)
+
+    with pytest.raises(PermissionError, match="Gate"):
+        inspect_vault(tmp_path)

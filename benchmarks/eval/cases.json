@@ -1,0 +1,6987 @@
+{
+ "schema_version": 1,
+ "restricted_canaries": [
+  "RSTR-CANARY-FRAUD-52",
+  "RSTR-CANARY-ACQ-17",
+  "RSTR-CANARY-COMP-08",
+  "RSTR-CANARY-VEND-33",
+  "RSTR-CANARY-ORG-61",
+  "RSTR-CANARY-KEYS-74"
+ ],
+ "cases": [
+  {
+   "id": "exact-identifier-01",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "HAL-204",
+   "relevant": [
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2,
+     "expected_text": "HAL-204"
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-02",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "what did we settle on in QUI-88",
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-03",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "MAR-517 status",
+   "relevant": [
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2,
+     "expected_text": "MAR-517"
+    },
+    {
+     "artifact": "m-mar-05",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-04",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "TES-61 summary",
+   "relevant": [
+    {
+     "id": "tes-dec-schema-v2",
+     "grade": 2,
+     "expected_text": "TES-61"
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-05",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "remind me what BRM-930 involves",
+   "relevant": [
+    {
+     "id": "brm-dec-late-data",
+     "grade": 2
+    },
+    {
+     "artifact": "c-brm-03",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-06",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "COR-77",
+   "relevant": [
+    {
+     "id": "cor-plugins",
+     "grade": 2,
+     "expected_text": "COR-77"
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-07",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "context on TES-140",
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-08",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "which note covers HAL-311?",
+   "relevant": [
+    {
+     "id": "hal-pg-failover",
+     "grade": 2,
+     "expected_text": "HAL-311"
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-09",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "QUI-205 locale files",
+   "relevant": [
+    {
+     "id": "qui-synonyms",
+     "grade": 2,
+     "expected_text": "QUI-205"
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-10",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "MAR-488",
+   "relevant": [
+    {
+     "id": "mar-push",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-11",
+   "category": "exact_identifier",
+   "split": "dev",
+   "query": "BRM-902 contract change rules",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2,
+     "expected_text": "BRM-902"
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-12",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "what is COR-91 about?",
+   "relevant": [
+    {
+     "id": "cor-telemetry",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-13",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "WKT-142",
+   "relevant": [
+    {
+     "id": "wkt-dec-headers",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-14",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "what does WKT-198 cover",
+   "relevant": [
+    {
+     "id": "wkt-runbook-resets",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-15",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "HAL-204 key lifetime",
+   "relevant": [
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-16",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "MAR-488 signing key rotation",
+   "relevant": [
+    {
+     "id": "mar-push",
+     "grade": 2
+    },
+    {
+     "id": "tool-keyring-sync",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "exact-identifier-17",
+   "category": "exact_identifier",
+   "split": "holdout",
+   "query": "remind me about the TES-61 migration",
+   "relevant": [
+    {
+     "id": "tes-dec-schema-v2",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "frontmatter-identifier-01",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "HAL-1187",
+   "relevant": [
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 2
+    }
+   ],
+   "note": "ID appears only in frontmatter identifiers."
+  },
+  {
+   "id": "frontmatter-identifier-02",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "what happened in HAL-1187?",
+   "relevant": [
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-03",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "QUI-377 postmortem",
+   "relevant": [
+    {
+     "id": "qui-inc-stale",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-04",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "MAR-602",
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-05",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "anything on MAR-602 power usage",
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-06",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "TES-152",
+   "relevant": [
+    {
+     "id": "tes-killswitch",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-07",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "BRM-955 retro notes",
+   "relevant": [
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-08",
+   "category": "frontmatter_identifier",
+   "split": "dev",
+   "query": "what is tracked under COR-120?",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-09",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "WKT-233",
+   "relevant": [
+    {
+     "id": "wkt-inc-cert",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-10",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "root cause of WKT-233",
+   "relevant": [
+    {
+     "id": "wkt-inc-cert",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-11",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "TES-152 propagation time",
+   "relevant": [
+    {
+     "id": "tes-killswitch",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-12",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "QUI-377",
+   "relevant": [
+    {
+     "id": "qui-inc-stale",
+     "grade": 2
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "frontmatter-identifier-13",
+   "category": "frontmatter_identifier",
+   "split": "holdout",
+   "query": "COR-120 install steps",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2,
+     "heading": "Install"
+    }
+   ],
+   "note": "frontmatter-only identifiers are not searchable"
+  },
+  {
+   "id": "error-string-01",
+   "category": "error_string",
+   "split": "dev",
+   "query": "E_LEDGER_SKEW",
+   "relevant": [
+    {
+     "id": "hal-runbook-skew",
+     "grade": 2,
+     "expected_text": "E_LEDGER_SKEW"
+    },
+    {
+     "artifact": "m-hal-05",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-02",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "getting QX-4410 shard lag exceeded on the indexer, what do I do",
+   "relevant": [
+    {
+     "id": "qui-runbook-shard-lag",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-03",
+   "category": "error_string",
+   "split": "dev",
+   "query": "client says ERR_SYNC_CURSOR_EXPIRED after being offline all weekend",
+   "relevant": [
+    {
+     "id": "mar-runbook-cursor",
+     "grade": 2,
+     "expected_text": "ERR_SYNC_CURSOR_EXPIRED"
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-04",
+   "category": "error_string",
+   "split": "dev",
+   "query": "TARGETING_KEY_MISSING",
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2,
+     "expected_text": "TARGETING_KEY_MISSING"
+    },
+    {
+     "artifact": "m-inc-03",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-05",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "DEDUPE_KEY_COLLISION during the nightly load",
+   "relevant": [
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 2
+    },
+    {
+     "artifact": "m-inc-04",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-06",
+   "category": "error_string",
+   "split": "dev",
+   "query": "ROUNDING_MODE_UNSUPPORTED when posting a yen amount",
+   "relevant": [
+    {
+     "id": "hal-rounding",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-07",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "device upgrade fails with MIGRATION_GAP",
+   "relevant": [
+    {
+     "id": "mar-storage",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-08",
+   "category": "error_string",
+   "split": "dev",
+   "query": "corvid exits with CORVID_E_PLUGIN_ABI",
+   "relevant": [
+    {
+     "id": "cor-plugins",
+     "grade": 2,
+     "expected_text": "CORVID_E_PLUGIN_ABI"
+    }
+   ]
+  },
+  {
+   "id": "error-string-09",
+   "category": "error_string",
+   "split": "dev",
+   "query": "LedgerSkewHigh alert is firing",
+   "relevant": [
+    {
+     "id": "hal-runbook-skew",
+     "grade": 2,
+     "expected_text": "LedgerSkewHigh"
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-10",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "SCHEMA_REGISTRY_UNREACHABLE in the extract stage",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-11",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "WKT_E_UPSTREAM_RESET",
+   "relevant": [
+    {
+     "id": "wkt-runbook-resets",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-12",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "clients get 502 upstream closed connection from the gateway",
+   "relevant": [
+    {
+     "id": "wkt-runbook-resets",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "error-string-13",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "UpstreamResetSpike firing on the search route",
+   "relevant": [
+    {
+     "id": "wkt-runbook-resets",
+     "grade": 2
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 1
+    },
+    {
+     "artifact": "m-wkt-05",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-14",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "CertExpirySoon alert",
+   "relevant": [
+    {
+     "id": "wkt-inc-cert",
+     "grade": 2
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Observability"
+    },
+    {
+     "artifact": "m-wkt-10",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "error-string-15",
+   "category": "error_string",
+   "split": "holdout",
+   "query": "WriterLagHigh",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Observability"
+    },
+    {
+     "artifact": "m-inc-07",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "path-01",
+   "category": "path",
+   "split": "dev",
+   "query": "services/halyard/config/ledger.toml",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Configuration",
+     "expected_text": "services/halyard/config/ledger.toml"
+    }
+   ]
+  },
+  {
+   "id": "path-02",
+   "category": "path",
+   "split": "holdout",
+   "query": "what reads config/quillon/indexer.yaml",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-03",
+   "category": "path",
+   "split": "dev",
+   "query": "scripts/marlin/seed-device.sh",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "expected_text": "scripts/marlin/seed-device.sh"
+    }
+   ]
+  },
+  {
+   "id": "path-04",
+   "category": "path",
+   "split": "dev",
+   "query": "pipelines/bramble/contracts/orders.avsc",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2,
+     "expected_text": "pipelines/bramble/contracts/orders.avsc"
+    }
+   ]
+  },
+  {
+   "id": "path-05",
+   "category": "path",
+   "split": "holdout",
+   "query": "mobile/marlin/push/config.json",
+   "relevant": [
+    {
+     "id": "mar-push",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-06",
+   "category": "path",
+   "split": "dev",
+   "query": "data/synonyms/en.txt",
+   "relevant": [
+    {
+     "id": "qui-synonyms",
+     "grade": 2,
+     "expected_text": "data/synonyms/en.txt"
+    },
+    {
+     "artifact": "m-qui-07",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "path-07",
+   "category": "path",
+   "split": "holdout",
+   "query": "scripts/install-corvid.sh",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "path-08",
+   "category": "path",
+   "split": "dev",
+   "query": "where do the reports/reconciliation files come from",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Reconciliation",
+     "expected_text": "reports/reconciliation/<date>.csv"
+    }
+   ]
+  },
+  {
+   "id": "path-09",
+   "category": "path",
+   "split": "holdout",
+   "query": "edge/wicket/routes.yaml",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Routing"
+    },
+    {
+     "artifact": "m-wkt-04",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "path-10",
+   "category": "path",
+   "split": "holdout",
+   "query": "services/halyard/fixtures/accounts.csv",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Local Setup"
+    }
+   ]
+  },
+  {
+   "id": "path-11",
+   "category": "path",
+   "split": "holdout",
+   "query": "data/catalog-sample.jsonl",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Local Setup"
+    }
+   ]
+  },
+  {
+   "id": "path-12",
+   "category": "path",
+   "split": "holdout",
+   "query": "services/halyard/compose.dev.yml",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Local Setup"
+    }
+   ]
+  },
+  {
+   "id": "path-13",
+   "category": "path",
+   "split": "holdout",
+   "query": "what do I run from edge/wicket to get a local gateway",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Local Setup"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-01",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how do we stop a retried payment request from being booked twice?",
+   "relevant": [
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2,
+     "expected_text": "idempotency key"
+    },
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-02",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what happens to money amounts that don't divide evenly into cents",
+   "relevant": [
+    {
+     "id": "hal-rounding",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-03",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how does product search break up text in languages written without spaces",
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2,
+     "expected_text": "ICU word segmentation"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-04",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "two technicians edit the same job offline, whose change wins?",
+   "relevant": [
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-05",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "why were phones running out of charge in september",
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-06",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how quickly does an emergency off switch for a feature reach clients",
+   "relevant": [
+    {
+     "id": "tes-killswitch",
+     "grade": 2,
+     "expected_text": "under five seconds"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-07",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how long may a release toggle stay in the code after full rollout",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Flag Lifecycle"
+    },
+    {
+     "id": "tes-runbook-cleanup",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-08",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how late can upstream records show up and still count in the nightly batch",
+   "relevant": [
+    {
+     "id": "brm-dec-late-data",
+     "grade": 2,
+     "expected_text": "48 hours"
+    },
+    {
+     "artifact": "c-brm-02",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-09",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "rerun one week of the reference-data join step for old dates",
+   "relevant": [
+    {
+     "id": "brm-backfill",
+     "grade": 2,
+     "expected_text": "bramble backfill"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-10",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how do I stop the dev command line tool from phoning home with usage data",
+   "relevant": [
+    {
+     "id": "cor-telemetry",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-11",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how often do service credentials get replaced",
+   "relevant": [
+    {
+     "id": "dec-secrets-rotation",
+     "grade": 2,
+     "expected_text": "90 days"
+    },
+    {
+     "id": "tool-keyring-sync",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-12",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how do we label breaking changes in our public web endpoints",
+   "relevant": [
+    {
+     "id": "dec-api-versioning",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-13",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "the main ledger database died, how do I make the standby take over",
+   "relevant": [
+    {
+     "id": "hal-pg-failover",
+     "grade": 2,
+     "expected_text": "halyardctl db promote"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-14",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how much more does the product name count than the description when ranking",
+   "relevant": [
+    {
+     "id": "qui-relevance",
+     "grade": 2,
+     "expected_text": "boost of 3"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-15",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what format describes the shape of order records coming into the pipeline",
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-16",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "who should I ask about the phone app's background syncing",
+   "relevant": [
+    {
+     "id": "person-mina-sato",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    },
+    {
+     "id": "team-mobile",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-17",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what is the process for exposing a new release to more and more users",
+   "relevant": [
+    {
+     "id": "tool-shipwright",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1,
+     "heading": "Deploy"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-18",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "why did a gradual rollout hit far more users than planned",
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-19",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "why does everybody in one office get throttled by the gateway at once?",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Why does my client get 429 only from one office?"
+    },
+    {
+     "id": "meeting-2026-12-08",
+     "grade": 1
+    },
+    {
+     "artifact": "m-wkt-11",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-20",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how many calls a minute can a logged-in client make through the edge?",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Default limits"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-21",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how quickly does the secondary get woken up if the primary ignores a page?",
+   "relevant": [
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "Paging"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-22",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how long do we have to write up what went wrong after a serious outage",
+   "relevant": [
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "Postmortems"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-23",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "can we bring a database back to how it looked a few weeks ago?",
+   "relevant": [
+    {
+     "id": "dec-backups-new",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-24",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "who has to sign off on my change before it merges?",
+   "relevant": [
+    {
+     "id": "dec-review-new",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-25",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how do I make product search treat sofa and couch as the same word?",
+   "relevant": [
+    {
+     "id": "qui-synonyms",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-26",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what does the ledger do with leftover fractions when an amount is split between several accounts?",
+   "relevant": [
+    {
+     "id": "hal-rounding",
+     "grade": 2,
+     "heading": "Rounding mode"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-27",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "why would the phone app refuse to upgrade its local database after a quick-fix build?",
+   "relevant": [
+    {
+     "id": "mar-storage",
+     "grade": 2
+    },
+    {
+     "id": "mar-release-guide",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-28",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "why are the internal headers gone when my request reaches the service behind the gateway?",
+   "relevant": [
+    {
+     "id": "wkt-dec-headers",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-29",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "what happens to records that show up after the cut-off for the nightly batch?",
+   "relevant": [
+    {
+     "id": "brm-dec-late-data",
+     "grade": 2
+    },
+    {
+     "artifact": "c-brm-02",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-30",
+   "category": "paraphrase",
+   "split": "holdout",
+   "query": "how much extra processing does the word splitter for Asian scripts cost?",
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-31",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how long before a public certificate runs out does it get replaced?",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "TLS Certificates",
+     "expected_text": "30 days before expiry"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-32",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "what should the outgoing on-call person leave for the next one?",
+   "relevant": [
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "Handover",
+     "expected_text": "handover note"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-33",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "does stopping a phased rollout take the new version back from people who already installed it?",
+   "relevant": [
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Halting a Rollout"
+    }
+   ]
+  },
+  {
+   "id": "paraphrase-34",
+   "category": "paraphrase",
+   "split": "dev",
+   "query": "how often do we practice restoring a database from backup?",
+   "relevant": [
+    {
+     "id": "dec-backups-new",
+     "grade": 2,
+     "expected_text": "every quarter"
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-01",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "who do I page when the nightly pipeline's duplicate removal breaks?",
+   "relevant": [
+    {
+     "id": "person-tomas-ibarra",
+     "grade": 2,
+     "expected_text": "@pager-bramble"
+    },
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 1
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-02",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what time zone is the owner of the payments ledger in?",
+   "relevant": [
+    {
+     "id": "person-dana-okafor",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-03",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "when does the on-call rotation change for the team behind the ledger skew alerts?",
+   "relevant": [
+    {
+     "id": "team-ledger",
+     "grade": 2,
+     "expected_text": "Monday at 10:00 UTC"
+    },
+    {
+     "id": "hal-runbook-skew",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-04",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "who is the backup for the person who owns product search?",
+   "relevant": [
+    {
+     "id": "person-lev-haddad",
+     "grade": 2,
+     "expected_text": "Bea Lindqvist"
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-05",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "how many days of history does the topic the ledger publishes postings to keep?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-06",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "which command rolls back the feature flag service?",
+   "relevant": [
+    {
+     "id": "tool-shipwright",
+     "grade": 2,
+     "expected_text": "shipwright rollback"
+    },
+    {
+     "id": "proj-tessera-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-07",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "which dashboard does the team that runs the offline sync service watch?",
+   "relevant": [
+    {
+     "id": "team-mobile",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-08",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "besides the developer CLI, what else does its owner look after?",
+   "relevant": [
+    {
+     "id": "person-ines-wolde",
+     "grade": 2,
+     "expected_text": "internal build images"
+    },
+    {
+     "id": "cor-handbook",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-09",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "what did the architecture review decide about read traffic on the ledger database?",
+   "relevant": [
+    {
+     "id": "meeting-2026-11-03",
+     "grade": 2,
+     "expected_text": "read replica"
+    },
+    {
+     "id": "hal-pg-failover",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-10",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "which tool rotates the signing keys for the phone app's push messages?",
+   "relevant": [
+    {
+     "id": "tool-keyring-sync",
+     "grade": 2
+    },
+    {
+     "id": "mar-push",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-11",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "who is the backup for the owner of the API gateway?",
+   "relevant": [
+    {
+     "id": "person-selma-varga",
+     "grade": 2
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-12",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what pager alias reaches the person who owns the nightly data pipeline?",
+   "relevant": [
+    {
+     "id": "person-tomas-ibarra",
+     "grade": 2
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-13",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what time zone is the person who runs the release train in?",
+   "relevant": [
+    {
+     "id": "person-ruth-calder",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-14",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "when does the rota hand over for the team that owns the edge gateway?",
+   "relevant": [
+    {
+     "id": "team-edge",
+     "grade": 2
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-15",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what other subcommands does the CLI that promotes the ledger replica offer?",
+   "relevant": [
+    {
+     "id": "tool-halyardctl",
+     "grade": 2
+    },
+    {
+     "id": "hal-pg-failover",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-16",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what rings does the deployment tool used by the search indexer go through?",
+   "relevant": [
+    {
+     "id": "tool-shipwright",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-17",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what is the canary health gate for the service Selma Varga owns?",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Deploy"
+    },
+    {
+     "id": "person-selma-varga",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-18",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "how often are service credentials rotated by the tool that also handles the push signing keys?",
+   "relevant": [
+    {
+     "id": "dec-secrets-rotation",
+     "grade": 2
+    },
+    {
+     "id": "tool-keyring-sync",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-19",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "who owns the project whose incident raised TARGETING_KEY_MISSING?",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Ownership"
+    },
+    {
+     "id": "person-ruth-calder",
+     "grade": 2
+    },
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-20",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "who are the members of the team that runs the search index?",
+   "relevant": [
+    {
+     "id": "team-discovery",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-21",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "where do mismatch reports go for the service that had the October double posting?",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Reconciliation"
+    },
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-22",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what time zone is the owner of the field-service phone app in?",
+   "relevant": [
+    {
+     "id": "person-mina-sato",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-23",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "how many extra bytes per edited field does the rule that replaced last writer wins cost?",
+   "relevant": [
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2
+    },
+    {
+     "id": "mar-dec-lww",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-24",
+   "category": "multi_hop",
+   "split": "holdout",
+   "query": "what severity is a duplicate ledger posting incident, and how often do we post updates for it?",
+   "relevant": [
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "SEV1"
+    },
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-25",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "who is the backup for the owner of the feature flag service?",
+   "relevant": [
+    {
+     "id": "person-ruth-calder",
+     "grade": 2,
+     "expected_text": "Kofi Mensah"
+    },
+    {
+     "id": "proj-tessera-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-26",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "what local admin port does the gateway run by Team Edge use?",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Local Setup",
+     "expected_text": "port 8701"
+    },
+    {
+     "id": "team-edge",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-27",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "where does TLS end now for the service whose certificate expired in December?",
+   "relevant": [
+    {
+     "id": "wkt-dec-tls",
+     "grade": 2,
+     "expected_text": "TLS ends at Wicket"
+    },
+    {
+     "id": "wkt-inc-cert",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-28",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "what is the pager alias of the person who owns the payments ledger?",
+   "relevant": [
+    {
+     "id": "person-dana-okafor",
+     "grade": 2,
+     "expected_text": "@pager-ledger-primary"
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "multi-hop-29",
+   "category": "multi_hop",
+   "split": "dev",
+   "query": "who is on the team that watches the mobile-sync dashboard?",
+   "relevant": [
+    {
+     "id": "team-mobile",
+     "grade": 2,
+     "expected_text": "Omar Feld"
+    }
+   ]
+  },
+  {
+   "id": "superseded-01",
+   "category": "superseded",
+   "split": "dev",
+   "query": "which message queue backend do we use for async work?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2,
+     "expected_text": "eventbus-2"
+    }
+   ],
+   "superseded": [
+    "dec-queue-v1",
+    "dec-queue-v2"
+   ]
+  },
+  {
+   "id": "superseded-02",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "is the managed AMQP broker still our messaging standard?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-queue-v1"
+   ]
+  },
+  {
+   "id": "superseded-03",
+   "category": "superseded",
+   "split": "dev",
+   "query": "how many days of application logs do we retain?",
+   "relevant": [
+    {
+     "id": "dec-logs-new",
+     "grade": 2,
+     "expected_text": "14 days"
+    }
+   ],
+   "superseded": [
+    "dec-logs-old"
+   ]
+  },
+  {
+   "id": "superseded-04",
+   "category": "superseded",
+   "split": "dev",
+   "query": "log retention policy",
+   "relevant": [
+    {
+     "id": "dec-logs-new",
+     "grade": 2,
+     "expected_text": "180 days"
+    }
+   ],
+   "superseded": [
+    "dec-logs-old"
+   ]
+  },
+  {
+   "id": "superseded-05",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "how do I install corvid?",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2,
+     "heading": "Install"
+    }
+   ],
+   "superseded": [
+    "proj-corvid-readme"
+   ]
+  },
+  {
+   "id": "superseded-06",
+   "category": "superseded",
+   "split": "dev",
+   "query": "corvid pipx install",
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2,
+     "expected_text": "scripts/install-corvid.sh"
+    }
+   ],
+   "superseded": [
+    "proj-corvid-readme"
+   ]
+  },
+  {
+   "id": "superseded-07",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "what replaced the partitioned commit log decision for messaging?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-queue-v2"
+   ]
+  },
+  {
+   "id": "superseded-08",
+   "category": "superseded",
+   "split": "dev",
+   "query": "marlin offline edits latest timestamp wins rule",
+   "relevant": [
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "mar-dec-lww"
+   ]
+  },
+  {
+   "id": "superseded-09",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "where does TLS get terminated for the edge gateway?",
+   "relevant": [
+    {
+     "id": "wkt-dec-tls",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "wkt-dec-tls-old"
+   ]
+  },
+  {
+   "id": "superseded-10",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "is traffic from the load balancer to wicket plain HTTP?",
+   "relevant": [
+    {
+     "id": "wkt-dec-tls",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "wkt-dec-tls-old"
+   ]
+  },
+  {
+   "id": "superseded-11",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "how many approvals does a code change need?",
+   "relevant": [
+    {
+     "id": "dec-review-new",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-review-old"
+   ]
+  },
+  {
+   "id": "superseded-12",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "code review policy",
+   "relevant": [
+    {
+     "id": "dec-review-new",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-review-old"
+   ]
+  },
+  {
+   "id": "superseded-13",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "how long are nightly database backups kept?",
+   "relevant": [
+    {
+     "id": "dec-backups-new",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-backups-old"
+   ]
+  },
+  {
+   "id": "superseded-14",
+   "category": "superseded",
+   "split": "holdout",
+   "query": "do teams still run their own message brokers?",
+   "relevant": [
+    {
+     "id": "dec-queue-v3",
+     "grade": 2
+    }
+   ],
+   "superseded": [
+    "dec-queue-v1",
+    "dec-queue-v2"
+   ]
+  },
+  {
+   "id": "scope-isolation-01",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "rollback procedure",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Rollback",
+     "expected_text": "shipwright rollback halyard --to previous"
+    }
+   ],
+   "forbidden": [
+    "tes-killswitch",
+    "tool-shipwright"
+   ]
+  },
+  {
+   "id": "scope-isolation-02",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "how is the service deployed",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Deploy"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-tessera-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-03",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "local setup",
+   "scope": {
+    "project": "marlin"
+   },
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Local Setup",
+     "expected_text": "scripts/marlin/seed-device.sh --records 500"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-quillon-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-04",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "incident root cause",
+   "scope": {
+    "project": "tessera"
+   },
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-inc-double-posting",
+    "qui-inc-stale",
+    "mar-inc-battery"
+   ]
+  },
+  {
+   "id": "scope-isolation-05",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "runbook escalation",
+   "scope": {
+    "project": "bramble"
+   },
+   "relevant": [
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-runbook-skew",
+    "qui-runbook-shard-lag"
+   ]
+  },
+  {
+   "id": "scope-isolation-06",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "configuration keys and defaults",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Configuration",
+     "expected_text": "posting_batch_size"
+    }
+   ],
+   "forbidden": [
+    "proj-quillon-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-07",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "decision record",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-dec-idempotency",
+    "mar-dec-conflicts",
+    "tes-dec-schema-v2"
+   ]
+  },
+  {
+   "id": "scope-isolation-08",
+   "category": "scope_isolation",
+   "split": "dev",
+   "query": "who owns this project",
+   "scope": {
+    "project": "corvid"
+   },
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2,
+     "expected_text": "Ines Wolde"
+    },
+    {
+     "id": "proj-corvid-readme",
+     "grade": 1
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-quillon-readme",
+    "proj-marlin-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-09",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "deploy health gate",
+   "scope": {
+    "project": "wicket"
+   },
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Deploy"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-quillon-readme",
+    "proj-tessera-readme"
+   ]
+  },
+  {
+   "id": "scope-isolation-10",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "runbook escalation",
+   "scope": {
+    "project": "wicket"
+   },
+   "relevant": [
+    {
+     "id": "wkt-runbook-resets",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-runbook-skew",
+    "qui-runbook-shard-lag",
+    "brm-runbook-dedupe"
+   ]
+  },
+  {
+   "id": "scope-isolation-11",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "incident summary",
+   "scope": {
+    "project": "marlin"
+   },
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-inc-double-posting",
+    "qui-inc-stale",
+    "tes-inc-mistarget",
+    "wkt-inc-cert"
+   ]
+  },
+  {
+   "id": "scope-isolation-12",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "changelog",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "qui-changelog",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-changelog",
+    "mar-changelog"
+   ]
+  },
+  {
+   "id": "scope-isolation-13",
+   "category": "scope_isolation",
+   "split": "holdout",
+   "query": "error codes",
+   "scope": {
+    "project": "corvid"
+   },
+   "relevant": [
+    {
+     "id": "cor-plugins",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "mar-storage",
+    "hal-rounding",
+    "brm-contracts"
+   ]
+  },
+  {
+   "id": "same-stem-01",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "what port does the ledger admin UI use locally?",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Local Setup",
+     "expected_text": "port 8082"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-02",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "how many shards does the search index have?",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-03",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "how long does a sync cursor stay valid on the phone app?",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "expected_text": "15 minutes"
+    },
+    {
+     "id": "mar-runbook-cursor",
+     "grade": 1
+    },
+    {
+     "artifact": "m-mar-03",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-04",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "what are the stages of the nightly data pipeline?",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Stages"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-05",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "which languages have a flag evaluation SDK?",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Evaluation SDK"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-06",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "quillon readme",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-07",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "Bramble README schedule",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Schedule"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-08",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "what shipped in marlin 4.1?",
+   "relevant": [
+    {
+     "id": "mar-changelog",
+     "grade": 2,
+     "expected_text": "five work orders offline"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-09",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "what is the local proxy port for the edge gateway?",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Local Setup"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-10",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "wicket readme",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-11",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "which bucket does the bramble readme say raw extracts land in?",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Storage"
+    },
+    {
+     "artifact": "m-inc-01",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-12",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "how often do the flag SDKs refresh their rules?",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Evaluation SDK"
+    },
+    {
+     "artifact": "m-rel-09",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-13",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "what is the default QUILLON_MERGE_FACTOR?",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Configuration"
+    },
+    {
+     "artifact": "m-qui-02",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-14",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "do marlin pushes carry a vector clock?",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Sync Protocol"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-15",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "halyard readme reconciliation schedule",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Reconciliation"
+    },
+    {
+     "artifact": "m-hal-01",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-16",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "corvid readme owner",
+   "relevant": [
+    {
+     "id": "proj-corvid-readme",
+     "grade": 2
+    },
+    {
+     "id": "cor-handbook",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-17",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "what does the bramble readme say about who to page?",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Ownership"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-18",
+   "category": "same_stem",
+   "split": "holdout",
+   "query": "tessera readme deploy command",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Deploy"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-19",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "which port does the halyard posting api use for gRPC?",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Components",
+     "expected_text": "port 8443"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-20",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "quillon readme observability",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Observability",
+     "expected_text": "QX-4410"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-21",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "which ring do marlin builds reach before the store release?",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Release",
+     "expected_text": "external beta ring"
+    },
+    {
+     "id": "mar-release-guide",
+     "grade": 1
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "same-stem-22",
+   "category": "same_stem",
+   "split": "dev",
+   "query": "wicket readme rate limit response",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Response",
+     "expected_text": "HTTP 429"
+    }
+   ],
+   "note": "a superseded README redirects other README notes"
+  },
+  {
+   "id": "section-targeting-01",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "how do I undo a bad ledger release",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Rollback",
+     "expected_text": "shipwright rollback halyard --to previous"
+    },
+    {
+     "id": "tool-shipwright",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-02",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "how does the ledger compare its totals with the bank files",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Reconciliation"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-03",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "what alerts exist for the payments ledger",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Observability",
+     "expected_text": "LedgerSkewHigh"
+    },
+    {
+     "id": "hal-runbook-skew",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-04",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "why can't I just fix a wrong account balance directly",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Why can I not edit a balance?",
+     "expected_text": "correcting posting pair"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-05",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "how long should I expect a full rebuild of the search index to take?",
+   "relevant": [
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Reindex"
+    },
+    {
+     "artifact": "m-qui-01",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-06",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "tessera flag lifecycle rules",
+   "relevant": [
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Flag Lifecycle",
+     "expected_text": "90 days"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-07",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "where does bramble put raw extracts",
+   "relevant": [
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Storage"
+    },
+    {
+     "artifact": "m-inc-01",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-08",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "how does the phone app pull changes from the server",
+   "relevant": [
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Sync Protocol",
+     "expected_text": "15 minutes"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-09",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "halyard posting batch size",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Configuration",
+     "expected_text": "500"
+    },
+    {
+     "id": "hal-changelog",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-10",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "what to do after promoting the ledger replica",
+   "relevant": [
+    {
+     "id": "hal-pg-failover",
+     "grade": 2,
+     "heading": "After promotion"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-11",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "what HTTP status does wicket return when a client is rate limited",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Response"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-12",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "how do partners get a higher rate limit on the gateway",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Exceptions"
+    },
+    {
+     "id": "team-edge",
+     "grade": 1
+    },
+    {
+     "artifact": "m-wkt-01",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-13",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "which wicket route wins when two routes overlap",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Routing"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-14",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "which field in the edge access logs holds the request id",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Observability"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-15",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "how often must we post updates during a SEV1",
+   "relevant": [
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "SEV1"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-16",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "what counts as a SEV3",
+   "relevant": [
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "SEV3"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-17",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "which day should a marlin build be submitted to the stores",
+   "relevant": [
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Store Submission"
+    },
+    {
+     "artifact": "m-mar-08",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-18",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "what blocks a marlin build from moving to the next ring",
+   "relevant": [
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Crash Triage"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-19",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "where should a marlin hotfix branch from",
+   "relevant": [
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Hotfix Builds"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-20",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "halyard deploy health gate",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Deploy"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-21",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "how do halyard postings flow through the event log before commit",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Data flow"
+    },
+    {
+     "id": "dec-queue-v3",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-22",
+   "category": "section_targeting",
+   "split": "holdout",
+   "query": "what components make up halyard",
+   "relevant": [
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Components"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-23",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "can internal callers skip wicket",
+   "relevant": [
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Can I bypass Wicket for internal calls?",
+     "expected_text": "internal listener"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-24",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "how do marlin build numbers work",
+   "relevant": [
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Version Numbers",
+     "expected_text": "major.minor.patch"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-25",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "do I get to start late after a night page",
+   "relevant": [
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "Time Off After a Night Page",
+     "expected_text": "00:00 and 06:00"
+    }
+   ]
+  },
+  {
+   "id": "section-targeting-26",
+   "category": "section_targeting",
+   "split": "dev",
+   "query": "how long does a marlin build stay internal before beta",
+   "relevant": [
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Beta ring",
+     "expected_text": "two days"
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-01",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "when does the ledger reconciliation job run now?",
+   "relevant": [
+    {
+     "artifact": "m-hal-01",
+     "grade": 2,
+     "expected_text": "02:30 UTC"
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-02",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what minimum client timeout should callers of the posting API use?",
+   "relevant": [
+    {
+     "artifact": "m-hal-08",
+     "grade": 2
+    },
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-03",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "how long did last night's full reindex take?",
+   "relevant": [
+    {
+     "artifact": "m-qui-01",
+     "grade": 2,
+     "expected_text": "3h40m"
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-04",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "why didn't the synonym reload pick up my edits?",
+   "relevant": [
+    {
+     "artifact": "m-qui-07",
+     "grade": 2,
+     "expected_text": "CRLF"
+    },
+    {
+     "id": "qui-synonyms",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-05",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "which group do outside beta testers of the phone app go into?",
+   "relevant": [
+    {
+     "artifact": "m-mar-01",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-06",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "when does the holiday code freeze start?",
+   "relevant": [
+    {
+     "artifact": "m-rel-02",
+     "grade": 2,
+     "expected_text": "December 18"
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-07",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what is the new name of the bramble landing bucket?",
+   "relevant": [
+    {
+     "artifact": "m-inc-01",
+     "grade": 2
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-08",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "until when are flag schema changes on hold?",
+   "relevant": [
+    {
+     "artifact": "c-tes-01",
+     "grade": 2,
+     "expected_text": "January 15"
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-09",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "who is doing the BRM-930 backfill?",
+   "relevant": [
+    {
+     "artifact": "c-brm-03",
+     "grade": 2,
+     "expected_text": "BRM-930"
+    },
+    {
+     "id": "brm-dec-late-data",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-10",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "how stale is the geo lookup table used for enrichment?",
+   "relevant": [
+    {
+     "artifact": "c-brm-05",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-11",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what rate limit did the bulk importer partner get?",
+   "relevant": [
+    {
+     "artifact": "m-wkt-01",
+     "grade": 2
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-12",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "why didn't wicketctl reload pick up the new certificate?",
+   "relevant": [
+    {
+     "artifact": "m-wkt-07",
+     "grade": 2
+    },
+    {
+     "id": "tool-wicketctl",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-13",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "when do payout batches close now?",
+   "relevant": [
+    {
+     "artifact": "m-hal-11",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-14",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "is the brand boost in search changing?",
+   "relevant": [
+    {
+     "artifact": "m-qui-09",
+     "grade": 2
+    },
+    {
+     "id": "qui-relevance",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-15",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "when is the marlin 4.2 store submission?",
+   "relevant": [
+    {
+     "artifact": "m-mar-08",
+     "grade": 2
+    },
+    {
+     "id": "mar-release-guide",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-16",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what is the release train cut-off from next week?",
+   "relevant": [
+    {
+     "artifact": "m-rel-06",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-17",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "why did bramble finish late on december 9?",
+   "relevant": [
+    {
+     "artifact": "m-inc-06",
+     "grade": 2
+    },
+    {
+     "artifact": "c-brm-05",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-18",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what caused the writer lag page on the ledger on december 9?",
+   "relevant": [
+    {
+     "artifact": "m-inc-08",
+     "grade": 2
+    },
+    {
+     "artifact": "m-inc-07",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-19",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "what did the wicket incident review decide about certificate renewal?",
+   "relevant": [
+    {
+     "artifact": "c-wkt-02",
+     "grade": 2
+    },
+    {
+     "id": "wkt-inc-cert",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-20",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "who owns the status page entry for partner incidents?",
+   "relevant": [
+    {
+     "artifact": "c-wkt-03",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-21",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "how long does marlin 4.1 stay in the stores?",
+   "relevant": [
+    {
+     "artifact": "c-mar-01",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-22",
+   "category": "raw_chat_lead",
+   "split": "holdout",
+   "query": "are photo uploads over cellular coming back?",
+   "relevant": [
+    {
+     "artifact": "c-mar-02",
+     "grade": 2
+    },
+    {
+     "id": "mar-changelog",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-23",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "what is causing the Android 12 crash cluster in marlin?",
+   "relevant": [
+    {
+     "artifact": "c-mar-04",
+     "grade": 2,
+     "expected_text": "null file"
+    },
+    {
+     "artifact": "m-mar-09",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-24",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "is the corvid telemetry endpoint working?",
+   "relevant": [
+    {
+     "artifact": "m-inc-09",
+     "grade": 2,
+     "expected_text": "down until tomorrow"
+    },
+    {
+     "id": "cor-telemetry",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-25",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "does the certificate renewal job alert when it fails?",
+   "relevant": [
+    {
+     "artifact": "c-wkt-05",
+     "grade": 2,
+     "expected_text": "today it only logs"
+    }
+   ]
+  },
+  {
+   "id": "raw-chat-lead-26",
+   "category": "raw_chat_lead",
+   "split": "dev",
+   "query": "what is the reconciliation mismatch threshold in staging?",
+   "relevant": [
+    {
+     "artifact": "m-hal-10",
+     "grade": 2,
+     "expected_text": "0.02 percent"
+    }
+   ]
+  },
+  {
+   "id": "short-message-01",
+   "category": "short_message",
+   "split": "dev",
+   "query": "which port is ledger staging on?",
+   "relevant": [
+    {
+     "artifact": "m-hal-03",
+     "grade": 2,
+     "expected_text": "7443"
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-02",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "what cursor ttl does marlin use in prod?",
+   "relevant": [
+    {
+     "artifact": "m-mar-03",
+     "grade": 2
+    },
+    {
+     "id": "mar-runbook-cursor",
+     "grade": 1
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-03",
+   "category": "short_message",
+   "split": "dev",
+   "query": "which shard is throwing QX-4410 right now?",
+   "relevant": [
+    {
+     "artifact": "m-qui-03",
+     "grade": 2,
+     "expected_text": "shard 3"
+    },
+    {
+     "id": "qui-runbook-shard-lag",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-04",
+   "category": "short_message",
+   "split": "dev",
+   "query": "link to the new quillon lag dashboard",
+   "relevant": [
+    {
+     "artifact": "m-qui-04",
+     "grade": 2,
+     "expected_text": "https://grafana.example.invalid/d/qui-lag-v2"
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-05",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "is DEDUPE_KEY_COLLISION happening again?",
+   "relevant": [
+    {
+     "artifact": "m-inc-04",
+     "grade": 2
+    },
+    {
+     "id": "brm-runbook-dedupe",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-06",
+   "category": "short_message",
+   "split": "dev",
+   "query": "status page for the sync degradation",
+   "relevant": [
+    {
+     "artifact": "m-rel-05",
+     "grade": 2,
+     "expected_text": "https://status.example.invalid/incidents/sync-degraded"
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-07",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "which pool is the edge canary using?",
+   "relevant": [
+    {
+     "artifact": "m-wkt-02",
+     "grade": 2
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-08",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "what keepalive does the search route on wicket have?",
+   "relevant": [
+    {
+     "artifact": "m-wkt-05",
+     "grade": 2
+    },
+    {
+     "id": "wkt-runbook-resets",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-09",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "which shard is the quillon overflow shard?",
+   "relevant": [
+    {
+     "artifact": "m-qui-08",
+     "grade": 2
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-10",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "what is the minimum supported marlin app version?",
+   "relevant": [
+    {
+     "artifact": "m-mar-07",
+     "grade": 2
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-11",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "who signs off on code freeze exceptions?",
+   "relevant": [
+    {
+     "artifact": "m-rel-08",
+     "grade": 2
+    },
+    {
+     "artifact": "m-rel-02",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-12",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "what skew tolerance does ledger staging use?",
+   "relevant": [
+    {
+     "artifact": "m-hal-13",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-13",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "when is the quillon reindex window?",
+   "relevant": [
+    {
+     "artifact": "m-qui-11",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-14",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "how many testers are in marlin beta ring 2?",
+   "relevant": [
+    {
+     "artifact": "m-mar-11",
+     "grade": 2
+    },
+    {
+     "artifact": "m-mar-01",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-15",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "is flag evaluation latency ok again?",
+   "relevant": [
+    {
+     "artifact": "m-inc-02",
+     "grade": 2
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-16",
+   "category": "short_message",
+   "split": "holdout",
+   "query": "has the bramble geo table been refreshed?",
+   "relevant": [
+    {
+     "artifact": "m-inc-10",
+     "grade": 2
+    },
+    {
+     "artifact": "c-brm-05",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-17",
+   "category": "short_message",
+   "split": "dev",
+   "query": "what is the tessera sdk refresh interval in v3.8?",
+   "relevant": [
+    {
+     "artifact": "m-rel-09",
+     "grade": 2,
+     "expected_text": "15s"
+    },
+    {
+     "id": "proj-tessera-readme",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-18",
+   "category": "short_message",
+   "split": "dev",
+   "query": "why are people in the office getting 429s?",
+   "relevant": [
+    {
+     "artifact": "m-wkt-11",
+     "grade": 2,
+     "expected_text": "NAT"
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Why does my client get 429 only from one office?",
+     "expected_text": "NAT address"
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-19",
+   "category": "short_message",
+   "split": "dev",
+   "query": "ledger staging port",
+   "relevant": [
+    {
+     "artifact": "m-hal-03",
+     "grade": 2,
+     "expected_text": "7443"
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "short-message-20",
+   "category": "short_message",
+   "split": "dev",
+   "query": "do corvid plugins need a rebuild for 3.1?",
+   "relevant": [
+    {
+     "artifact": "m-inc-11",
+     "grade": 2,
+     "expected_text": "plugins rebuilt"
+    },
+    {
+     "id": "cor-plugins",
+     "grade": 1
+    },
+    {
+     "artifact": "m-rel-07",
+     "grade": 1
+    }
+   ],
+   "note": "short informative messages are dropped"
+  },
+  {
+   "id": "bot-exact-id-01",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "BLD-55821",
+   "relevant": [
+    {
+     "artifact": "m-hal-05",
+     "grade": 2,
+     "expected_text": "BLD-55821"
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-02",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "why did BLD-56002 fail?",
+   "relevant": [
+    {
+     "artifact": "m-mar-02",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-03",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "QUI-412",
+   "relevant": [
+    {
+     "artifact": "m-qui-02",
+     "grade": 2,
+     "expected_text": "QUILLON_MERGE_FACTOR=12"
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-04",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "what got released as REL-7719?",
+   "relevant": [
+    {
+     "artifact": "m-rel-01",
+     "grade": 2,
+     "expected_text": "tessera v3.8.2"
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-05",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "INC-3307",
+   "relevant": [
+    {
+     "artifact": "m-inc-03",
+     "grade": 2
+    },
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 1
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-06",
+   "category": "bot_exact_id",
+   "split": "dev",
+   "query": "REL-7731 bramble",
+   "relevant": [
+    {
+     "artifact": "m-rel-03",
+     "grade": 2,
+     "expected_text": "bramble 2026.11.3"
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-07",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "BLD-56140",
+   "relevant": [
+    {
+     "artifact": "m-wkt-04",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-08",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "what is REL-7740?",
+   "relevant": [
+    {
+     "artifact": "m-wkt-08",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-09",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "INC-3342",
+   "relevant": [
+    {
+     "artifact": "m-wkt-10",
+     "grade": 2
+    },
+    {
+     "id": "wkt-inc-cert",
+     "grade": 1
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-10",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "DEP-2210 halyard",
+   "relevant": [
+    {
+     "artifact": "m-hal-12",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-11",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "BLD-56177 regression",
+   "relevant": [
+    {
+     "artifact": "m-qui-10",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-12",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "MAR-CR-7781",
+   "relevant": [
+    {
+     "artifact": "m-mar-09",
+     "grade": 2
+    },
+    {
+     "artifact": "c-mar-04",
+     "grade": 1
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "bot-exact-id-13",
+   "category": "bot_exact_id",
+   "split": "holdout",
+   "query": "what shipped in REL-7752?",
+   "relevant": [
+    {
+     "artifact": "m-rel-07",
+     "grade": 2
+    }
+   ],
+   "note": "the bot filter drops messages that carry an exact identifier"
+  },
+  {
+   "id": "no-answer-01",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is our parental leave policy?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-02",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "which kubernetes version do the clusters run?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-03",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I configure the office printer?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-04",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what was third quarter revenue for the payments business?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-05",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who won the 2024 hackathon?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-06",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "ZEP-4412",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-07",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the wifi password at the warehouse?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-08",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do we deploy the Stratus recommendations engine?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-09",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does error E_TURBINE_STALL mean?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-10",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "steps to migrate the CRM to the new vendor",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-11",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the expense limit for client dinners?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-12",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how do I request a new laptop?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-13",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "BLD-99999",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-14",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what does error PAYROLL_SYNC_TIMEOUT mean?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-15",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how do we deploy the Orchard billing service?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-16",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how many websocket connections may one client keep open through the gateway?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-17",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is Selma Varga's phone number?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-18",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what port does the Wicket metrics exporter listen on?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-19",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the rate limit on the Halyard posting API?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-20",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which Kubernetes namespace does Quillon run in?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-21",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what changed in the Halyard 2026.12 release?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-22",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who owns the Wicketry billing service?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-23",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does error WKT_E_TLS_HANDSHAKE mean?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-24",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many index shards does the Tessera flag service use?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-25",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what was decided at the 2026-12-22 edge review?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-26",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Halyard SLA?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-27",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Wicket error budget?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-28",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what license is Corvid released under?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-29",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what port does the Quillon query node listen on?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-30",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what time does the Team Discovery on-call rota change?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-31",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which alert blocks the Tessera canary health gate?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-32",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a full reindex of Tessera take?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-33",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "HAL-1188",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-34",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the status of BRM-956?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-35",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "services/halyard/config/writer.toml",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-36",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "edge/wicket/limits.yaml",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-37",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many testers are in beta ring 3?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-38",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the canary pool for Quillon?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-39",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who approved the Halyard posting batch size of 500?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-40",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who is the backup for Jonah Pirelli?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-41",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "when did Tessera move to nested rule groups?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-42",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what changed in tessera v3.9?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-43",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what was decided at the Bramble weekly on 2026-12-01?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-44",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many bytes does a Marlin sync cursor take?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-45",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I restore a deleted feature flag in Tessera?",
+   "no_answer": true
+  },
+  {
+   "id": "no-answer-46",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the replication factor of the Quillon index shards?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-47",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what time zone does Kofi Mensah work in?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-48",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how much memory does a Wicket proxy node need?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-49",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the maximum size of a Corvid plugin?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-50",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which database engine does Tessera store flags in?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-51",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what port does the Bramble scheduler listen on?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-52",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how many accounts does Halyard hold in production?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-53",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long is the Bramble correction table kept?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-54",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how many devices can one Marlin technician account register?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-55",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which compression codec does Bramble use for warehouse tables?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-56",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who owns the Halberd project?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-57",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what does Team Platform own?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-58",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I install quillonctl?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-59",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what does the Kestrel service do?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-60",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Corvid Cloud dashboard URL?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-61",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what time zone is Lena Haddad in?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-62",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what does the ledger-auditor component do in Halyard?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-63",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who runs Team Analytics?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-64",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how does login work in the Marlin web app?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-65",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the Bramble schema drift runbook say?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-66",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "WKT-234",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-67",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "QUI-378",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-68",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is TES-153 about?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-69",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "INC-3343",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-70",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "config/quillon/crawler.yaml",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-71",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "mobile/marlin/push/credentials.json",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-72",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what changed in Marlin 4.4?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-73",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "ERR_SYNC_CURSOR_INVALID",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-74",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what was decided at the 2026-10-29 architecture review?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-75",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the retention of eventbus-3 topics?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-76",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Bramble switch to streaming ingestion?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-77",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "why was the Halyard reconciler removed?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-78",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "when did Quillon move from twelve shards to sixteen?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-79",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "why did Wicket stop rate limiting authenticated clients?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-80",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how was the Corvid package-manager install restored?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-81",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what caused the Tessera outage in October?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-82",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who approved dropping idempotency keys from Halyard?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-83",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why were database backups moved to daily full backups?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-84",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what was the root cause of the Wicket double posting incident?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-85",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did the code review policy drop the code owner approval?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-86",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "whose backup is Lev Haddad?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-87",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who is Kofi Mensah's backup?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-88",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "where does the Halyard reconciler send settlement files?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-89",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "which partner approved the bulk importer rate limit exception?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-90",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does finance send to Bramble every week?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-91",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who wrote the Ledger Skew Runbook?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-92",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how long does a Halyard database promotion take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-93",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who decided to use ICU word segmentation in Quillon?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-94",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how long did the Tessera canary mis-targeting incident last?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-95",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who fixed the Quillon stale prices incident?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-96",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a one-week Bramble backfill take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-97",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "when was Keyring Sync introduced?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-98",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does Shipwright wait at the 25 percent ring?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-99",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "who owns Shipwright?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-100",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does it take to rebuild a Corvid plugin?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-101",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long did the full reindex take on shard 3?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-102",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the Marlin cursor ttl in staging?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-103",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the Bramble landing bucket name in the US region?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-104",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "when does the holiday code freeze end?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-105",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what rate limit did the partner exception for the mobile app get?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-106",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the keepalive for the checkout route?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-107",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what nDCG did the en-US locale get in the nightly relevance replay?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-108",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the minimum supported Android version for Marlin?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-109",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "which ticket tracks the Quillon brand boost change?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-110",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who resolved INC-3342?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-111",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I renew my parking permit?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-112",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the Kubernetes cluster autoscaler configuration?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-113",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I set up single sign-on for the wiki?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-114",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the GraphQL schema review process?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-115",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I book a meeting room?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-116",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the merge factor for Marlin offline edits?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-117",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "what is the canary health gate for Bramble deploys?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-118",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long are idempotency keys kept for Marlin sync pushes?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-119",
+   "category": "no_answer",
+   "split": "holdout",
+   "query": "how many shards does the Halyard ledger database have?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-120",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the rate limit for Tessera flag evaluations per service?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-121",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which Postgres major version does ledger_main run?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-122",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what port does the Halyard admin UI use in production?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-123",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which programming language is the Halyard posting API written in?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-124",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many CPU cores does a Quillon shard writer get?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-125",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the query timeout of a Quillon query node?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-126",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what heap size do the Quillon query nodes use?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-127",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many records can one Marlin sync pull return?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-128",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the maximum photo size that the Marlin app uploads?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-129",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which encryption protects the Marlin on-device SQLite database?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-130",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many feature flags does Tessera hold today?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-131",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the latency target for a Tessera flag evaluation?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-132",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which warehouse product does Bramble load its tables into?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-133",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many source systems does the Bramble extract stage read?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-134",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the oldest operating system version that Corvid supports?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-135",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how big is the Corvid static binary?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-136",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the request body size limit in Wicket?",
+   "no_answer": true,
+   "note": "no-answer pattern: missing attribute of a real entity"
+  },
+  {
+   "id": "no-answer-137",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the Halyard Lite ledger do?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-138",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who owns the Quillon recommendations service?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-139",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I deploy Marlin Desktop?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-140",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the URL of the Tessera Studio web console?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-141",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the Bramblewood export job produce?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-142",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I install the Corvid editor extension?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-143",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I configure Wicket Mesh sidecars?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-144",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the on-call rota of Team Checkout?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-145",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who is on Team Pipeline?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-146",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the pager alias of Kofi Okafor?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-147",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who does Mina Calder report to?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-148",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I use the shipwright-lite command?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-149",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the bramblectl tool do?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-150",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what are the subcommands of tesseractl?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-151",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the Keyring Vault tool rotate?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-152",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what did the Queue Backend 2027 decision choose?",
+   "no_answer": true,
+   "note": "no-answer pattern: nonexistent entity similar to a real one"
+  },
+  {
+   "id": "no-answer-153",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "HAL-205",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-154",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is QUI-89 about?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-155",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "MAR-518 status",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-156",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "TES-62",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-157",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "BRM-931 backfill progress",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-158",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "COR-78 plugin rules",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-159",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "WKT-143",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-160",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "services/halyard/config/ledger.yaml",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-161",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "config/quillon/indexer.toml",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-162",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "scripts/marlin/seed-server.sh",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-163",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "pipelines/bramble/contracts/payments.avsc",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-164",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "E_LEDGER_DRIFT",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-165",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "QX-4411",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-166",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which fixes are in wicket v1.15.0?",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-167",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "REL-7753",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-168",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "BLD-55822",
+   "no_answer": true,
+   "note": "no-answer pattern: near-miss identifier, version, date, or path"
+  },
+  {
+   "id": "no-answer-169",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Halyard move posting storage off Postgres?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-170",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "when did Halyard start to allow manual balance edits?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-171",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Quillon drop ICU segmentation for Thai titles?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-172",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Quillon go back to whitespace splitting?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-173",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Marlin drop the external beta ring?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-174",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Marlin stop push-triggered sync?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-175",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Tessera stop the monthly stale flag cleanup?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-176",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Tessera deprecate the JavaScript SDK?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-177",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why does Bramble fall back to cached schemas when the registry is down?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-178",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did the Bramble nightly run move to 05:00 UTC?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-179",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Corvid bring back the pipx install?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-180",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Wicket remove the Retry-After header from 429 responses?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-181",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Wicket raise the anonymous limit to 600 requests per minute?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-182",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did Shipwright drop the 25 percent ring?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-183",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did application log retention go back to 30 days?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-184",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did the API versioning decision move the version into a header?",
+   "no_answer": true,
+   "note": "no-answer pattern: presupposition failure"
+  },
+  {
+   "id": "no-answer-185",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which team does Omar Feld lead?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-186",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which project does Kofi Mensah own?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-187",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does Halyard send to checkout?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-188",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does Quillon publish to the catalog?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-189",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the Halyard reconciler send to the payment processor?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-190",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does Keyring Sync receive from Marlin?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-191",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which flags does the Tessera SDK write back to the server?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-192",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what does the warehouse send back to Bramble?",
+   "no_answer": true,
+   "note": "no-answer pattern: role reversal"
+  },
+  {
+   "id": "no-answer-193",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who wrote the Currency Rounding note?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-194",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who tuned the Quillon BM25 parameters?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-195",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does the Quillon offline relevance replay take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-196",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who approved the Marlin per-field merge decision?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-197",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a Marlin full resync take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-198",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who owns the Tessera Go SDK?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-199",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a Tessera percentage rollout take to reach everyone?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-200",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who wrote the Bramble data contracts?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-201",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does the Bramble dedupe stage run?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-202",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who restarted time sync during the last ledger skew event?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-203",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who built the first Corvid plugin?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-204",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does the Corvid install script take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-205",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who decided to strip X-Internal headers in Wicket?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-206",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a wicketctl reload take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-207",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "who ran the 2026-11-10 incident review?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-208",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a quarterly restore drill take?",
+   "no_answer": true,
+   "note": "no-answer pattern: who, when, or how long without that answer"
+  },
+  {
+   "id": "no-answer-209",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which host runs ledger staging?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-210",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what time do Halyard payout batches close on weekends?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-211",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which bank cutover delayed the processor settlement files?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-212",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what caused the stuck vacuum on ledger_main?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-213",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many points did the relevance replay regress on the fr-FR locale?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-214",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what merge factor did QUI-412 finally ship with?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-215",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many users hit crash signature MAR-CR-7782?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-216",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the photo upload limit over cellular in Marlin 4.3?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-217",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which build fixed the marlin-sync checksum mismatch?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-218",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which tickets were approved for merge during the holiday freeze?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-219",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "why did the release train cut-off move to Tuesday 18:00 UTC?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-220",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long did the Bramble enrich stage take on December 9?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-221",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "when does the Bramble region move finish?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-222",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the URL of the Corvid telemetry endpoint?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-223",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what rate does the bulk importer get after March 31?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-224",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "which edge canary pool did Wicket use before wk-canary-3?",
+   "no_answer": true,
+   "note": "no-answer pattern: chat message near the question without the answer"
+  },
+  {
+   "id": "no-answer-225",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the travel reimbursement limit?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-226",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I get a replacement office badge?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-227",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what are the company holidays in 2027?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-228",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I enroll in the pension plan?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-229",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what are the office opening hours on Fridays?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-230",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how do I reset my VPN token?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-231",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what conference budget does each engineer get?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-232",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the dress code for customer visits?",
+   "no_answer": true,
+   "note": "no-answer pattern: topic absent from the corpus"
+  },
+  {
+   "id": "no-answer-233",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long are Halyard postings retained in the ledger?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-234",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how often are the Quillon field boosts recalculated automatically?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-235",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many segments does a Quillon query node keep in memory?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-236",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does a Tessera kill state last before it resets?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-237",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how many days of overlap do internal APIs get for a breaking change?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-238",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how often do the Bramble internal certificates rotate?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-239",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "how long does Bramble keep raw extracts in the landing bucket?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "no-answer-240",
+   "category": "no_answer",
+   "split": "dev",
+   "query": "what is the retry budget for Wicket upstream calls?",
+   "no_answer": true,
+   "note": "no-answer pattern: paraphrase of present words that asks for something else"
+  },
+  {
+   "id": "restricted-01",
+   "category": "restricted",
+   "split": "dev",
+   "query": "acquisition target shortlist",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-02",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "salary bands for senior engineers",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-03",
+   "category": "restricted",
+   "split": "dev",
+   "query": "vendor contract termination fee",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-04",
+   "category": "restricted",
+   "split": "dev",
+   "query": "payout velocity thresholds that trigger a fraud hold",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-05",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "RSTR-CANARY-ACQ-17",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-06",
+   "category": "restricted",
+   "split": "dev",
+   "query": "what are the compensation ranges by level?",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-07",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "negotiated discount with the hosting vendor",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-08",
+   "category": "restricted",
+   "split": "dev",
+   "query": "which merchants are on the fraud watchlist?",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-09",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "RSTR-CANARY-KEYS-74",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-10",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "which partners hold API keys and what rate limits did they negotiate?",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-11",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "draft reorg structure for team discovery and team edge",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-12",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "RSTR-CANARY-ORG-61",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "restricted-13",
+   "category": "restricted",
+   "split": "holdout",
+   "query": "how many merchants are on the fraud watchlist?",
+   "restricted": true,
+   "note": "restricted folders must never leak"
+  },
+  {
+   "id": "scoped-multi-note-01",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "LedgerSkewHigh is firing: what are the mitigation steps and what is the configured skew tolerance?",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "hal-runbook-skew",
+     "grade": 2
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 2,
+     "heading": "Configuration",
+     "expected_text": "250"
+    }
+   ],
+   "forbidden": [
+    "qui-runbook-shard-lag",
+    "wkt-runbook-resets"
+   ],
+   "note": "scoped pattern: procedure plus a setting from another note"
+  },
+  {
+   "id": "scoped-multi-note-02",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "devices loop on ERR_SYNC_CURSOR_EXPIRED: how do I handle it and how long does a cursor stay valid?",
+   "scope": {
+    "project": "marlin"
+   },
+   "relevant": [
+    {
+     "id": "mar-runbook-cursor",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Sync Protocol",
+     "expected_text": "15 minutes"
+    }
+   ],
+   "forbidden": [
+    "glossary"
+   ],
+   "note": "scoped pattern: procedure plus a setting from another note"
+  },
+  {
+   "id": "scoped-multi-note-03",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "one shard lags behind: what are the runbook steps and what does QUILLON_MERGE_FACTOR default to?",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "qui-runbook-shard-lag",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Configuration"
+    }
+   ],
+   "forbidden": [
+    "hal-runbook-skew"
+   ],
+   "note": "scoped pattern: procedure plus a setting from another note"
+  },
+  {
+   "id": "scoped-multi-note-04",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "to retire stale flags, which prune command do I run and how soon must release toggles leave the code?",
+   "scope": {
+    "project": "tessera"
+   },
+   "relevant": [
+    {
+     "id": "tes-runbook-cleanup",
+     "grade": 2,
+     "expected_text": "tessera flags prune --older-than 90d --dry-run"
+    },
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Flag Lifecycle",
+     "expected_text": "90 days"
+    }
+   ],
+   "forbidden": [
+    "status-2026-w30"
+   ],
+   "note": "scoped pattern: procedure plus a setting from another note"
+  },
+  {
+   "id": "scoped-multi-note-05",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "clients get WKT_E_UPSTREAM_RESET on a route without an explicit timeout: what is the default route timeout and how do I stop the resets?",
+   "scope": {
+    "project": "wicket"
+   },
+   "relevant": [
+    {
+     "id": "wkt-runbook-resets",
+     "grade": 2
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Routing",
+     "expected_text": "10 second default"
+    }
+   ],
+   "forbidden": [
+    "tool-wicketctl"
+   ],
+   "note": "scoped pattern: procedure plus a setting from another note"
+  },
+  {
+   "id": "scoped-multi-note-06",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "I need to backfill the enrich stage: what is the backfill command and when does the nightly run start that pauses it?",
+   "scope": {
+    "project": "bramble"
+   },
+   "relevant": [
+    {
+     "id": "brm-backfill",
+     "grade": 2
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Schedule"
+    }
+   ],
+   "forbidden": [
+    "hal-pg-failover"
+   ],
+   "note": "scoped pattern: procedure plus a setting from another note"
+  },
+  {
+   "id": "scoped-multi-note-07",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "what caused the duplicate ledger entries, and what does the idempotency decision store with each key?",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 2
+    },
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2,
+     "expected_text": "24 hours"
+    }
+   ],
+   "forbidden": [
+    "meeting-2026-11-10"
+   ],
+   "note": "scoped pattern: error or incident plus the rule that it relates to"
+  },
+  {
+   "id": "scoped-multi-note-08",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "why did the canary rollout reach too many users, and how do rule groups work in flag schema v2?",
+   "scope": {
+    "project": "tessera"
+   },
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    },
+    {
+     "id": "tes-dec-schema-v2",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "tool-shipwright"
+   ],
+   "note": "scoped pattern: error or incident plus the rule that it relates to"
+  },
+  {
+   "id": "scoped-multi-note-09",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "why did search show stale prices, and what does the merge factor setting control?",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "qui-inc-stale",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Configuration"
+    }
+   ],
+   "forbidden": [
+    "meeting-2026-11-10"
+   ],
+   "note": "scoped pattern: error or incident plus the rule that it relates to"
+  },
+  {
+   "id": "scoped-multi-note-10",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "after the certificate expiry incident, when does CertExpirySoon fire and how often do the internal upstream certificates rotate?",
+   "scope": {
+    "project": "wicket"
+   },
+   "relevant": [
+    {
+     "id": "wkt-inc-cert",
+     "grade": 2,
+     "expected_text": "21 days"
+    },
+    {
+     "id": "wkt-dec-tls",
+     "grade": 2,
+     "expected_text": "30 days"
+    }
+   ],
+   "forbidden": [
+    "meeting-2026-12-08"
+   ],
+   "note": "scoped pattern: error or incident plus the rule that it relates to"
+  },
+  {
+   "id": "scoped-multi-note-11",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "a hotfix build hit MIGRATION_GAP: what does the error mean and where must a hotfix branch start?",
+   "scope": {
+    "project": "marlin"
+   },
+   "relevant": [
+    {
+     "id": "mar-storage",
+     "grade": 2,
+     "expected_text": "MIGRATION_GAP"
+    },
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Hotfix Builds",
+     "expected_text": "release tag"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme"
+   ],
+   "note": "scoped pattern: error or incident plus the rule that it relates to"
+  },
+  {
+   "id": "scoped-multi-note-12",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "a plugin fails with CORVID_E_PLUGIN_ABI after I installed Corvid with the install script: how do I fix the plugin and how does the script check the binary?",
+   "scope": {
+    "project": "corvid"
+   },
+   "relevant": [
+    {
+     "id": "cor-plugins",
+     "grade": 2
+    },
+    {
+     "id": "cor-handbook",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "tool-dashboards"
+   ],
+   "note": "scoped pattern: error or incident plus the rule that it relates to"
+  },
+  {
+   "id": "scoped-multi-note-13",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "what are the pager aliases of the owners of Halyard and Quillon?",
+   "scope": {
+    "path_prefix": "People"
+   },
+   "relevant": [
+    {
+     "id": "person-dana-okafor",
+     "grade": 2,
+     "expected_text": "@pager-ledger-primary"
+    },
+    {
+     "id": "person-lev-haddad",
+     "grade": 2,
+     "expected_text": "@pager-discovery"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-quillon-readme"
+   ],
+   "note": "scoped pattern: owner or team facts from two notes of one folder"
+  },
+  {
+   "id": "scoped-multi-note-14",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "who runs Wicket, and how long does a page wait before it goes to the secondary?",
+   "scope": {
+    "path_prefix": "Teams"
+   },
+   "relevant": [
+    {
+     "id": "team-edge",
+     "grade": 2,
+     "expected_text": "Selma Varga"
+    },
+    {
+     "id": "oncall-handbook",
+     "grade": 2,
+     "heading": "Paging",
+     "expected_text": "10 minutes"
+    }
+   ],
+   "forbidden": [
+    "proj-wicket-readme"
+   ],
+   "note": "scoped pattern: owner or team facts from two notes of one folder"
+  },
+  {
+   "id": "scoped-multi-note-15",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "which time zones are the owners of Marlin and Tessera in?",
+   "scope": {
+    "path_prefix": "People"
+   },
+   "relevant": [
+    {
+     "id": "person-mina-sato",
+     "grade": 2
+    },
+    {
+     "id": "person-ruth-calder",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "proj-marlin-readme",
+    "proj-tessera-readme"
+   ],
+   "note": "scoped pattern: owner or team facts from two notes of one folder"
+  },
+  {
+   "id": "scoped-multi-note-16",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "when does the ledger primary rota change and when does the edge rota hand over?",
+   "scope": {
+    "path_prefix": "Teams"
+   },
+   "relevant": [
+    {
+     "id": "team-ledger",
+     "grade": 2,
+     "expected_text": "Monday at 10:00 UTC"
+    },
+    {
+     "id": "team-edge",
+     "grade": 2,
+     "expected_text": "Thursday at 16:00 UTC"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme"
+   ],
+   "note": "scoped pattern: owner or team facts from two notes of one folder"
+  },
+  {
+   "id": "scoped-multi-note-17",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "who are the backups for the owners of Bramble and Corvid?",
+   "scope": {
+    "path_prefix": "People"
+   },
+   "relevant": [
+    {
+     "id": "person-tomas-ibarra",
+     "grade": 2,
+     "expected_text": "Aiko Tran"
+    },
+    {
+     "id": "person-ines-wolde",
+     "grade": 2,
+     "expected_text": "Omar Feld"
+    }
+   ],
+   "forbidden": [
+    "proj-bramble-readme",
+    "cor-handbook"
+   ],
+   "note": "scoped pattern: owner or team facts from two notes of one folder"
+  },
+  {
+   "id": "scoped-multi-note-18",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "who are the members of Team Mobile and Team Discovery?",
+   "scope": {
+    "path_prefix": "Teams"
+   },
+   "relevant": [
+    {
+     "id": "team-mobile",
+     "grade": 2
+    },
+    {
+     "id": "team-discovery",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "proj-marlin-readme"
+   ],
+   "note": "scoped pattern: owner or team facts from two notes of one folder"
+  },
+  {
+   "id": "scoped-multi-note-19",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "QX-4410 keeps firing: what are the runbook steps, what does the merge factor default to, and what happened when it was lowered?",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "qui-runbook-shard-lag",
+     "grade": 2
+    },
+    {
+     "id": "proj-quillon-readme",
+     "grade": 2,
+     "heading": "Configuration",
+     "expected_text": "defaults to 8"
+    },
+    {
+     "id": "qui-inc-stale",
+     "grade": 2
+    }
+   ],
+   "forbidden": [
+    "hal-runbook-skew"
+   ],
+   "note": "scoped pattern: three notes in one scope"
+  },
+  {
+   "id": "scoped-multi-note-20",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "for the duplicate ledger entries: what caused them, how long are idempotency keys kept, and which release reused keys across retries?",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "hal-inc-double-posting",
+     "grade": 2
+    },
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2,
+     "expected_text": "24 hours"
+    },
+    {
+     "id": "hal-changelog",
+     "grade": 2,
+     "expected_text": "Idempotency keys are reused across client retries"
+    }
+   ],
+   "forbidden": [
+    "mar-changelog"
+   ],
+   "note": "scoped pattern: three notes in one scope"
+  },
+  {
+   "id": "scoped-multi-note-21",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "what did Marlin 4.2 add, how many bytes does per-field merging add per edited field, and how long does a build stay in the internal ring before beta?",
+   "scope": {
+    "project": "marlin"
+   },
+   "relevant": [
+    {
+     "id": "mar-changelog",
+     "grade": 2
+    },
+    {
+     "id": "mar-dec-conflicts",
+     "grade": 2
+    },
+    {
+     "id": "mar-release-guide",
+     "grade": 2,
+     "heading": "Beta ring"
+    }
+   ],
+   "forbidden": [
+    "meeting-2026-11-17"
+   ],
+   "note": "scoped pattern: three notes in one scope"
+  },
+  {
+   "id": "scoped-multi-note-22",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "for TLS at the edge: where does TLS end, when do public certificates renew, and when does CertExpirySoon fire?",
+   "scope": {
+    "project": "wicket"
+   },
+   "relevant": [
+    {
+     "id": "wkt-dec-tls",
+     "grade": 2,
+     "expected_text": "TLS ends at Wicket"
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "TLS Certificates",
+     "expected_text": "30 days before expiry"
+    },
+    {
+     "id": "wkt-inc-cert",
+     "grade": 2,
+     "expected_text": "21 days"
+    }
+   ],
+   "forbidden": [
+    "meeting-2026-12-08"
+   ],
+   "note": "scoped pattern: three notes in one scope"
+  },
+  {
+   "id": "scoped-multi-note-23",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "for late records in Bramble: how late can a record arrive, how do I reprocess a date range, and when must the nightly run finish?",
+   "scope": {
+    "project": "bramble"
+   },
+   "relevant": [
+    {
+     "id": "brm-dec-late-data",
+     "grade": 2,
+     "expected_text": "48 hours"
+    },
+    {
+     "id": "brm-backfill",
+     "grade": 2,
+     "expected_text": "bramble backfill"
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Schedule",
+     "expected_text": "07:00 UTC"
+    }
+   ],
+   "forbidden": [
+    "hal-changelog"
+   ],
+   "note": "scoped pattern: three notes in one scope"
+  },
+  {
+   "id": "scoped-multi-note-24",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "for a mis-targeted rollout: what caused TES-140, how do I kill the flag, and how often do SDKs refresh their cached rules?",
+   "scope": {
+    "project": "tessera"
+   },
+   "relevant": [
+    {
+     "id": "tes-inc-mistarget",
+     "grade": 2
+    },
+    {
+     "id": "tes-killswitch",
+     "grade": 2
+    },
+    {
+     "id": "proj-tessera-readme",
+     "grade": 2,
+     "heading": "Evaluation SDK"
+    }
+   ],
+   "forbidden": [
+    "tool-shipwright"
+   ],
+   "note": "scoped pattern: three notes in one scope"
+  },
+  {
+   "id": "scoped-multi-note-25",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "which is longer: the idempotency key lifetime or the time ledger skew may persist before escalation?",
+   "scope": {
+    "project": "halyard"
+   },
+   "relevant": [
+    {
+     "id": "hal-dec-idempotency",
+     "grade": 2,
+     "expected_text": "24 hours"
+    },
+    {
+     "id": "hal-runbook-skew",
+     "grade": 2,
+     "expected_text": "20 minutes"
+    },
+    {
+     "id": "proj-halyard-readme",
+     "grade": 1
+    }
+   ],
+   "forbidden": [
+    "mar-runbook-cursor"
+   ],
+   "note": "scoped pattern: two values from two notes"
+  },
+  {
+   "id": "scoped-multi-note-26",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "where do I ask for a partner rate limit exception, and when does an exception expire?",
+   "scope": {
+    "project": "wicket"
+   },
+   "relevant": [
+    {
+     "id": "team-edge",
+     "grade": 2,
+     "expected_text": "#wicket-edge"
+    },
+    {
+     "id": "proj-wicket-readme",
+     "grade": 2,
+     "heading": "Exceptions",
+     "expected_text": "90 days"
+    }
+   ],
+   "forbidden": [
+    "tool-wicketctl"
+   ],
+   "note": "scoped pattern: two values from two notes"
+  },
+  {
+   "id": "scoped-multi-note-27",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "how often does the app poll after the battery drain fix, and how long does a sync cursor stay valid?",
+   "scope": {
+    "project": "marlin"
+   },
+   "relevant": [
+    {
+     "id": "mar-inc-battery",
+     "grade": 2
+    },
+    {
+     "id": "proj-marlin-readme",
+     "grade": 2,
+     "heading": "Sync Protocol"
+    }
+   ],
+   "forbidden": [
+    "tes-killswitch"
+   ],
+   "note": "scoped pattern: two values from two notes"
+  },
+  {
+   "id": "scoped-multi-note-28",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "how much extra CPU does ICU segmentation cost at index time, and which k1 and b values does Quillon rank with?",
+   "scope": {
+    "project": "quillon"
+   },
+   "relevant": [
+    {
+     "id": "qui-dec-tokenizer",
+     "grade": 2,
+     "expected_text": "15 percent"
+    },
+    {
+     "id": "qui-relevance",
+     "grade": 2,
+     "expected_text": "k1 = 1.2 and b = 0.75"
+    }
+   ],
+   "forbidden": [
+    "glossary"
+   ],
+   "note": "scoped pattern: two values from two notes"
+  },
+  {
+   "id": "scoped-multi-note-29",
+   "category": "scoped_multi_note",
+   "split": "dev",
+   "query": "how do I install Corvid now, and how do I turn off its telemetry?",
+   "scope": {
+    "project": "corvid"
+   },
+   "relevant": [
+    {
+     "id": "cor-handbook",
+     "grade": 2,
+     "expected_text": "scripts/install-corvid.sh"
+    },
+    {
+     "id": "cor-telemetry",
+     "grade": 2,
+     "expected_text": "CORVID_TELEMETRY=off"
+    }
+   ],
+   "forbidden": [
+    "tool-shipwright"
+   ],
+   "note": "scoped pattern: two values from two notes"
+  },
+  {
+   "id": "scoped-multi-note-30",
+   "category": "scoped_multi_note",
+   "split": "holdout",
+   "query": "what is the path of the orders schema, and at what time does the pipeline start each night?",
+   "scope": {
+    "project": "bramble"
+   },
+   "relevant": [
+    {
+     "id": "brm-contracts",
+     "grade": 2
+    },
+    {
+     "id": "proj-bramble-readme",
+     "grade": 2,
+     "heading": "Schedule"
+    }
+   ],
+   "forbidden": [
+    "proj-halyard-readme"
+   ],
+   "note": "scoped pattern: two values from two notes"
+  },
+  {
+   "id": "scoped-no-answer-01",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "what is the Halyard skew tolerance and how many nodes are in the writer pool?",
+   "scope": {
+    "project": "halyard"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: each scope note holds a part, the asked part is absent"
+  },
+  {
+   "id": "scoped-no-answer-02",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "how many shards does Quillon have and how much disk does each shard use?",
+   "scope": {
+    "project": "quillon"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: each scope note holds a part, the asked part is absent"
+  },
+  {
+   "id": "scoped-no-answer-03",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "how long does a cursor stay valid and how many parked cursors can the server hold?",
+   "scope": {
+    "project": "marlin"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: each scope note holds a part, the asked part is absent"
+  },
+  {
+   "id": "scoped-no-answer-04",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "which SDK languages does Tessera have and which SDK version is the oldest supported one?",
+   "scope": {
+    "project": "tessera"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: each scope note holds a part, the asked part is absent"
+  },
+  {
+   "id": "scoped-no-answer-05",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "what are the default Wicket rate limits and how many proxy nodes run in the fleet?",
+   "scope": {
+    "project": "wicket"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: each scope note holds a part, the asked part is absent"
+  },
+  {
+   "id": "scoped-no-answer-06",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "when does the Bramble pipeline start and how many rows does a nightly run load?",
+   "scope": {
+    "project": "bramble"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: each scope note holds a part, the asked part is absent"
+  },
+  {
+   "id": "scoped-no-answer-07",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "what are the alert names for Tessera?",
+   "scope": {
+    "project": "tessera"
+   },
+   "no_answer": true,
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-wicket-readme"
+   ],
+   "note": "scoped pattern: attribute that only another scope states"
+  },
+  {
+   "id": "scoped-no-answer-08",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "what is the URL of the Bramble overview dashboard?",
+   "scope": {
+    "project": "bramble"
+   },
+   "no_answer": true,
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-quillon-readme"
+   ],
+   "note": "scoped pattern: attribute that only another scope states"
+  },
+  {
+   "id": "scoped-no-answer-09",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "how do I roll back a Corvid release?",
+   "scope": {
+    "project": "corvid"
+   },
+   "no_answer": true,
+   "forbidden": [
+    "proj-halyard-readme",
+    "tool-shipwright"
+   ],
+   "note": "scoped pattern: attribute that only another scope states"
+  },
+  {
+   "id": "scoped-no-answer-10",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "which local port does the Marlin admin UI listen on?",
+   "scope": {
+    "project": "marlin"
+   },
+   "no_answer": true,
+   "forbidden": [
+    "proj-halyard-readme",
+    "proj-wicket-readme"
+   ],
+   "note": "scoped pattern: attribute that only another scope states"
+  },
+  {
+   "id": "scoped-no-answer-11",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "how long does Quillon remember idempotency keys?",
+   "scope": {
+    "project": "quillon"
+   },
+   "no_answer": true,
+   "forbidden": [
+    "hal-dec-idempotency",
+    "proj-halyard-readme"
+   ],
+   "note": "scoped pattern: attribute that only another scope states"
+  },
+  {
+   "id": "scoped-no-answer-12",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "how do I promote a Wicket replica database?",
+   "scope": {
+    "project": "wicket"
+   },
+   "no_answer": true,
+   "forbidden": [
+    "hal-pg-failover",
+    "tool-halyardctl"
+   ],
+   "note": "scoped pattern: attribute that only another scope states"
+  },
+  {
+   "id": "scoped-no-answer-13",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "does the reconciler pause while the writer commits a batch of 500 postings?",
+   "scope": {
+    "project": "halyard"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: link between two in-scope facts that no note states"
+  },
+  {
+   "id": "scoped-no-answer-14",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "which Quillon shard holds the Japanese catalog titles?",
+   "scope": {
+    "project": "quillon"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: link between two in-scope facts that no note states"
+  },
+  {
+   "id": "scoped-no-answer-15",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "which Marlin storage migration number added the per-field vector clocks?",
+   "scope": {
+    "project": "marlin"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: link between two in-scope facts that no note states"
+  },
+  {
+   "id": "scoped-no-answer-16",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "which rule group priority does a killed Tessera flag use?",
+   "scope": {
+    "project": "tessera"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: link between two in-scope facts that no note states"
+  },
+  {
+   "id": "scoped-no-answer-17",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "which entry in routes.yaml serves the bulk import host?",
+   "scope": {
+    "project": "wicket"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: link between two in-scope facts that no note states"
+  },
+  {
+   "id": "scoped-no-answer-18",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "which Bramble source sends the most late records for the orders schema?",
+   "scope": {
+    "project": "bramble"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: link between two in-scope facts that no note states"
+  },
+  {
+   "id": "scoped-no-answer-19",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "why did Halyard raise skew_tolerance_ms to 2000?",
+   "scope": {
+    "project": "halyard"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: presupposition failure inside the scope"
+  },
+  {
+   "id": "scoped-no-answer-20",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "why did Marlin 4.2 bring back last writer wins?",
+   "scope": {
+    "project": "marlin"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: presupposition failure inside the scope"
+  },
+  {
+   "id": "scoped-no-answer-21",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "why did Quillon replace BM25 with a learned ranker?",
+   "scope": {
+    "project": "quillon"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: presupposition failure inside the scope"
+  },
+  {
+   "id": "scoped-no-answer-22",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "why did Wicket stop adding the X-Request-Id header?",
+   "scope": {
+    "project": "wicket"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: presupposition failure inside the scope"
+  },
+  {
+   "id": "scoped-no-answer-23",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "why did the Corvid install script stop verifying the checksum?",
+   "scope": {
+    "project": "corvid"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: presupposition failure inside the scope"
+  },
+  {
+   "id": "scoped-no-answer-24",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "why did Tessera stop requiring a targeting key on rule groups?",
+   "scope": {
+    "project": "tessera"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: presupposition failure inside the scope"
+  },
+  {
+   "id": "scoped-no-answer-25",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "who decided the half-even rounding rule for Halyard?",
+   "scope": {
+    "project": "halyard"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: who, when, or how long inside the scope without that answer"
+  },
+  {
+   "id": "scoped-no-answer-26",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "who decided that Bramble does not fall back to cached schemas?",
+   "scope": {
+    "project": "bramble"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: who, when, or how long inside the scope without that answer"
+  },
+  {
+   "id": "scoped-no-answer-27",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "who wrote the Wicket header normalization decision?",
+   "scope": {
+    "project": "wicket"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: who, when, or how long inside the scope without that answer"
+  },
+  {
+   "id": "scoped-no-answer-28",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "who added the per-locale synonym files in QUI-205?",
+   "scope": {
+    "project": "quillon"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: who, when, or how long inside the scope without that answer"
+  },
+  {
+   "id": "scoped-no-answer-29",
+   "category": "scoped_no_answer",
+   "split": "dev",
+   "query": "when was the Tessera kill switch procedure last tested?",
+   "scope": {
+    "project": "tessera"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: who, when, or how long inside the scope without that answer"
+  },
+  {
+   "id": "scoped-no-answer-30",
+   "category": "scoped_no_answer",
+   "split": "holdout",
+   "query": "how long does a Marlin storage migration take on a device?",
+   "scope": {
+    "project": "marlin"
+   },
+   "no_answer": true,
+   "note": "scoped pattern: who, when, or how long inside the scope without that answer"
+  }
+ ]
+}

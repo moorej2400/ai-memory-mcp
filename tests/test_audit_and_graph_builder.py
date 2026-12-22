@@ -39,14 +39,12 @@ def test_retrieval_audit_records_query_result_and_performance(
     assert record["query_sha256"]
     assert record["query_characters"] == len(query)
     assert record["elapsed_ms"] >= 0
-    assert record["response"]["status"] == result.status
     assert record["response"]["evidence_count"] == 1
     assert record["response"]["evidence"][0]["evidence_class"] == "distilled"
     assert record["diagnostics"]["route"] == "search"
     assert set(record["diagnostics"]["provider_latency_ms"]) == {
         "lexical",
         "semantic",
-        "graph",
         "fusion",
         "rerank",
         "context",

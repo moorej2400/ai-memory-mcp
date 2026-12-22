@@ -16,3 +16,6 @@ __pycache__/
 benchmarks/runs/
 docs/archive/
 !AGENTS.md
+
+# Agent worktrees
+/.claude/worktrees/

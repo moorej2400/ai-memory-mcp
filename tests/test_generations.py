@@ -91,7 +91,7 @@ def _raw_batch(batch_id: str, text: str) -> ParsedArtifactBatch:
 
 
 def test_response_coverage_stays_with_the_searched_generation(tmp_path):
-    from ai_memory_mcp.server import _modern_response
+    from ai_memory_mcp.server import _tool_response
     settings = _settings(tmp_path)
     service = MemoryService(settings)
     assert service.sync().ok
@@ -101,7 +101,7 @@ def test_response_coverage_stays_with_the_searched_generation(tmp_path):
     scoped = service.recall("generation record", root_scope="work")
     assert scoped._execution_state.execution == "complete"
     assert service.sync().ok
-    assert _modern_response(response, settings).coverage.artifact_semantic_lag == 1
+    assert _tool_response(response).coverage.artifact_semantic_lag == 1
 
 
 def test_corrupt_immutable_segment_cannot_pass_retention_validation(tmp_path):
@@ -532,7 +532,6 @@ def test_recall_does_not_fall_back_when_generation_components_are_missing(
     response = service.recall("coordinated generation")
     status = service.status()
 
-    assert response.status == "answered"
     assert any("graph component is missing" in item for item in response.warnings)
     assert any(
         "semantic component is missing" in item for item in response.warnings

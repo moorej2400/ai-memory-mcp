@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import constants
 from .platform_paths import path_key
 
 
@@ -41,22 +43,23 @@ def _load_dotenv(path: Path) -> None:
 
 
 def _configured_path(name: str, default: Path) -> Path:
-    value = os.getenv(name)
+    value = os.getenv(name, "").strip()
+    path = Path(os.path.expandvars(value)).expanduser() if value else default
+    return Path(os.path.abspath(path))
+
+
+def resolve_local_model(value: str) -> str:
+    """Return a model ID unchanged, or an existing local path as absolute."""
+    value = value.strip()
     if not value:
-        return default
-    return Path(os.path.expandvars(value)).expanduser()
-
-
-def _configured_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    normalized = value.strip().casefold()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"{name} must be true or false.")
+        return value
+    candidate = Path(os.path.expandvars(value)).expanduser()
+    try:
+        if candidate.exists():
+            return str(candidate.resolve())
+    except OSError:
+        pass
+    return value
 
 
 SOURCE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -95,24 +98,111 @@ def _retrieval_sources() -> tuple[MemorySource, ...]:
             )
         configured = {str(key): str(value) for key, value in payload.items()}
 
-    personal = os.getenv("AI_MEMORY_PERSONAL_DIR", "").strip()
-    if personal:
-        configured.setdefault("personal", personal)
-
     sources: list[MemorySource] = []
     for name, value in configured.items():
         source_id = _source_id(name)
-        if not value.strip():
+        cleaned = value.strip()
+        if not cleaned:
             raise ValueError(
                 f"Memory retrieval source '{source_id}' has no directory."
             )
         sources.append(
             MemorySource(
                 source_id=source_id,
-                root=Path(os.path.expandvars(value)).expanduser(),
+                root=Path(os.path.abspath(Path(os.path.expandvars(cleaned)).expanduser())),
             )
         )
     return tuple(sorted(sources, key=lambda source: source.source_id))
+
+
+_KNOWN_SETTINGS = frozenset({
+    "AI_MEMORY_WORK_DIR", "AI_MEMORY_RETRIEVAL_SOURCES", "AI_MEMORY_DATA_DIR",
+    "AI_MEMORY_PRIVATE_REPOSITORY_TERMS", "AI_MEMORY_RETRIEVAL_EVAL_CASES",
+    "AI_MEMORY_ARTIFACT_COMMAND", "AI_MEMORY_ARTIFACT_TIMEOUT_MS",
+})
+_DATA_PATHS: dict[str, tuple[str, ...]] = {
+    "AI_MEMORY_MCP_STATE_DIR": ("indexes",),
+    "AI_MEMORY_LOG_DIR": ("logs",),
+    "AI_MEMORY_ARTIFACT_DB": ("raw", "artifacts.sqlite3"),
+    "AI_MEMORY_ARTIFACT_OBJECTS_DIR": ("raw", "objects"),
+    "AI_MEMORY_ARTIFACT_BACKUP_DIR": ("backups",),
+}
+_GUARDED_SETTINGS = frozenset({
+    *_DATA_PATHS,
+    "AI_MEMORY_DIR",
+    "AI_MEMORY_PERSONAL_DIR",
+    "AI_MEMORY_PRIMARY_SOURCE_ID",
+    "AI_MEMORY_ARCHIVE_SOURCES",
+})
+
+
+def _validate_data_root(
+    data_root: Path,
+    source_roots: tuple[Path, ...],
+) -> None:
+    """Reject a data directory equal to or visibly inside any notes folder."""
+    resolved_data = data_root.resolve()
+    for source_root in source_roots:
+        resolved_source = source_root.resolve()
+        if path_key(data_root) == path_key(source_root):
+            raise ValueError(
+                f"AI_MEMORY_DATA_DIR ({data_root}) must not equal a notes folder ({source_root})."
+            )
+        try:
+            rel = resolved_data.relative_to(resolved_source)
+        except ValueError:
+            continue
+        if not any(part.startswith(".") for part in rel.parts):
+            raise ValueError(
+                f"AI_MEMORY_DATA_DIR ({data_root}) must not sit inside a notes folder ({source_root}) "
+                "without a hidden (dot) folder between them."
+            )
+
+
+def _check_removed_settings(
+    *, root: Path, data_root: Path, retrieval_sources: tuple[MemorySource, ...],
+) -> None:
+    """Stop on removed settings that risk opening the wrong data; warn on unknown AI_MEMORY_* names."""
+    problems: list[str] = []
+    expected = {name: data_root.joinpath(*parts) for name, parts in _DATA_PATHS.items()}
+    expected["AI_MEMORY_DIR"] = root
+    for name, target in expected.items():
+        raw = os.getenv(name, "").strip()
+        if raw and path_key(Path(os.path.expandvars(raw)).expanduser()) != path_key(target):
+            problems.append(f"{name}={raw}")
+    personal = os.getenv("AI_MEMORY_PERSONAL_DIR", "").strip()
+    if personal and path_key(Path(os.path.expandvars(personal)).expanduser()) not in {
+        path_key(source.root) for source in retrieval_sources
+    }:
+        problems.append(f"AI_MEMORY_PERSONAL_DIR={personal} (add to AI_MEMORY_RETRIEVAL_SOURCES)")
+    primary_id = os.getenv("AI_MEMORY_PRIMARY_SOURCE_ID", "").strip()
+    if primary_id and primary_id.casefold() != constants.PRIMARY_SOURCE_ID:
+        problems.append(f"AI_MEMORY_PRIMARY_SOURCE_ID={primary_id} (edit PRIMARY_SOURCE_ID in constants.py)")
+    archives = os.getenv("AI_MEMORY_ARCHIVE_SOURCES", "").strip()
+    if archives:
+        problems.append(
+            f"AI_MEMORY_ARCHIVE_SOURCES={archives} (remove that folder from AI_MEMORY_RETRIEVAL_SOURCES)"
+        )
+    if problems:
+        raise ValueError(
+            "Removed AI Memory settings do not match the current layout: "
+            + "; ".join(problems)
+            + ". Set AI_MEMORY_DATA_DIR to the folder that holds indexes, logs, raw, and backups; "
+            "the database must be raw/artifacts.sqlite3, so stop the server, back it up, and rename it if needed "
+            "(first move an existing file with that name aside, never overwrite it); "
+            "then remove the old names; see the upgrade section of docs/configuration.md."
+        )
+    unknown = sorted(
+        name for name, val in os.environ.items()
+        if name.startswith("AI_MEMORY_") and val.strip()
+        and name not in _KNOWN_SETTINGS and name not in _GUARDED_SETTINGS
+    )
+    if unknown:
+        print(
+            "warning: unknown or removed AI Memory settings have no effect and can be removed: "
+            + ", ".join(unknown),
+            file=sys.stderr,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,186 +212,82 @@ class Settings:
     # Read only when no coordinated generation exists. Releases before the
     # Graphify removal published the graph at this path.
     graph_path: Path
-    primary_source_id: str = "core"
+    primary_source_id: str = constants.PRIMARY_SOURCE_ID
     retrieval_sources: tuple[MemorySource, ...] = ()
-    host: str = "127.0.0.1"
-    port: int = 4334
-    result_limit: int = 8
-    semantic_dimensions: int = 1024
-    rrf_k: int = 60
-    graph_depth: int = 2
+    host: str = constants.MCP_HOST
+    port: int = constants.MCP_PORT
+    semantic_dimensions: int = constants.HASHED_SEMANTIC_DIMENSIONS
     log_dir: Path | None = None
-    audit_logging_enabled: bool = True
-    query_log_content: bool = False
-    audit_log_max_bytes: int = 25_000_000
-    audit_lock_timeout_seconds: float = 10.0
-    index_lock_timeout_seconds: float = 300.0
-    recall_timeout_seconds: float = 30.0
-    recall_worker_count: int = 2
-    recall_queue_capacity: int = 8
-    recall_worker_max_requests: int = 500
-    vector_block_size: int = 1024
-    vector_max_vectors: int = 200_000
-    vector_max_seconds: float = 8.0
-    ann_candidate_limit: int = 10_000
-    context_max_characters: int = 5000
-    embedding_provider: str = "auto"
+    data_dir: Path | None = None
+    audit_logging_enabled: bool = constants.AUDIT_LOGGING_ENABLED
+    query_log_content: bool = constants.QUERY_LOG_CONTENT
+    audit_log_max_bytes: int = constants.AUDIT_LOG_MAX_BYTES
+    audit_lock_timeout_seconds: float = constants.AUDIT_LOCK_TIMEOUT_SECONDS
+    index_lock_timeout_seconds: float = constants.INDEX_LOCK_TIMEOUT_SECONDS
+    recall_timeout_seconds: float = constants.RECALL_TIMEOUT_SECONDS
+    recall_worker_count: int = constants.RECALL_WORKERS
+    recall_queue_capacity: int = constants.RECALL_QUEUE_CAPACITY
+    recall_worker_max_requests: int = constants.RECALL_WORKER_MAX_REQUESTS
+    vector_max_vectors: int = constants.VECTOR_MAX_VECTORS
+    vector_max_seconds: float = constants.VECTOR_MAX_SECONDS
+    archive_source_ids: tuple[str, ...] = ()
+    embedding_provider: str = constants.EMBEDDING_PROVIDER
     embedding_model: str = ""
     artifact_db: Path = Path.home() / ".ai-memory" / "artifacts.sqlite3"
     artifact_objects_dir: Path = Path.home() / ".ai-memory" / "objects"
     artifact_backup_dir: Path = Path.home() / ".ai-memory" / "backups"
-    artifact_batch_max_bytes: int = 268_435_456
-    generation_retention_count: int = 2
-    generation_lease_ttl_seconds: int = 86_400
+    generation_retention_count: int = constants.GENERATION_RETENTION_COUNT
+    self_echo_authors: tuple[str, ...] = constants.SELF_ECHO_AUTHORS
+    # Internal override for tests and evaluation tools. Settings.from_env()
+    # always enables "gte" with the shared model host; a Settings built in
+    # code defaults to "none" and model_host="off" so tests never load a real
+    # model by accident.
+    reranker: str = "none"
+    reranker_model: str = ""
+    rerank_depth: int = constants.RERANK_DEPTH
+    model_host: str = "off"
+    model_host_idle_seconds: float = constants.MODEL_HOST_IDLE_SECONDS
+    model_host_timeout_seconds: float = constants.MODEL_HOST_TIMEOUT_SECONDS
 
     @classmethod
     def from_env(cls) -> "Settings":
         _load_dotenv(project_root() / ".env")
         home = _default_home()
         root = _configured_path("AI_MEMORY_WORK_DIR", home / "AI-Memory")
-        data_root = root / ".ai-memory"
-        state = _configured_path(
-            "AI_MEMORY_MCP_STATE_DIR", data_root / "indexes"
+        data_root = _configured_path("AI_MEMORY_DATA_DIR", root / ".ai-memory")
+        retrieval_sources = _retrieval_sources()
+        _validate_data_root(
+            data_root, (root, *(source.root for source in retrieval_sources))
         )
+        _check_removed_settings(
+            root=root,
+            data_root=data_root,
+            retrieval_sources=retrieval_sources,
+        )
+        state = data_root / "indexes"
         # The legacy state directory keeps an upgraded installation readable
         # until its first memory_sync publishes a native generation.
-        legacy_graph_state = _configured_path(
-            "AI_MEMORY_GRAPHIFY_STATE_DIR",
-            data_root / "provider-state" / "graphify",
-        )
-        graph = _configured_path(
-            "AI_MEMORY_GRAPH_PATH",
-            legacy_graph_state
+        graph = (
+            data_root
+            / "provider-state"
+            / "graphify"
             / "corpora"
             / "ai-memory"
             / "graphify-out"
-            / "graph.json",
+            / "graph.json"
         )
-        artifact_batch_max_bytes = int(
-            os.getenv("AI_MEMORY_ARTIFACT_BATCH_MAX_BYTES", "268435456")
-        )
-        if artifact_batch_max_bytes <= 0:
-            raise ValueError(
-                "AI_MEMORY_ARTIFACT_BATCH_MAX_BYTES must be positive."
-            )
-        recall_timeout_seconds = float(
-            os.getenv("AI_MEMORY_MCP_RECALL_TIMEOUT_SECONDS", "30")
-        )
-        if recall_timeout_seconds <= 0:
-            raise ValueError(
-                "AI_MEMORY_MCP_RECALL_TIMEOUT_SECONDS must be positive."
-            )
-        recall_worker_count = int(os.getenv("AI_MEMORY_RECALL_WORKERS", "2"))
-        recall_queue_capacity = int(os.getenv("AI_MEMORY_RECALL_QUEUE_CAPACITY", "8"))
-        recall_worker_max_requests = int(
-            os.getenv("AI_MEMORY_RECALL_WORKER_MAX_REQUESTS", "500")
-        )
-        vector_block_size = int(os.getenv("AI_MEMORY_VECTOR_BLOCK_SIZE", "1024"))
-        vector_max_vectors = int(os.getenv("AI_MEMORY_VECTOR_MAX_VECTORS", "200000"))
-        vector_max_seconds = float(os.getenv("AI_MEMORY_VECTOR_MAX_SECONDS", "8"))
-        ann_candidate_limit = int(os.getenv("AI_MEMORY_ANN_CANDIDATE_LIMIT", "10000"))
-        context_max_characters = int(
-            os.getenv("AI_MEMORY_CONTEXT_MAX_CHARACTERS", "5000")
-        )
-        if not 1 <= recall_worker_count <= 16:
-            raise ValueError("AI_MEMORY_RECALL_WORKERS must be from 1 through 16.")
-        if not 0 <= recall_queue_capacity <= 1000:
-            raise ValueError(
-                "AI_MEMORY_RECALL_QUEUE_CAPACITY must be from 0 through 1000."
-            )
-        if not 1 <= recall_worker_max_requests <= 100000:
-            raise ValueError(
-                "AI_MEMORY_RECALL_WORKER_MAX_REQUESTS must be from 1 through 100000."
-            )
-        if not 64 <= vector_block_size <= 16384:
-            raise ValueError("AI_MEMORY_VECTOR_BLOCK_SIZE must be from 64 through 16384.")
-        if not 1000 <= vector_max_vectors <= 5_000_000:
-            raise ValueError(
-                "AI_MEMORY_VECTOR_MAX_VECTORS must be from 1000 through 5000000."
-            )
-        if not 0.1 <= vector_max_seconds <= 120.0:
-            raise ValueError("AI_MEMORY_VECTOR_MAX_SECONDS must be from 0.1 through 120.")
-        if not 1000 <= ann_candidate_limit <= 100000:
-            raise ValueError(
-                "AI_MEMORY_ANN_CANDIDATE_LIMIT must be from 1000 through 100000."
-            )
-        if not 1000 <= context_max_characters <= 50000:
-            raise ValueError(
-                "AI_MEMORY_CONTEXT_MAX_CHARACTERS must be from 1000 through 50000."
-            )
         return cls(
             memory_root=root,
             state_dir=state,
             graph_path=graph,
-            primary_source_id=_source_id(
-                os.getenv("AI_MEMORY_PRIMARY_SOURCE_ID", "core")
-            ),
-            retrieval_sources=_retrieval_sources(),
-            host=os.getenv("AI_MEMORY_MCP_HOST", "127.0.0.1"),
-            port=int(os.getenv("AI_MEMORY_MCP_PORT", "4334")),
-            result_limit=int(os.getenv("AI_MEMORY_MCP_RESULT_LIMIT", "8")),
-            semantic_dimensions=int(
-                os.getenv("AI_MEMORY_MCP_SEMANTIC_DIMENSIONS", "1024")
-            ),
-            rrf_k=int(os.getenv("AI_MEMORY_MCP_RRF_K", "60")),
-            graph_depth=int(os.getenv("AI_MEMORY_MCP_GRAPH_DEPTH", "2")),
-            log_dir=_configured_path(
-                "AI_MEMORY_LOG_DIR",
-                data_root / "logs",
-            ),
-            audit_logging_enabled=_configured_bool(
-                "AI_MEMORY_AUDIT_LOGGING",
-                True,
-            ),
-            query_log_content=_configured_bool("AI_MEMORY_QUERY_LOG_CONTENT", False),
-            audit_log_max_bytes=int(
-                os.getenv("AI_MEMORY_AUDIT_LOG_MAX_BYTES", "25000000")
-            ),
-            audit_lock_timeout_seconds=float(
-                os.getenv("AI_MEMORY_AUDIT_LOCK_TIMEOUT_SECONDS", "10")
-            ),
-            index_lock_timeout_seconds=float(
-                os.getenv("AI_MEMORY_INDEX_LOCK_TIMEOUT_SECONDS", "300")
-            ),
-            recall_timeout_seconds=recall_timeout_seconds,
-            recall_worker_count=recall_worker_count,
-            recall_queue_capacity=recall_queue_capacity,
-            recall_worker_max_requests=recall_worker_max_requests,
-            vector_block_size=vector_block_size,
-            vector_max_vectors=vector_max_vectors,
-            vector_max_seconds=vector_max_seconds,
-            ann_candidate_limit=ann_candidate_limit,
-            context_max_characters=context_max_characters,
-            embedding_provider=os.getenv(
-                "AI_MEMORY_MCP_EMBEDDING_PROVIDER", "auto"
-            ),
-            embedding_model=os.getenv("AI_MEMORY_MCP_EMBEDDING_MODEL", ""),
-            artifact_db=_configured_path(
-                "AI_MEMORY_ARTIFACT_DB",
-                data_root / "raw" / "artifacts.sqlite3",
-            ),
-            artifact_objects_dir=_configured_path(
-                "AI_MEMORY_ARTIFACT_OBJECTS_DIR",
-                data_root / "raw" / "objects",
-            ),
-            artifact_backup_dir=_configured_path(
-                "AI_MEMORY_ARTIFACT_BACKUP_DIR",
-                data_root / "backups",
-            ),
-            artifact_batch_max_bytes=artifact_batch_max_bytes,
-            generation_retention_count=max(
-                2,
-                int(os.getenv("AI_MEMORY_GENERATION_RETENTION_COUNT", "2")),
-            ),
-            generation_lease_ttl_seconds=max(
-                300,
-                int(
-                    os.getenv(
-                        "AI_MEMORY_GENERATION_LEASE_TTL_SECONDS",
-                        "86400",
-                    )
-                ),
-            ),
+            retrieval_sources=retrieval_sources,
+            log_dir=data_root / "logs",
+            data_dir=data_root,
+            artifact_db=data_root / "raw" / "artifacts.sqlite3",
+            artifact_objects_dir=data_root / "raw" / "objects",
+            artifact_backup_dir=data_root / "backups",
+            reranker=constants.DEFAULT_RERANKER,
+            model_host=constants.MODEL_HOST_MODE,
         )
 
     @property
@@ -326,7 +312,7 @@ class Settings:
 
     @property
     def data_root(self) -> Path:
-        return self.memory_root / ".ai-memory"
+        return self.data_dir or (self.memory_root / ".ai-memory")
 
     @property
     def migration_dir(self) -> Path:

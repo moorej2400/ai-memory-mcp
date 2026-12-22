@@ -202,4 +202,7 @@ def test_module_exposes_only_helpers_that_are_used(tmp_path: Path) -> None:
         "subprocess_python",
         "user_app_data_dir",
         "path_key",
+        "pid_is_running",
+        "trash_directory",
+        "move_to_trash",
     }

@@ -15,16 +15,7 @@ def _configure(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("AI_MEMORY_WORK_DIR", str(tmp_path / "vault"))
-    monkeypatch.setenv("AI_MEMORY_MCP_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("AI_MEMORY_ARTIFACT_DB", str(tmp_path / "artifacts.sqlite3"))
-    monkeypatch.setenv(
-        "AI_MEMORY_ARTIFACT_OBJECTS_DIR",
-        str(tmp_path / "objects"),
-    )
-    monkeypatch.setenv(
-        "AI_MEMORY_ARTIFACT_BACKUP_DIR",
-        str(tmp_path / "backups"),
-    )
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(tmp_path / "data"))
 
 
 def _batch_file(tmp_path: Path) -> Path:
@@ -163,12 +154,12 @@ def test_init_creates_current_artifact_database_and_is_repeatable(
     first = _one_json(capsys)
     assert first["to_version"] == 7
     assert first["applied"] == [1, 2, 3, 4, 5, 6, 7]
-    data_root = tmp_path / "vault" / ".ai-memory"
+    data_root = tmp_path / "data"
     for relative in ("migration", "provider-state"):
         assert (data_root / relative).is_dir()
-    assert (tmp_path / "backups").is_dir()
-    assert (tmp_path / "state").is_dir()
-    assert (tmp_path / "objects").is_dir()
+    assert (data_root / "backups").is_dir()
+    assert (data_root / "indexes").is_dir()
+    assert (data_root / "raw" / "objects").is_dir()
 
     assert main(["init"]) == 0
     second = _one_json(capsys)
@@ -182,7 +173,8 @@ def test_status_reports_an_old_schema_without_changing_it(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _configure(monkeypatch, tmp_path)
-    database = tmp_path / "artifacts.sqlite3"
+    database = tmp_path / "data" / "raw" / "artifacts.sqlite3"
+    database.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(database) as connection:
         connection.execute(
             "CREATE TABLE artifact_schema_migrations("
@@ -235,15 +227,43 @@ def test_intake_failure_uses_stderr_and_exit_code_one(
     assert main(["ingest", "--input", str(batch_path)]) == 0
     capsys.readouterr()
 
-    text = batch_path.read_text(encoding="utf-8")
-    batch_path.write_text(
-        text.replace("documented", "approved"),
+    # A hierarchy cycle fails intake with exit code 1 and writes to stderr.
+    cycle_records = [
+        {
+            "schema": "ai-memory/artifact-batch@1",
+            "record": "batch",
+            "batch_id": "cli-cycle-batch",
+            "source": "chat-source",
+            "source_instance": "workspace",
+            "observed_at": "2026-01-02T12:05:00Z",
+            "event_count": 1,
+        },
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "conversation",
+            "operation": "upsert",
+            "external_id": "conversation-1",
+            "parent": {
+                "entity": "message",
+                "external_id": "message-1",
+            },
+            "source_updated_at": "2026-01-02T12:05:00Z",
+            "payload": {
+                "title": "Cycle attempt",
+                "content_format": "plain",
+            },
+        },
+    ]
+    cycle_path = tmp_path / "cycle.jsonl"
+    cycle_path.write_text(
+        "".join(json.dumps(record) + "\n" for record in cycle_records),
         encoding="utf-8",
     )
-    assert main(["ingest", "--input", str(batch_path)]) == 1
+    assert main(["ingest", "--input", str(cycle_path)]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "batch ID" in captured.err
+    assert "cycle" in captured.err
 
 
 def test_pending_and_no_durable_memory_commands(
@@ -311,3 +331,265 @@ def test_backup_check_and_restore_commands(
     restored = _one_json(capsys)
     assert restored["destination"] == str(destination)
     assert destination.is_file()
+
+
+def test_cli_search_read_and_pending_mask_secrets_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _configure(monkeypatch, tmp_path)
+    secret_pw = "Tr0ub4dor" + "99xk"
+    secret_key = "sk-" + "proj-" + "1234567890abcdef1234567890abcdef"
+    records = [
+        {
+            "schema": "ai-memory/artifact-batch@1",
+            "record": "batch",
+            "batch_id": "cli-secrets-batch",
+            "source": "chat-source",
+            "source_instance": "workspace",
+            "observed_at": "2026-01-02T12:00:00Z",
+            "event_count": 2,
+        },
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "conversation",
+            "operation": "upsert",
+            "external_id": f"conv-token={secret_pw}",
+            "source_updated_at": "2026-01-02T10:00:00Z",
+            "payload": {
+                "title": f"Rotate password: {secret_pw}",
+                "occurred_at": "2026-01-02T10:00:00Z",
+                "text": "Credentials discussion",
+                "content_format": "plain",
+            },
+        },
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "message",
+            "operation": "upsert",
+            "external_id": "msg-secret-1",
+            "parent": {
+                "entity": "conversation",
+                "external_id": f"conv-token={secret_pw}",
+            },
+            "source_updated_at": "2026-01-02T10:05:00Z",
+            "payload": {
+                "occurred_at": "2026-01-02T10:05:00Z",
+                "text": f"Gateway api_key={secret_key} password={secret_pw}",
+                "content_format": "plain",
+                "source_payload": {"password": secret_pw, "api_key": secret_key},
+            },
+        },
+    ]
+    batch_path = tmp_path / "secrets.jsonl"
+    batch_path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    assert main(["ingest", "--input", str(batch_path)]) == 0
+    capsys.readouterr()
+
+    # search masks by default and reveals with --include-secrets.
+    assert main(["search", "--query", "Gateway"]) == 0
+    masked_search = _one_json(capsys)
+    masked_search_json = json.dumps(masked_search)
+    assert secret_pw not in masked_search_json
+    assert secret_key not in masked_search_json
+    assert "[REDACTED_" in masked_search_json
+    reference = masked_search["results"][0]["artifact_uri"]
+
+    assert main(["search", "--query", "Gateway", "--include-secrets"]) == 0
+    unmasked_search = _one_json(capsys)
+    assert secret_pw in json.dumps(unmasked_search)
+    assert secret_key in json.dumps(unmasked_search)
+
+    # read masks by default (with and without --include-payload).
+    assert main(["read", "--reference", reference]) == 0
+    masked_read = _one_json(capsys)
+    assert secret_pw not in json.dumps(masked_read)
+    assert secret_key not in json.dumps(masked_read)
+    assert "[REDACTED_" in json.dumps(masked_read)
+
+    assert main(["read", "--reference", reference, "--include-payload"]) == 0
+    masked_read_payload = _one_json(capsys)
+    assert secret_pw not in json.dumps(masked_read_payload)
+    assert secret_key not in json.dumps(masked_read_payload)
+    assert "[REDACTED_" in json.dumps(masked_read_payload)
+
+    assert main(
+        ["read", "--reference", reference, "--include-payload", "--include-secrets"]
+    ) == 0
+    unmasked_read = _one_json(capsys)
+    assert secret_pw in json.dumps(unmasked_read)
+    assert secret_key in json.dumps(unmasked_read)
+
+    # pending masks by default and reveals with --include-secrets.
+    assert main(["pending", "--entity", "conversation"]) == 0
+    masked_pending = _one_json(capsys)
+    assert masked_pending["candidates"]
+    assert secret_pw not in json.dumps(masked_pending)
+    assert "[REDACTED_" in json.dumps(masked_pending)
+
+    assert main(
+        ["pending", "--entity", "conversation", "--include-secrets"]
+    ) == 0
+    unmasked_pending = _one_json(capsys)
+    assert secret_pw in json.dumps(unmasked_pending)
+
+
+def test_cli_search_masks_secret_when_window_cut_drops_label(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _configure(monkeypatch, tmp_path)
+    secret_pw = "Tr0ub4dor" + "99xk"
+    # Place the password label just before the 5,000-character search window
+    # around "heron" so the returned excerpt starts inside or after the label.
+    body = (
+        "y " * 1200
+        + "password: "
+        + secret_pw
+        + " "
+        + "x " * 1200
+        + "heron "
+        + "z " * 3500
+    )
+    records = [
+        {
+            "schema": "ai-memory/artifact-batch@1",
+            "record": "batch",
+            "batch_id": "cli-cut-batch",
+            "source": "chat-source",
+            "source_instance": "workspace",
+            "observed_at": "2026-01-02T12:00:00Z",
+            "event_count": 1,
+        },
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "message",
+            "operation": "upsert",
+            "external_id": "msg-cut-1",
+            "source_updated_at": "2026-01-02T10:05:00Z",
+            "payload": {
+                "occurred_at": "2026-01-02T10:05:00Z",
+                "text": body,
+                "content_format": "plain",
+            },
+        },
+    ]
+    batch_path = tmp_path / "cut.jsonl"
+    batch_path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    assert main(["ingest", "--input", str(batch_path)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--query", "heron", "--include-secrets"]) == 0
+    raw_search = _one_json(capsys)
+    raw_window = raw_search["results"][0]["text"]
+    assert len(raw_window) < len(body)
+    start = body.find(raw_window[:200])
+    # Re-ingest with the label shifted right onto the window start boundary.
+    prefix_len = len("y " * 1200 + "password: " + secret_pw + " " + "x " * 1200)
+    pre = "y " * ((start - 30) // 2) + "q" * 26 + " "
+    filler_len = (prefix_len - len(pre + "password: " + secret_pw + " ")) // 2
+    shifted = pre + "password: " + secret_pw + " " + "x " * filler_len + "heron " + "z " * 3500
+    records[0]["batch_id"] = "cli-cut-batch-2"
+    records[1]["external_id"] = "msg-cut-2"
+    records[1]["payload"]["text"] = shifted
+    batch_path2 = tmp_path / "cut2.jsonl"
+    batch_path2.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    assert main(["ingest", "--input", str(batch_path2)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--query", "heron", "--include-secrets"]) == 0
+    raw_all = _one_json(capsys)
+    assert any(
+        item["external_id"] == "msg-cut-2"
+        and secret_pw in item["text"]
+        and "password:" not in item["text"]
+        for item in raw_all["results"]
+    )
+
+    assert main(["search", "--query", "heron"]) == 0
+    masked_all = _one_json(capsys)
+    assert secret_pw not in json.dumps(masked_all)
+    assert "[REDACTED_" in json.dumps(masked_all)
+
+
+def test_cli_read_payload_masks_non_ascii_and_quoted_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _configure(monkeypatch, tmp_path)
+    umlaut_pw = "Schl\u00fcssel" + "79xQ"
+    quoted_pw = 'Wal"rus' + "7TanZq91"
+    backslash_pw = "Wal\\rus" + "7TanZq91"
+    records = [
+        {
+            "schema": "ai-memory/artifact-batch@1",
+            "record": "batch",
+            "batch_id": "cli-payload-unicode-batch",
+            "source": "chat-source",
+            "source_instance": "workspace",
+            "observed_at": "2026-01-02T12:00:00Z",
+            "event_count": 1,
+        },
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "message",
+            "operation": "upsert",
+            "external_id": "msg-unicode-payload",
+            "source_updated_at": "2026-01-02T10:05:00Z",
+            "payload": {
+                "occurred_at": "2026-01-02T10:05:00Z",
+                "text": "Payload audit record",
+                "content_format": "plain",
+                "source_payload": {
+                    "password": umlaut_pw,
+                    "quoted": {"password": quoted_pw},
+                    "backslash": {"password": backslash_pw},
+                },
+            },
+        },
+    ]
+    batch_path = tmp_path / "unicode-payload.jsonl"
+    batch_path.write_text(
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    assert main(["ingest", "--input", str(batch_path)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--query", "Payload audit"]) == 0
+    reference = _one_json(capsys)["results"][0]["artifact_uri"]
+
+    assert main(["read", "--reference", reference, "--include-payload"]) == 0
+    masked = _one_json(capsys)
+    masked_sp = masked["records"][0]["payload"]["source_payload"]
+    assert umlaut_pw not in masked_sp["password"]
+    assert quoted_pw not in masked_sp["quoted"]["password"]
+    assert backslash_pw not in masked_sp["backslash"]["password"]
+    assert "[REDACTED_" in masked_sp["password"]
+    assert "[REDACTED_" in masked_sp["quoted"]["password"]
+    assert "[REDACTED_" in masked_sp["backslash"]["password"]
+
+    assert main(
+        ["read", "--reference", reference, "--include-payload", "--include-secrets"]
+    ) == 0
+    unmasked = _one_json(capsys)
+    unmasked_sp = unmasked["records"][0]["payload"]["source_payload"]
+    assert unmasked_sp["password"] == umlaut_pw
+    assert unmasked_sp["quoted"]["password"] == quoted_pw
+    assert unmasked_sp["backslash"]["password"] == backslash_pw

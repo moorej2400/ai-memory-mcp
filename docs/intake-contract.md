@@ -51,7 +51,6 @@ provenance:
 ```
 
 The note body requires an H1 that equals `title`.
-The note body requires a summary after the H1.
 
 Use `scope_kind` and `scope_id` together.
 Use `collection` only when the record belongs to a real collection.

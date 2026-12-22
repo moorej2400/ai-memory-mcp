@@ -1,3 +1,11 @@
+"""Legacy frozen connectivity check over the tiny fixture vault.
+
+This runner verifies basic pipeline wiring, stale-layer warnings, and frozen
+fixture recall connectivity. It is NOT a release retrieval quality gate; use
+``ai-memory-retrieval-eval`` and ``ai-memory-real-world-benchmark`` for
+graded quality and performance gates.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -20,7 +28,16 @@ from .artifacts.models import (
 )
 from .artifacts.schema import migrate_artifact_db
 from .artifacts.store import ArtifactStore
+from .evidence_check import (
+    has_affirmative_value,
+    line_grounded,
+    normalize_text,
+    response_execution_ok,
+    strip_headings,
+    substantive_span,
+)
 from .service import MemoryService
+from .text import parse_document
 
 
 def _benchmark_root() -> Path:
@@ -120,6 +137,40 @@ def _stale_probe_batch() -> ParsedArtifactBatch:
     )
 
 
+def _load_fixture_bodies(vault_root: Path) -> dict[str, str]:
+    bodies: dict[str, str] = {}
+    if not vault_root.exists():
+        return bodies
+    for path in sorted(vault_root.rglob("*.md")):
+        try:
+            doc = parse_document(path, vault_root, source_id="core")
+        except Exception:
+            continue
+        bodies[doc.memory_id] = normalize_text(strip_headings(doc.body))
+    return bodies
+
+
+def _evidence_body_valid(
+    item: Any,
+    canonical_bodies: dict[str, str],
+    expected_text: str = "",
+) -> bool:
+    body = strip_headings(str(getattr(item, "text", "") or ""))
+    if not body:
+        return False
+    source_norm = canonical_bodies.get(str(getattr(item, "memory_id", "") or ""), "")
+    if source_norm:
+        lines = [normalize_text(line) for line in body.splitlines() if normalize_text(line)]
+        if not lines or not any(
+            substantive_span(line, source_norm) and line_grounded(line, source_norm)
+            for line in lines
+        ):
+            return False
+    if expected_text and not has_affirmative_value(body, expected_text):
+        return False
+    return True
+
+
 def run_benchmark(
     label: str,
     *,
@@ -138,11 +189,11 @@ def run_benchmark(
         raise RuntimeError("The benchmark generation did not publish.")
     status_before = service.status()
     cases = json.loads((root / "cases.json").read_text(encoding="utf-8"))["cases"]
+    canonical_bodies = _load_fixture_bodies(settings.memory_root)
     results: list[dict[str, Any]] = []
     latencies: list[float] = []
     reciprocal_ranks: list[float] = []
-    recall_at_1 = recall_at_5 = correct_no_answer = 0
-    no_answer_cases = 0
+    recall_at_1 = recall_at_5 = 0
     scope_leaks = citation_failures = 0
     document_diversity: list[float] = []
     provider_latencies: dict[str, list[float]] = defaultdict(list)
@@ -153,6 +204,7 @@ def run_benchmark(
         packet = service.recall(case["query"], limit=5, **scope)
         elapsed = (time.perf_counter() - started) * 1000
         latencies.append(elapsed)
+        exec_ok, _exec_detail = response_execution_ok(packet)
         ids = [item.memory_id for item in packet.evidence]
         document_diversity.append(
             len(set(ids)) / len(ids) if ids else 1.0
@@ -166,15 +218,20 @@ def run_benchmark(
                 provider_latencies[str(provider)].append(float(value))
         expected = set(case.get("expected_any", []))
         forbidden = set(case.get("forbidden", []))
+        expected_text = str(case.get("expected_text", "") or "")
+        cited_ids = {citation.memory_id for citation in packet.citations}
         if case.get("no_answer"):
-            no_answer_cases += 1
-            passed = packet.status == "no_answer"
-            correct_no_answer += int(passed)
-            rank = None
+            # Recall returns evidence, not a verdict. This case checks only leaks.
+            passed, rank = exec_ok, None
         else:
-            ranks = [ids.index(value) + 1 for value in expected if value in ids]
+            ranks = [
+                index
+                for index, item in enumerate(packet.evidence, start=1)
+                if item.memory_id in expected
+                and _evidence_body_valid(item, canonical_bodies, expected_text)
+            ]
             rank = min(ranks) if ranks else None
-            passed = rank is not None
+            passed = exec_ok and rank is not None
             reciprocal_ranks.append(1.0 / rank if rank else 0.0)
             recall_at_1 += int(rank == 1)
             recall_at_5 += int(rank is not None and rank <= 5)
@@ -185,6 +242,8 @@ def run_benchmark(
             citation.path.endswith(expected_path)
             for citation in packet.citations
         )
+        if expected and not case.get("no_answer"):
+            citation_ok = citation_ok and bool(expected & cited_ids)
         citation_failures += int(not citation_ok)
         final_pass = passed and not leaked and citation_ok
         for tag in case.get("tags", []):
@@ -194,14 +253,12 @@ def run_benchmark(
                 "id": case["id"],
                 "passed": final_pass,
                 "rank": rank,
-                "status": packet.status,
                 "returned": ids,
                 "latency_ms": round(elapsed, 3),
                 "leaked": leaked,
                 "citation_ok": citation_ok,
             }
         )
-    answered_cases = len(cases) - no_answer_cases
     ArtifactStore(settings).apply_batch(_stale_probe_batch())
     stale_probe = service.recall(
         "ALPHA-142",
@@ -209,7 +266,7 @@ def run_benchmark(
         limit=1,
     )
     stale_layer_behavior = bool(
-        stale_probe.status == "answered"
+        stale_probe.evidence
         and any(
             "semantic data is older" in item or "semantic index is stale" in item
             for item in stale_probe.warnings
@@ -220,10 +277,9 @@ def run_benchmark(
         "cases": len(cases),
         "passed": sum(int(result["passed"]) for result in results),
         "pass_rate": statistics.mean(result["passed"] for result in results),
-        "recall_at_1": recall_at_1 / answered_cases,
-        "recall_at_5": recall_at_5 / answered_cases,
+        "recall_at_1": recall_at_1 / len(reciprocal_ranks),
+        "recall_at_5": recall_at_5 / len(reciprocal_ranks),
         "mrr": statistics.mean(reciprocal_ranks),
-        "no_answer_accuracy": correct_no_answer / no_answer_cases,
         "scope_leakage_rate": scope_leaks / len(cases),
         "citation_failure_rate": citation_failures / len(cases),
         "latency_p50_ms": statistics.median(latencies),
@@ -253,6 +309,8 @@ def run_benchmark(
     }
     report = {
         "label": label,
+        "benchmark_role": "legacy_frozen_connectivity_check",
+        "release_quality_gate": False,
         "run_at": datetime.now(timezone.utc).isoformat(),
         "benchmark_sha256": lock["sha256"],
         "metrics": metrics,
@@ -266,7 +324,12 @@ def run_benchmark(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the frozen AI-memory benchmark")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run the legacy frozen AI-memory connectivity check "
+            "(not a release quality gate)."
+        )
+    )
     parser.add_argument("--label", default="manual")
     args = parser.parse_args()
     print(json.dumps(run_benchmark(args.label), indent=2))

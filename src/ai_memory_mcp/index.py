@@ -5,6 +5,7 @@ import heapq
 import json
 import math
 import os
+import re
 import sqlite3
 import struct
 import time
@@ -22,17 +23,48 @@ from .ann import (
     quantized_vector,
 )
 from .artifacts.schema import ClosingSQLiteConnection
+from . import constants
 from .config import Settings
 from .embedding import fingerprint, resolve_provider
 from .models import MemoryChunk, MemoryDocument, ScopeFilter
-from .text import chunk_document, cosine_sparse, parse_document
+from .slices import parse_markdown_slices
+from .text import (
+    chunk_document,
+    cosine_sparse,
+    index_subtokens,
+    parse_document,
+    query_identifiers,
+)
 
 # Version 10 adds generic collection and record metadata.
 # Version 11 re-parses every note after the frontmatter and link parser fixes.
+# Version 12 adds supersedes/superseded_by metadata and canonical status normalization.
+# Version 13 adds slice metadata columns to chunks and composite PK (memory_id, slice_id) on slices.
 # Incremental sync reuses unchanged notes, so only a new version rebuilds them.
-SCHEMA_VERSION = 11
+# Version 14 rebuilds slices with unique ids, file line spans, H2/H3 boundaries,
+# and frontmatter identifiers restored to the lexical index.
+# Version 15 broadcasts only declared frontmatter identifiers to every chunk,
+# stores the indexed identifiers of each chunk for the reranker, and indexes
+# the parts of compound tokens such as snake_case keys.
+# Version 17 stores whole identifiers only, keeps each declared identifier on
+# every chunk, separates the identifiers of superseded and archived sections
+# (INELIGIBLE_IDENTIFIER_PRIORITY), and omits a copied claim (own_preface).
+# Version 18 records file_size and ctime_ns alongside mtime_ns on documents so
+# edits with preserved mtime_ns are detected without reading unchanged notes.
+# Version 19 indexes UPPER_SNAKE_CASE error-code identifiers alongside tickets.
+SCHEMA_VERSION = 19
+# The identity priorities of a title, and of a file name or an alias.
+NAME_PRIORITIES = (2, 3)
+# The identity priority of an identifier that the frontmatter declares or an
+# active section holds. Lower values are the memory ID, the path, the title,
+# the file name, and the aliases.
+IDENTIFIER_ALIAS_PRIORITY = 4
+# An identifier that only a superseded or archived section, or another
+# frontmatter field, holds. A recall of active notes does not use it.
+INELIGIBLE_IDENTIFIER_PRIORITY = 5
 _VECTOR_ITEM = struct.Struct("<He")
 _REPOSITORY_SCOPE_KINDS = frozenset({"repo", "repository"})
+INELIGIBLE_DIRS = frozenset({"restricted", ".trash"})
 
 
 def _utc_now() -> str:
@@ -84,7 +116,11 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             tools_json TEXT NOT NULL,
             content_hash TEXT NOT NULL,
             mtime_ns INTEGER NOT NULL,
-            artifact_references_json TEXT NOT NULL
+            file_size INTEGER NOT NULL,
+            ctime_ns INTEGER NOT NULL,
+            artifact_references_json TEXT NOT NULL,
+            supersedes_json TEXT NOT NULL DEFAULT '[]',
+            superseded_by TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS chunks (
             chunk_id TEXT PRIMARY KEY,
@@ -96,9 +132,31 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             ordinal INTEGER NOT NULL,
             text TEXT NOT NULL,
             vector_blob BLOB NOT NULL,
-            ann_vector BLOB NOT NULL
+            ann_vector BLOB NOT NULL,
+            slice_id TEXT NOT NULL DEFAULT '',
+            slice_kind TEXT NOT NULL DEFAULT 'fact',
+            slice_status TEXT NOT NULL DEFAULT 'active',
+            slice_sha256 TEXT NOT NULL DEFAULT '',
+            line_start INTEGER NOT NULL DEFAULT 0,
+            line_end INTEGER NOT NULL DEFAULT 0,
+            identifiers TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_chunks_memory ON chunks(memory_id, ordinal);
+        CREATE TABLE IF NOT EXISTS slices (
+            slice_id TEXT NOT NULL,
+            memory_id TEXT NOT NULL REFERENCES documents(memory_id) ON DELETE CASCADE,
+            heading TEXT NOT NULL,
+            heading_path TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'fact',
+            status TEXT NOT NULL DEFAULT 'active',
+            line_start INTEGER NOT NULL,
+            line_end INTEGER NOT NULL,
+            slice_sha256 TEXT NOT NULL,
+            identifiers TEXT NOT NULL DEFAULT '',
+            superseded_by TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (memory_id, slice_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_slices_memory ON slices(memory_id, line_start);
         CREATE INDEX IF NOT EXISTS idx_documents_scope
             ON documents(source_id, root_scope, status, scope_kind, scope_id);
         CREATE INDEX IF NOT EXISTS idx_documents_collection
@@ -125,7 +183,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             heading,
             text,
             identifiers,
-            tokenize='unicode61 remove_diacritics 2 tokenchars ''_-:/#'''
+            tokenize='unicode61 remove_diacritics 2 tokenchars ''_-:/#+'''
         );
         """
     )
@@ -147,6 +205,10 @@ def _repository_aliases(value: str) -> set[str]:
             repository = candidate.strip("/")
             aliases.add(repository)
             aliases.add(f"{provider}--{repository.replace('/', '--')}")
+    parts = [part for part in repository.split("--") if part] if "--" in repository else []
+    if len(parts) >= 2:
+        aliases.add("/".join(parts[1:]))
+        aliases.add(parts[-1])
     if "/" in repository:
         aliases.add(repository.rsplit("/", 1)[-1])
     return aliases
@@ -177,8 +239,23 @@ def _path_scope_aliases(path: str) -> dict[str, set[str]]:
     return aliases
 
 
-def _scope_alias_rows(document: MemoryDocument) -> list[tuple[str, str, str]]:
-    aliases = _path_scope_aliases(document.path)
+def document_scope_aliases(document: MemoryDocument) -> dict[str, set[str]]:
+    """Compute canonical scope aliases for a parsed document.
+
+    Explicit header metadata takes precedence over folder-path aliases for each
+    scope kind (project, repository, ticket). Folder-path aliases apply only as
+    a fallback when the note header declares nothing for that scope kind.
+    """
+    path_aliases = _path_scope_aliases(document.path)
+    aliases: dict[str, set[str]] = {
+        "repository": set(),
+        "project": set(),
+        "ticket": set(),
+        "collection": set(),
+        "record_type": set(),
+        "scope_kind": set(),
+        "scope_id": set(),
+    }
     scope_kind = document.scope_kind.casefold()
     if scope_kind in _REPOSITORY_SCOPE_KINDS:
         aliases["repository"].update(_repository_aliases(document.scope_id))
@@ -194,19 +271,38 @@ def _scope_alias_rows(document: MemoryDocument) -> list[tuple[str, str, str]]:
         aliases["scope_id"].add(_normalized_alias(document.scope_id))
     for value in document.repos:
         aliases["repository"].update(_repository_aliases(value))
-    for kind, values in (
-        ("project", document.projects),
-        (
-            "ticket",
-            [
-                *document.identifiers,
-                *([document.scope_id] if scope_kind == "ticket" else []),
-            ],
-        ),
-    ):
-        aliases[kind].update(
-            alias for value in values if (alias := _normalized_alias(value))
-        )
+    for value in document.projects:
+        if alias := _normalized_alias(value):
+            aliases["project"].add(alias)
+    # Explicit ticket metadata (scope_kind=ticket or frontmatter identifiers)
+    # wins over folder path; active-section body identifiers still contribute
+    # ticket aliases without suppressing a Tickets/<id>/ folder fallback when
+    # the header declares no ticket.
+    explicit_tickets: set[str] = set()
+    if scope_kind == "ticket" and document.scope_id:
+        if alias := _normalized_alias(document.scope_id):
+            explicit_tickets.add(alias)
+    for value in document.declared_identifiers:
+        if alias := _normalized_alias(value):
+            explicit_tickets.add(alias)
+    aliases["ticket"].update(explicit_tickets)
+    for value in document.identifiers:
+        if alias := _normalized_alias(value):
+            aliases["ticket"].add(alias)
+    if not explicit_tickets:
+        aliases["ticket"].update(path_aliases["ticket"])
+    for kind in ("project", "repository"):
+        if not aliases[kind]:
+            if kind == "repository":
+                for value in path_aliases[kind]:
+                    aliases[kind].update(_repository_aliases(value))
+            else:
+                aliases[kind].update(path_aliases[kind])
+    return aliases
+
+
+def _scope_alias_rows(document: MemoryDocument) -> list[tuple[str, str, str]]:
+    aliases = document_scope_aliases(document)
     return [
         (kind, alias, document.memory_id)
         for kind, values in aliases.items()
@@ -214,7 +310,14 @@ def _scope_alias_rows(document: MemoryDocument) -> list[tuple[str, str, str]]:
     ]
 
 
-def _identity_alias_rows(document: MemoryDocument) -> list[tuple[str, str, int]]:
+def _identity_alias_rows(
+    document: MemoryDocument, eligible_identifiers: set[str]
+) -> list[tuple[str, str, int]]:
+    """Return the identities of a note.
+
+    ``eligible_identifiers`` holds the case-folded identifiers that can
+    select the note in a recall of active notes.
+    """
     relative_path = document.path.split("/", 1)[-1]
     candidates = (
         (document.memory_id, 0),
@@ -223,7 +326,19 @@ def _identity_alias_rows(document: MemoryDocument) -> list[tuple[str, str, int]]
         (document.title, 2),
         (Path(document.path).stem, 3),
         *((alias, 3) for alias in document.aliases),
-        *((identifier, 4) for identifier in document.identifiers),
+        *(
+            (
+                identifier,
+                IDENTIFIER_ALIAS_PRIORITY
+                if identifier.casefold() in eligible_identifiers
+                else INELIGIBLE_IDENTIFIER_PRIORITY,
+            )
+            for identifier in (
+                *document.identifiers,
+                *document.declared_identifiers,
+                *query_identifiers(document.body),
+            )
+        ),
     )
     priorities: dict[str, int] = {}
     for value, priority in candidates:
@@ -236,24 +351,122 @@ def _identity_alias_rows(document: MemoryDocument) -> list[tuple[str, str, int]]
     ]
 
 
-def _eligible_markdown(root: Path) -> list[Path]:
-    paths: list[Path] = []
-    # pathlib.rglob enters excluded subtrees before this filter runs. Prune
-    # them during os.walk and avoid glob-matcher overhead on every directory.
-    for directory, directories, filenames in os.walk(root):
-        directories[:] = [
-            name
-            for name in directories
-            if not name.startswith(".")
-            and name.casefold() not in {"restricted", ".trash"}
-        ]
-        parent = Path(directory)
-        paths.extend(
-            parent / name
-            for name in filenames
-            if name.casefold().endswith(".md") and not name.startswith(".")
+_FileFacts = tuple[int, int, int]
+
+
+def _facts(stat_result: os.stat_result) -> _FileFacts:
+    return (stat_result.st_mtime_ns, stat_result.st_size, stat_result.st_ctime_ns)
+
+
+def _source_label(location: Path | str, source_id: str | None) -> str:
+    return f"source {source_id} at {location}" if source_id else str(location)
+
+
+def _scan_error(target: Path, exc: OSError, *, source_id: str | None = None) -> OSError:
+    """Build an OSError that names the unreadable folder or source."""
+    message = (
+        f"The scanner cannot read {_source_label(target, source_id)}: "
+        f"{exc.strerror or str(exc) or type(exc).__name__}. "
+        "Correct folder permissions or availability. Then run sync again."
+    )
+    try:
+        return type(exc)(exc.errno, message) if exc.errno is not None else type(exc)(message)
+    except TypeError:
+        return OSError(message)
+
+
+def _scan_markdown_source(
+    root: Path, *, source_id: str | None = None, strict: bool = True
+) -> list[tuple[Path, _FileFacts]]:
+    """Return eligible notes and file facts for one source (never symlinks)."""
+    if not root.is_dir():
+        if not strict:
+            return []
+        raise FileNotFoundError(
+            f"The scanner cannot find {_source_label(root, source_id)}. "
+            "Restore the folder. Then run sync again."
         )
-    return sorted(paths, key=lambda item: item.as_posix().casefold())
+    items: list[tuple[Path, _FileFacts]] = []
+    stack: list[Path] = [root]
+    while stack:
+        current_dir = stack.pop()
+        try:
+            with os.scandir(current_dir) as iterator:
+                entries = list(iterator)
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and current_dir != root:
+                continue  # A subfolder removed mid-scan is a normal removal.
+            if strict:
+                raise _scan_error(current_dir, exc, source_id=source_id) from exc
+            continue
+        for entry in entries:
+            name = entry.name
+            if name.startswith("."):
+                continue
+            entry_path = Path(entry.path)
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if name.casefold() not in INELIGIBLE_DIRS:
+                        stack.append(entry_path)
+                    continue
+                if not name.casefold().endswith(".md") or not entry.is_file(follow_symlinks=False):
+                    continue
+                facts = _facts(entry.stat(follow_symlinks=False))
+            except OSError as exc:
+                if strict and not isinstance(exc, FileNotFoundError):
+                    raise _scan_error(entry_path, exc, source_id=source_id) from exc
+                continue
+            items.append((entry_path, facts))
+    items.sort(key=lambda item: item[0].as_posix().casefold())
+    return items
+
+
+def _eligible_markdown(root: Path, *, strict: bool = False) -> list[Path]:
+    """Return the notes of one source. A symbolic link is never a note, because
+    its target can be a restricted file or a file outside the source."""
+    return [path for path, _facts in _scan_markdown_source(root, strict=strict)]
+
+
+def _row_facts(row: sqlite3.Row) -> _FileFacts:
+    return (int(row["mtime_ns"]), int(row["file_size"]), int(row["ctime_ns"]))
+
+
+def _parse_error_records(connection: sqlite3.Connection) -> list[dict[str, object]]:
+    """Read recorded parse-error entries from snapshot metadata."""
+    row = connection.execute(
+        "SELECT value FROM metadata WHERE key = 'parse_errors_json'"
+    ).fetchone()
+    if not row or not row["value"]:
+        return []
+    try:
+        data = json.loads(str(row["value"]))
+    except (TypeError, ValueError):
+        return []
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+
+def _indexed_file_facts(connection: sqlite3.Connection) -> dict[str, _FileFacts]:
+    facts = {
+        str(row["path"]): _row_facts(row)
+        for row in connection.execute(
+            "SELECT path, mtime_ns, file_size, ctime_ns FROM documents"
+        )
+    }
+    for item in _parse_error_records(connection):
+        source_path = item.get("source_path")
+        if (
+            isinstance(source_path, str)
+            and source_path
+            and all(k in item for k in ("mtime_ns", "file_size", "ctime_ns"))
+        ):
+            facts[source_path] = (
+                int(item["mtime_ns"]),
+                int(item["file_size"]),
+                int(item["ctime_ns"]),
+            )
+    return facts
 
 
 def _insert_document(
@@ -262,20 +475,33 @@ def _insert_document(
     chunks: list[MemoryChunk],
     *,
     semantic_dimensions: int,
+    file_facts: _FileFacts,
 ) -> None:
     values = asdict(document)
+    mtime_ns, file_size, ctime_ns = file_facts
     connection.execute(
         """
-        INSERT INTO documents VALUES (
+        INSERT INTO documents (
+            memory_id, source_id, path, title, body, status, root_scope,
+            memory_schema_version, record_type, collection, scope_kind,
+            scope_id, updated, review_after, related_json, aliases_json,
+            identifiers_json, projects_json, repos_json, tools_json,
+            content_hash, mtime_ns, file_size, ctime_ns,
+            artifact_references_json, supersedes_json, superseded_by
+        ) VALUES (
             :memory_id, :source_id, :path, :title, :body, :status, :root_scope,
             :schema_version, :record_type, :collection, :scope_kind, :scope_id,
             :updated, :review_after, :related_json, :aliases_json,
             :identifiers_json, :projects_json, :repos_json, :tools_json,
-            :content_hash, :mtime_ns, :artifact_references_json
+            :content_hash, :mtime_ns, :file_size, :ctime_ns,
+            :artifact_references_json, :supersedes_json, :superseded_by
         )
         """,
         {
             **values,
+            "mtime_ns": mtime_ns,
+            "file_size": file_size,
+            "ctime_ns": ctime_ns,
             "related_json": json.dumps(document.related),
             "aliases_json": json.dumps(document.aliases),
             "identifiers_json": json.dumps(document.identifiers),
@@ -283,21 +509,101 @@ def _insert_document(
             "repos_json": json.dumps(document.repos),
             "tools_json": json.dumps(document.tools),
             "artifact_references_json": json.dumps(document.artifact_references),
+            "supersedes_json": json.dumps(document.supersedes),
+            "superseded_by": document.superseded_by,
         },
-    )
-    connection.executemany(
-        "INSERT INTO document_identity_aliases VALUES (?, ?, ?)",
-        _identity_alias_rows(document),
     )
     # Compact aliases keep scoped misses off document bodies and JSON fields.
     connection.executemany(
         "INSERT INTO document_scope_aliases VALUES (?, ?, ?)",
         _scope_alias_rows(document),
     )
-    identifiers = " ".join(document.identifiers)
-    for chunk in chunks:
+    for doc_slice in parse_markdown_slices(
+        document.memory_id,
+        document.title,
+        document.body,
+        default_status=document.status,
+        line_offset=document.body_line_offset,
+    ):
         connection.execute(
-            "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO slices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                doc_slice.slice_id,
+                doc_slice.memory_id,
+                doc_slice.heading,
+                doc_slice.heading_path,
+                doc_slice.kind,
+                doc_slice.status,
+                doc_slice.line_start,
+                doc_slice.line_end,
+                doc_slice.slice_sha256,
+                " ".join(sorted(set(doc_slice.identifiers))),
+                doc_slice.superseded_by or "",
+            ),
+        )
+    frontmatter_identifiers = set(
+        query_identifiers(
+            "\n".join(
+                [
+                    document.memory_id,
+                    document.title,
+                    document.path,
+                    *document.aliases,
+                    *document.projects,
+                    *document.repos,
+                    *document.tools,
+                    *document.supersedes,
+                ]
+            )
+        )
+    )
+    # Frontmatter can declare identifiers that the body never repeats, such as
+    # scope_id, primary_scope.id, identifiers, and related. They describe the
+    # whole document, so every chunk keeps them searchable, as in schema v11.
+    # Other frontmatter values name other notes or sources. Only the first
+    # chunk has supersedes, aliases, and repos. Provenance is not indexed.
+    # A superseded or archived section does not count as the body here, so an
+    # identifier that only such a section repeats stays on the active chunks.
+    body_identifiers = {
+        identifier.casefold()
+        for chunk in chunks
+        if chunk.slice_status not in {"superseded", "archived"}
+        for identifier in query_identifiers(f"{chunk.heading}\n{chunk.text}")
+    }
+    document_identifiers = {
+        identifier
+        for identifier in (
+            *document.declared_identifiers,
+            *query_identifiers(
+                "\n".join([document.scope_id, *document.related])
+            ),
+        )
+        if identifier and identifier.casefold() not in body_identifiers
+    }
+    eligible_identifiers = {
+        identifier.casefold()
+        for identifier in (
+            *body_identifiers,
+            *document_identifiers,
+            *document.declared_identifiers,
+            *frontmatter_identifiers,
+        )
+    }
+    connection.executemany(
+        "INSERT INTO document_identity_aliases VALUES (?, ?, ?)",
+        _identity_alias_rows(document, eligible_identifiers),
+    )
+    for chunk in chunks:
+        chunk_identifiers = set(
+            query_identifiers(f"{chunk.heading}\n{chunk.text}")
+        )
+        chunk_identifiers.update(document_identifiers)
+        if chunk.ordinal == 0:
+            chunk_identifiers.update(frontmatter_identifiers)
+        # One identifier on each line, because an identifier can have spaces.
+        identifiers = "\n".join(sorted(chunk_identifiers))
+        connection.execute(
+            "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 chunk.chunk_id,
                 chunk.memory_id,
@@ -309,15 +615,25 @@ def _insert_document(
                 chunk.text,
                 encode_vector(chunk.vector),
                 quantized_vector(chunk.vector, semantic_dimensions),
+                chunk.slice_id,
+                chunk.slice_kind,
+                chunk.slice_status,
+                chunk.slice_sha256,
+                chunk.line_start,
+                chunk.line_end,
+                identifiers,
             ),
         )
+        # The parts of compound tokens follow the text, so "batch size"
+        # finds posting_batch_size. The stored chunk text does not change.
+        subtokens = " ".join(index_subtokens(f"{chunk.heading}\n{chunk.text}"))
         connection.execute(
             "INSERT INTO chunks_fts VALUES (?, ?, ?, ?, ?)",
             (
                 chunk.chunk_id,
                 chunk.title,
                 chunk.heading,
-                chunk.text,
+                f"{chunk.text}\n{subtokens}" if subtokens else chunk.text,
                 identifiers,
             ),
         )
@@ -351,33 +667,35 @@ def _remove_document(connection: sqlite3.Connection, memory_id: str) -> None:
     connection.execute("DELETE FROM documents WHERE memory_id = ?", (memory_id,))
 
 
-def current_index_path(settings: Settings) -> Path | None:
+def current_index_path(settings: Settings, *, any_schema: bool = False) -> Path | None:
+    """Return the published Markdown index, or None.
+
+    A build can fail or stop after it wrote a snapshot, so a snapshot that is
+    not published never counts. With ``any_schema``, the index of an earlier
+    release also counts. Its note IDs, paths, and metadata stay correct during
+    an upgrade.
+    """
     from .generation import generation_component_path
 
-    generated = generation_component_path(settings, "markdown_snapshot")
-    if generated is not None and _schema_matches(generated):
-        return generated
-    if settings.pointer_path.exists():
-        try:
-            payload = json.loads(settings.pointer_path.read_text(encoding="utf-8"))
-            candidate = settings.state_dir / payload["snapshot"]
-            if candidate.exists() and _schema_matches(candidate):
-                return candidate
-        except (json.JSONDecodeError, KeyError, OSError):
-            pass
-    snapshots = sorted(settings.state_dir.glob("index-*.sqlite"), reverse=True)
-    return next((path for path in snapshots if _schema_matches(path)), None)
-
-
-def _schema_matches(path: Path) -> bool:
+    candidates = [generation_component_path(settings, "markdown_snapshot")]
     try:
-        with _connect(path, read_only=True) as connection:
-            row = connection.execute(
-                "SELECT value FROM metadata WHERE key = 'schema_version'"
-            ).fetchone()
-            return bool(row and int(row["value"]) == SCHEMA_VERSION)
-    except (OSError, sqlite3.DatabaseError, TypeError, ValueError):
-        return False
+        pointer = json.loads(settings.pointer_path.read_text(encoding="utf-8"))
+        candidates.append(settings.state_dir / pointer["snapshot"])
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    return next(
+        (
+            path
+            for path in candidates
+            if path is not None and path.is_file() and (any_schema or index_schema_matches(path))
+        ),
+        None,
+    )
+
+
+def index_schema_matches(path: Path) -> bool:
+    """Return whether a Markdown index snapshot uses the current schema."""
+    return _index_metadata_value(path, "schema_version") == str(SCHEMA_VERSION)
 
 
 def _index_metadata_value(path: Path, key: str) -> str | None:
@@ -404,7 +722,10 @@ def _build_index(
         unavailable = ", ".join(
             f"{source.source_id}={source.root}" for source in missing
         )
-        raise FileNotFoundError(f"Memory source not found: {unavailable}")
+        raise FileNotFoundError(
+            f"The scanner cannot find memory source: {unavailable}. "
+            "Restore the folder. Then run sync again."
+        )
     settings.state_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(
         settings.state_dir / "index.lock",
@@ -413,10 +734,11 @@ def _build_index(
         current = current_index_path(settings)
         provider_started = time.perf_counter()
         configured_provider = settings.embedding_provider
+        previous = current_index_path(settings, any_schema=True)
         if (
-            current
+            previous
             and configured_provider.casefold() == "auto"
-            and _index_metadata_value(current, "embedding_provider") == "model2vec"
+            and _index_metadata_value(previous, "embedding_provider") == "model2vec"
         ):
             # A missing model cache must not turn one-note incremental sync
             # into a full hashed-vector rebuild of an existing model2vec index.
@@ -437,17 +759,16 @@ def _build_index(
             # vectors when the embedding provider changes.
             current = None
         eligible_by_source = {
-            source.source_id: _eligible_markdown(source.root)
+            source.source_id: _scan_markdown_source(
+                source.root,
+                source_id=source.source_id,
+            )
             for source in sources
         }
         if current and not force:
             with _connect(current, read_only=True) as connection:
-                existing_mtimes = {
-                    row["path"]: int(row["mtime_ns"])
-                    for row in connection.execute(
-                        "SELECT path, mtime_ns FROM documents"
-                    )
-                }
+                existing_facts = _indexed_file_facts(connection)
+                recorded_parse_errors = _parse_error_records(connection)
                 counts = connection.execute(
                     """
                     SELECT
@@ -455,17 +776,31 @@ def _build_index(
                         (SELECT COUNT(*) FROM chunks) AS chunks
                     """
                 ).fetchone()
-            current_mtimes = {
+            current_facts = {
                 f"{source.source_id}/{path.relative_to(source.root).as_posix()}":
-                    path.stat().st_mtime_ns
+                    facts
                 for source in sources
-                for path in eligible_by_source[source.source_id]
+                for path, facts in eligible_by_source[source.source_id]
             }
             if (
-                current_mtimes == existing_mtimes
+                current_facts == existing_facts
                 and _index_metadata_value(current, "ann_backend")
                 == target_ann_backend
             ):
+                preserved_errors = [
+                    {
+                        "source_id": str(item["source_id"]),
+                        "path": str(item["path"]),
+                        "error": str(item["error"]),
+                    }
+                    for item in recorded_parse_errors
+                    if "source_id" in item and "path" in item and "error" in item
+                ]
+                errors_by_source: dict[str, int] = {}
+                for item in preserved_errors:
+                    errors_by_source[item["source_id"]] = (
+                        errors_by_source.get(item["source_id"], 0) + 1
+                    )
                 source_stats = [
                     {
                         "source_id": source.source_id,
@@ -474,8 +809,9 @@ def _build_index(
                         "changed": 0,
                         "unchanged": len(
                             eligible_by_source[source.source_id]
-                        ),
-                        "parse_errors": 0,
+                        )
+                        - errors_by_source.get(source.source_id, 0),
+                        "parse_errors": errors_by_source.get(source.source_id, 0),
                         "elapsed_ms": 0.0,
                     }
                     for source in sources
@@ -486,9 +822,9 @@ def _build_index(
                     "chunks": int(counts["chunks"]),
                     "added": 0,
                     "changed": 0,
-                    "unchanged": len(current_mtimes),
+                    "unchanged": len(current_facts) - len(preserved_errors),
                     "removed": 0,
-                    "parse_errors": [],
+                    "parse_errors": preserved_errors,
                     "_source_stats": source_stats,
                     "_lock_wait_ms": lock_wait_ms,
                     "_provider_load_ms": provider_load_ms,
@@ -499,7 +835,7 @@ def _build_index(
                 }
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         snapshot = settings.state_dir / f"index-{stamp}-{os.getpid()}.sqlite"
-        if current and not force and _schema_matches(current):
+        if current and not force and index_schema_matches(current):
             # SQLite backup produces a consistent new snapshot while preserving
             # every previously published snapshot for recovery and comparison.
             with _connect(current, read_only=True) as source, _connect(snapshot) as target:
@@ -512,24 +848,22 @@ def _build_index(
                 != target_ann_backend
             )
             existing = {
-                row["path"]: (
-                    row["memory_id"],
-                    row["content_hash"],
-                    row["mtime_ns"],
-                )
+                row["path"]: (row["memory_id"], row["content_hash"], _row_facts(row))
                 for row in connection.execute(
-                    "SELECT path, memory_id, content_hash, mtime_ns FROM documents"
+                    "SELECT path, memory_id, content_hash, mtime_ns, file_size, ctime_ns FROM documents"
                 )
             }
             current_paths = {
                 f"{source.source_id}/{path.relative_to(source.root).as_posix()}"
                 for source in sources
-                for path in eligible_by_source[source.source_id]
+                for path, _facts in eligible_by_source[source.source_id]
             }
             stale_paths = set(existing) - current_paths
             seen: set[str] = set()
             added = changed = unchanged = removed = 0
             parse_errors: list[dict[str, str]] = []
+            parse_error_records: list[dict[str, object]] = []
+            blocking_errors: list[dict[str, str]] = []
             source_stats: list[dict[str, object]] = []
             for source in sources:
                 source_started = time.perf_counter()
@@ -538,38 +872,77 @@ def _build_index(
                 source_unchanged = unchanged
                 source_error_count = len(parse_errors)
                 eligible_paths = eligible_by_source[source.source_id]
-                for path in eligible_paths:
+                for path, facts in eligible_paths:
                     relative = path.relative_to(source.root).as_posix()
                     source_path = f"{source.source_id}/{relative}"
-                    seen.add(source_path)
                     old = existing.get(source_path)
                     if (
                         old
-                        and old[2] == path.stat().st_mtime_ns
+                        and old[2] == facts
                         and not force
                     ):
+                        seen.add(source_path)
                         unchanged += 1
                         continue
                     try:
-                        document = parse_document(
-                            path,
-                            source.root,
-                            source.source_id,
-                        )
-                    except (OSError, UnicodeError, ValueError) as exc:
+                        document = parse_document(path, source.root, source.source_id)
+                        post_facts = _facts(path.stat())
+                        if post_facts != facts:
+                            # The file changed during parse; re-read once to keep facts consistent.
+                            document = parse_document(path, source.root, source.source_id)
+                            post_facts = _facts(path.stat())
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        err = {
+                            "source_id": source.source_id,
+                            "path": relative,
+                            "error": str(exc),
+                        }
+                        parse_errors.append(err)
+                        blocking_errors.append(err)
+                        seen.add(source_path)
+                        continue
+                    except (UnicodeError, ValueError, TypeError) as exc:
+                        err_msg = str(exc)
                         parse_errors.append(
                             {
                                 "source_id": source.source_id,
                                 "path": relative,
-                                "error": str(exc),
+                                "error": err_msg,
                             }
                         )
+                        try:
+                            err_facts = _facts(path.stat())
+                        except OSError:
+                            err_facts = facts
+                        parse_error_records.append(
+                            {
+                                "source_id": source.source_id,
+                                "path": relative,
+                                "source_path": source_path,
+                                "error": err_msg,
+                                "mtime_ns": err_facts[0],
+                                "file_size": err_facts[1],
+                                "ctime_ns": err_facts[2],
+                            }
+                        )
+                        # Remove any previously indexed copy so a broken file
+                        # cannot linger as stale active memory while other notes
+                        # continue to index cleanly.
+                        if old:
+                            _remove_document(connection, old[0])
+                            removed += 1
+                        seen.add(source_path)
                         continue
+                    seen.add(source_path)
                     if old and old[1] == document.content_hash and not force:
-                        if old[2] != document.mtime_ns:
+                        if old[2] != post_facts:
                             connection.execute(
-                                "UPDATE documents SET mtime_ns = ? WHERE path = ?",
-                                (document.mtime_ns, source_path),
+                                "UPDATE documents "
+                                "SET mtime_ns = ?, file_size = ?, ctime_ns = ? "
+                                "WHERE path = ?",
+                                (*post_facts, source_path),
                             )
                         unchanged += 1
                         continue
@@ -590,17 +963,17 @@ def _build_index(
                         stale_paths.discard(moved_from)
                         row = None
                     if row:
-                        parse_errors.append(
-                            {
-                                "source_id": source.source_id,
-                                "path": relative,
-                                "error": (
-                                    f"memory_id '{document.memory_id}' "
-                                    f"already exists in source "
-                                    f"'{row['source_id']}' at {row['path']}"
-                                ),
-                            }
-                        )
+                        err = {
+                            "source_id": source.source_id,
+                            "path": relative,
+                            "error": (
+                                f"memory_id '{document.memory_id}' "
+                                f"already exists in source "
+                                f"'{row['source_id']}' at {row['path']}"
+                            ),
+                        }
+                        parse_errors.append(err)
+                        blocking_errors.append(err)
                         continue
                     if old:
                         _remove_document(connection, old[0])
@@ -614,6 +987,7 @@ def _build_index(
                         document,
                         chunk_document(document, provider),
                         semantic_dimensions=provider.dimensions,
+                        file_facts=post_facts,
                     )
                 source_stats.append(
                     {
@@ -667,6 +1041,10 @@ def _build_index(
                 "ann_backend": target_ann_backend,
                 "documents": str(counts["documents"]),
                 "chunks": str(counts["chunks"]),
+                "parse_errors_json": json.dumps(
+                    parse_error_records,
+                    separators=(",", ":"),
+                ),
             }
             connection.executemany(
                 "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
@@ -676,7 +1054,11 @@ def _build_index(
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
                 raise RuntimeError(f"SQLite integrity check failed: {integrity}")
-        if publish_pointer:
+            connection.execute("VACUUM")
+        # Block publication on I/O failures or duplicate memory_id collisions
+        # (e.g. an unreadable file during upgrade), while allowing per-file
+        # frontmatter/value parse errors to be isolated and reported.
+        if publish_pointer and not blocking_errors:
             _publish_index_pointer(settings, snapshot)
     return {
         "snapshot": str(snapshot),
@@ -687,6 +1069,7 @@ def _build_index(
         "unchanged": unchanged,
         "removed": removed,
         "parse_errors": parse_errors,
+        "_blocking_errors": blocking_errors,
         "_source_stats": source_stats,
         "_lock_wait_ms": lock_wait_ms,
         "_provider_load_ms": provider_load_ms,
@@ -705,6 +1088,17 @@ def _publish_index_pointer(settings: Settings, snapshot: Path) -> None:
     )
     temporary.write_text(json.dumps(pointer, indent=2), encoding="utf-8")
     os.replace(temporary, settings.pointer_path)
+
+
+def _mark_published_stale(settings: Settings) -> None:
+    from .freshness import publish_markdown_freshness
+
+    published = current_index_path(settings, any_schema=True)
+    if published is not None:
+        try:
+            publish_markdown_freshness(settings, published, stale=True)
+        except OSError:
+            pass
 
 
 def build_index(
@@ -732,6 +1126,7 @@ def build_index(
             publish_pointer=publish_pointer,
         )
     except Exception as exc:
+        _mark_published_stale(settings)
         append_event(
             settings,
             "index",
@@ -749,9 +1144,12 @@ def build_index(
             },
         )
         raise
+    if result.get("_blocking_errors"):
+        _mark_published_stale(settings)
     source_stats = result.pop("_source_stats")
     lock_wait_ms = result.pop("_lock_wait_ms")
     provider_load_ms = result.pop("_provider_load_ms")
+    blocking_errors = result.pop("_blocking_errors", [])
     telemetry_result = {
         key: value
         for key, value in result.items()
@@ -769,6 +1167,8 @@ def build_index(
             "provider_load_ms": provider_load_ms,
         },
     )
+    if blocking_errors:
+        result["_blocking_errors"] = blocking_errors
     return result
 
 
@@ -780,6 +1180,11 @@ class MemoryIndex:
             raise FileNotFoundError(
                 "Memory index is not available. Call memory_sync before recall."
             )
+        self._ann_cache_path: Path | None = None
+        self._ann_matrix: object | None = None
+        self._ann_chunk_ids: list[str] = []
+        self._ann_chunk_index: dict[str, int] = {}
+        self._ann_dimensions: int = 0
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -793,46 +1198,106 @@ class MemoryIndex:
                 for row in connection.execute("SELECT key, value FROM metadata")
             }
 
+    def parse_errors(self) -> list[dict[str, str]]:
+        """Return recorded non-blocking Markdown parse errors from this snapshot."""
+        with self.connection() as connection:
+            records = _parse_error_records(connection)
+        return [
+            {
+                "source_id": str(item["source_id"]),
+                "path": str(item["path"]),
+                "error": str(item["error"]),
+            }
+            for item in records
+            if "source_id" in item and "path" in item and "error" in item
+        ]
+
     def canonical_stale(self) -> bool:
         """Return true when canonical Markdown differs from this snapshot."""
         try:
             current = {
-                f"{source.source_id}/{path.relative_to(source.root).as_posix()}":
-                    path.stat().st_mtime_ns
+                f"{source.source_id}/{path.relative_to(source.root).as_posix()}": facts
                 for source in self.settings.memory_sources
-                for path in _eligible_markdown(source.root)
+                for path, facts in _scan_markdown_source(source.root, source_id=source.source_id)
             }
         except OSError:
             return True
+        try:
+            with self.connection() as connection:
+                indexed = _indexed_file_facts(connection)
+        except sqlite3.OperationalError:
+            return True
+        return current != indexed
+
+    def sources(self, memory_ids: list[str]) -> dict[str, tuple[str, str, str]]:
+        """Return the title, the path, and the body of each indexed note."""
         with self.connection() as connection:
-            indexed = {
-                str(row["path"]): int(row["mtime_ns"])
+            return {
+                str(row["memory_id"]): (str(row["title"]), str(row["path"]), str(row["body"]))
                 for row in connection.execute(
-                    "SELECT path, mtime_ns FROM documents"
+                    "SELECT memory_id, title, path, body FROM documents WHERE memory_id IN ("
+                    + ", ".join("?" for _ in memory_ids)
+                    + ")",
+                    memory_ids,
                 )
             }
-        return current != indexed
 
     def document(
         self,
         identity: str,
         scope: ScopeFilter | None = None,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
+        eligible_identifiers_only: bool = False,
+        unique_name_only: bool = False,
     ) -> dict[str, object] | None:
-        where, parameters = scope_sql(scope or ScopeFilter(status=""))
+        """Return the document with an identity, or None.
+
+        An identity is a memory ID, a path, a title, a file name, an alias,
+        or an identifier that occurs in the note. With
+        ``eligible_identifiers_only``, an identifier counts only when the
+        frontmatter declares it or an active section holds it. With
+        ``unique_name_only``, a title, a file name, an alias, or an
+        identifier counts only when no other note in the scope has it at the
+        same level. An identifier that several notes hold names none of them.
+        """
+        where, parameters = scope_sql(
+            scope or ScopeFilter(status=""),
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
         scope_clause = where.replace("WHERE", "AND", 1) if where else ""
         with self.connection() as connection:
-            row = connection.execute(
+            rows = connection.execute(
                 f"""
-                SELECT d.* FROM document_identity_aliases i
+                SELECT i.priority, d.* FROM document_identity_aliases i
                 JOIN documents d USING(memory_id)
-                WHERE i.identity = ? COLLATE NOCASE
+                WHERE i.identity = ? COLLATE NOCASE AND i.priority <= ?
                 {scope_clause}
                 ORDER BY i.priority, length(d.path)
-                LIMIT 1
+                LIMIT 2
                 """,
-                (identity, *parameters),
-            ).fetchone()
-        return decode_document(row) if row else None
+                (
+                    identity,
+                    IDENTIFIER_ALIAS_PRIORITY
+                    if eligible_identifiers_only
+                    else INELIGIBLE_IDENTIFIER_PRIORITY,
+                    *parameters,
+                ),
+            ).fetchall()
+        if not rows or (
+            unique_name_only
+            and len(rows) == 2
+            and (
+                all(row["priority"] in NAME_PRIORITIES for row in rows)
+                or rows[0]["priority"] == rows[1]["priority"] >= IDENTIFIER_ALIAS_PRIORITY
+            )
+        ):
+            return None
+        return decode_document(rows[0])
 
     def mentioned_documents(
         self,
@@ -840,8 +1305,16 @@ class MemoryIndex:
         scope: ScopeFilter,
         *,
         limit: int = 3,
+        excluded_source_ids: tuple[str, ...] = (),
     ) -> list[dict[str, object]]:
-        where, parameters = scope_sql(scope)
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
         scope_clause = where.replace("WHERE", "AND", 1) if where else ""
         with self.connection() as connection:
             rows = connection.execute(
@@ -858,10 +1331,14 @@ class MemoryIndex:
         matches: list[tuple[int, int, int, str]] = []
         for row in rows:
             identity = str(row["identity"])
-            if len(identity) >= 4 and identity in query_text:
+            if len(identity) < 4 or identity not in query_text:
+                continue
+            # A title such as "port" is not a mention in "export".
+            mention = re.search(rf"(?<!\w){re.escape(identity)}(?!\w)", query_text)
+            if mention:
                 matches.append(
                     (
-                        query_text.index(identity),
+                        mention.start(),
                         -len(identity),
                         int(row["priority"]),
                         str(row["memory_id"]),
@@ -885,47 +1362,196 @@ class MemoryIndex:
             }
         return [documents[memory_id] for memory_id in memory_ids]
 
-    def scoped_identities(self, scope: ScopeFilter) -> set[str]:
-        """Return normalized document identities that are inside one scope."""
-        where, parameters = scope_sql(scope)
+    def known_identities(
+        self,
+        identities: set[str],
+        scope: ScopeFilter,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
+    ) -> set[str]:
+        """Return the given identities that a note inside the scope has."""
+        wanted = {_normalized_alias(value): value for value in identities}
+        if not wanted:
+            return set()
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
+        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
+        placeholders = ", ".join("?" for _ in wanted)
         with self.connection() as connection:
             rows = connection.execute(
-                f"SELECT d.* FROM documents d {where}",
-                parameters,
+                "SELECT DISTINCT i.identity FROM document_identity_aliases i "
+                "JOIN documents d USING(memory_id) "
+                # Priorities above 3 are identifiers in the text, not note names.
+                f"WHERE i.priority <= 3 AND i.identity IN ({placeholders}) {scope_clause}",
+                [*wanted, *parameters],
             ).fetchall()
-        identities: set[str] = set()
+        return {wanted[str(row["identity"])] for row in rows}
+
+    def _ensure_ann_cache(self, dimensions: int) -> bool:
+        if (
+            self._ann_cache_path == self.path
+            and self._ann_matrix is not None
+            and self._ann_dimensions == dimensions
+        ):
+            return True
+        from .ann import _numpy
+
+        numpy = _numpy()
+        if numpy is None or dimensions <= 0:
+            return False
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT chunk_id, ann_vector FROM chunks ORDER BY rowid"
+            ).fetchall()
+        chunk_ids: list[str] = []
+        blobs: list[bytes] = []
         for row in rows:
-            document = decode_document(row)
-            path = str(document["path"])
-            identities.update(
-                {
-                    str(document["memory_id"]).casefold(),
-                    path.casefold(),
-                    Path(path).stem.casefold(),
-                    str(document["title"]).casefold(),
-                }
-            )
-            identities.update(
-                str(value).casefold()
-                for value in document["identifiers"]
-            )
-        return identities
+            raw = row["ann_vector"]
+            if raw and len(raw) == dimensions:
+                chunk_ids.append(str(row["chunk_id"]))
+                blobs.append(bytes(raw))
+        if not chunk_ids:
+            self._ann_cache_path = self.path
+            self._ann_matrix = numpy.empty((0, dimensions), dtype=numpy.int8)
+            self._ann_chunk_ids = []
+            self._ann_chunk_index = {}
+            self._ann_dimensions = dimensions
+            return True
+        payload = b"".join(blobs)
+        self._ann_matrix = numpy.frombuffer(payload, dtype=numpy.int8).reshape(
+            len(chunk_ids), dimensions
+        )
+        self._ann_chunk_ids = chunk_ids
+        self._ann_chunk_index = {
+            chunk_id: idx for idx, chunk_id in enumerate(chunk_ids)
+        }
+        self._ann_dimensions = dimensions
+        self._ann_cache_path = self.path
+        return True
 
     def vector_candidates(
         self,
         scope: ScopeFilter,
         query_vector: dict[int, float],
         limit: int,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
     ) -> tuple[list[tuple[sqlite3.Row, dict[int, float]]], str]:
         metadata = self.metadata()
         if metadata.get("ann_backend") != ANN_BACKEND:
-            return self._exact_vector_candidates(scope, query_vector, limit)
+            return self._exact_vector_candidates(
+                scope,
+                query_vector,
+                limit,
+                excluded_source_ids=excluded_source_ids,
+            )
         dimensions = int(metadata.get("semantic_dimensions", "0"))
         ann_query = quantized_vector(query_vector, dimensions)
         if not ann_query:
-            return self._exact_vector_candidates(scope, query_vector, limit)
-        where, scope_parameters = scope_sql(scope)
-        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
+            return self._exact_vector_candidates(
+                scope,
+                query_vector,
+                limit,
+                excluded_source_ids=excluded_source_ids,
+            )
+        where, scope_parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+            filter_chunk_status=True,
+        )
+        if self._ensure_ann_cache(dimensions):
+            from .ann import _numpy
+
+            numpy = _numpy()
+            if numpy is not None and self._ann_matrix is not None:
+                matrix = self._ann_matrix
+                if where:
+                    with self.connection() as connection:
+                        scoped_rows = connection.execute(
+                            f"SELECT c.chunk_id FROM chunks c "
+                            f"JOIN documents d USING(memory_id) {where}",
+                            scope_parameters,
+                        ).fetchall()
+                    indices = [
+                        self._ann_chunk_index[cid]
+                        for row in scoped_rows
+                        if (cid := str(row[0])) in self._ann_chunk_index
+                    ]
+                    if not indices:
+                        return [], ANN_BACKEND
+                    idx_array = numpy.asarray(indices, dtype=numpy.intp)
+                    sub_matrix = matrix[idx_array]
+                    candidate_ids = [self._ann_chunk_ids[i] for i in indices]
+                else:
+                    if len(self._ann_chunk_ids) == 0:
+                        return [], ANN_BACKEND
+                    sub_matrix = matrix
+                    candidate_ids = self._ann_chunk_ids
+                total = len(candidate_ids)
+                candidate_limit = min(
+                    total,
+                    max(
+                        limit * 4,
+                        min(
+                            constants.ANN_CANDIDATE_LIMIT,
+                            max(2_000, math.ceil(math.sqrt(total)) * 40),
+                        ),
+                    ),
+                )
+                query_arr = numpy.frombuffer(ann_query, dtype=numpy.int8).astype(
+                    numpy.float32
+                )
+                scores = sub_matrix @ query_arr
+                if candidate_limit < total:
+                    selected = numpy.argpartition(scores, -candidate_limit)[
+                        -candidate_limit:
+                    ]
+                    sel_scores = scores[selected]
+                    sel_ids = [candidate_ids[int(i)] for i in selected]
+                    order = numpy.lexsort((sel_ids, -sel_scores))
+                    shortlist = [
+                        (-float(sel_scores[int(i)]), sel_ids[int(i)])
+                        for i in order
+                    ]
+                else:
+                    order = numpy.lexsort((candidate_ids, -scores))
+                    shortlist = [
+                        (-float(scores[int(i)]), candidate_ids[int(i)])
+                        for i in order
+                    ]
+                with self.connection() as connection:
+                    connection.execute(
+                        "CREATE TEMP TABLE query_ann_candidates("
+                        "chunk_id TEXT PRIMARY KEY, distance REAL NOT NULL) WITHOUT ROWID"
+                    )
+                    connection.executemany(
+                        "INSERT INTO query_ann_candidates VALUES (?, ?)",
+                        ((identity, distance) for distance, identity in shortlist),
+                    )
+                    rows = connection.execute(
+                        """
+                        SELECT c.*, d.status, d.root_scope, d.scope_kind, d.scope_id,
+                               d.projects_json, d.repos_json, d.updated, d.review_after
+                        FROM query_ann_candidates AS candidate
+                        JOIN chunks c ON c.chunk_id = candidate.chunk_id
+                        JOIN documents d ON d.memory_id = c.memory_id
+                        ORDER BY candidate.distance, c.chunk_id
+                        """,
+                    ).fetchall()
+                return (
+                    [(row, decode_vector(row["vector_blob"])) for row in rows],
+                    ANN_BACKEND,
+                )
         with self.connection() as connection:
             total = int(
                 connection.execute(
@@ -936,12 +1562,15 @@ class MemoryIndex:
             )
             if total <= 2_000:
                 candidates, _backend = self._exact_vector_candidates(
-                    scope, query_vector, limit
+                    scope,
+                    query_vector,
+                    limit,
+                    excluded_source_ids=excluded_source_ids,
                 )
                 return candidates, "exact-small-corpus"
             candidate_limit = min(
                 total,
-                self.settings.ann_candidate_limit,
+                constants.ANN_CANDIDATE_LIMIT,
                 max(2_000, math.ceil(math.sqrt(total)) * 40),
             )
             ann_rows = connection.execute(
@@ -954,7 +1583,7 @@ class MemoryIndex:
                 ann_query,
                 dimensions,
                 candidate_limit,
-                block_size=max(8192, self.settings.vector_block_size),
+                block_size=max(8192, constants.VECTOR_BLOCK_SIZE),
             )
             connection.execute(
                 "CREATE TEMP TABLE query_ann_candidates("
@@ -965,7 +1594,7 @@ class MemoryIndex:
                 ((identity, distance) for distance, identity in shortlist),
             )
             rows = connection.execute(
-                f"""
+                """
                 SELECT c.*, d.status, d.root_scope, d.scope_kind, d.scope_id,
                        d.projects_json, d.repos_json, d.updated, d.review_after
                 FROM query_ann_candidates AS candidate
@@ -976,7 +1605,12 @@ class MemoryIndex:
             ).fetchall()
         minimum = min(total, 20)
         if len(rows) < minimum:
-            return self._exact_vector_candidates(scope, query_vector, limit)
+            return self._exact_vector_candidates(
+                scope,
+                query_vector,
+                limit,
+                excluded_source_ids=excluded_source_ids,
+            )
         return (
             [(row, decode_vector(row["vector_blob"])) for row in rows],
             ANN_BACKEND,
@@ -987,13 +1621,24 @@ class MemoryIndex:
         scope: ScopeFilter,
         query_vector: dict[int, float],
         limit: int,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
     ) -> tuple[list[tuple[sqlite3.Row, dict[int, float]]], str]:
         """Score compact vector blocks with fixed work and memory bounds."""
-        where, parameters = scope_sql(scope)
-        top: list[tuple[float, str, sqlite3.Row, dict[int, float]]] = []
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+            filter_chunk_status=True,
+        )
+        top_by_memory: dict[str, list[tuple[float, str, sqlite3.Row, dict[int, float]]]] = {}
+        max_per_doc = 16
         scored = 0
         started = time.monotonic()
-        target = max(1, min(limit, 2_000))
+        target_docs = max(1, min(limit, 2_000))
         exhausted = False
         with self.connection() as connection:
             cursor = connection.execute(
@@ -1006,7 +1651,7 @@ class MemoryIndex:
                 parameters,
             )
             while True:
-                rows = cursor.fetchmany(self.settings.vector_block_size)
+                rows = cursor.fetchmany(constants.VECTOR_BLOCK_SIZE)
                 if not rows:
                     break
                 for row in rows:
@@ -1019,16 +1664,30 @@ class MemoryIndex:
                     vector = decode_vector(row["vector_blob"])
                     score = cosine_sparse(query_vector, vector)
                     scored += 1
+                    memory_id = str(row["memory_id"])
                     item = (score, str(row["chunk_id"]), row, vector)
-                    if len(top) < target:
-                        heapq.heappush(top, item)
-                    elif item[:2] > top[0][:2]:
-                        heapq.heapreplace(top, item)
+                    bucket = top_by_memory.get(memory_id)
+                    if bucket is None:
+                        top_by_memory[memory_id] = [item]
+                    elif len(bucket) < max_per_doc:
+                        heapq.heappush(bucket, item)
+                    elif item[:2] > bucket[0][:2]:
+                        heapq.heapreplace(bucket, item)
                 if exhausted:
                     break
+        ranked_docs = sorted(
+            top_by_memory.values(),
+            key=lambda bucket: max((item[0], item[1]) for item in bucket),
+            reverse=True,
+        )[:target_docs]
+        flattened = sorted(
+            (item for bucket in ranked_docs for item in bucket),
+            key=lambda item: (item[0], item[1]),
+            reverse=True,
+        )
         candidates = [
             (row, vector)
-            for _score, _identity, row, vector in sorted(top, reverse=True)
+            for _score, _identity, row, vector in flattened
         ]
         return candidates, "exact-budget-exhausted" if exhausted else "exact-budgeted"
 
@@ -1066,17 +1725,29 @@ def decode_document(row: sqlite3.Row) -> dict[str, object]:
         "repos_json",
         "tools_json",
         "artifact_references_json",
+        "supersedes_json",
     ):
         result[key.removesuffix("_json")] = json.loads(result.pop(key))
     return result
 
 
-def scope_sql(scope: ScopeFilter) -> tuple[str, list[str]]:
+def scope_sql(
+    scope: ScopeFilter,
+    *,
+    excluded_source_ids: tuple[str, ...] = (),
+    primary_source_id: str = "core",
+    source_ids: tuple[str, ...] = (),
+    filter_chunk_status: bool = False,
+) -> tuple[str, list[str]]:
     clauses: list[str] = []
     parameters: list[str] = []
     if scope.source_id:
         clauses.append("d.source_id = ?")
         parameters.append(scope.source_id)
+    elif excluded_source_ids:
+        placeholders = ", ".join("?" for _ in excluded_source_ids)
+        clauses.append(f"d.source_id NOT IN ({placeholders})")
+        parameters.extend(excluded_source_ids)
     if scope.root_scope:
         clauses.append("d.root_scope = ?")
         parameters.append(scope.root_scope)
@@ -1093,11 +1764,31 @@ def scope_sql(scope: ScopeFilter) -> tuple[str, list[str]]:
         clauses.append("d.scope_id = ? COLLATE NOCASE")
         parameters.append(scope.scope_id)
     if scope.status:
-        clauses.append("d.status = ?")
-        parameters.append(scope.status)
-    if scope.path_prefix:
-        clauses.append("d.path LIKE ? ESCAPE '\\'")
-        parameters.append(f"{_like_literal(scope.path_prefix.rstrip('/'))}%")
+        if scope.status == "active":
+            clauses.append("d.status IN ('active', 'needs-review')")
+            if filter_chunk_status:
+                clauses.append("c.slice_status NOT IN ('superseded', 'archived')")
+        else:
+            clauses.append("d.status = ?")
+            parameters.append(scope.status)
+    prefix = (scope.path_prefix or "").replace("\\", "/").strip("/ ")
+    if prefix:
+        known_sources = {
+            primary_source_id.casefold(),
+            *(source_id.casefold() for source_id in source_ids),
+        }
+        if scope.source_id:
+            known_sources.add(scope.source_id.casefold())
+        first_segment = prefix.split("/", 1)[0].casefold()
+        if first_segment not in known_sources:
+            prefix = f"{scope.source_id or primary_source_id}/{prefix}"
+        # The prefix is a folder or one note, so "Teams/A" never selects "Teams/Ab".
+        literal = _like_literal(prefix)
+        patterns = [literal, f"{literal}.md", f"{literal}/%"]
+        clauses.append(
+            "(" + " OR ".join(["d.path LIKE ? ESCAPE '\\'"] * len(patterns)) + ")"
+        )
+        parameters.extend(patterns)
     if scope.repository:
         clauses.append(
             """

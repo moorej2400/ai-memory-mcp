@@ -107,9 +107,11 @@ def _inspect(path: Path) -> ArtifactIntegrityResult:
         counts = connection.execute(
             """
             SELECT
-                (SELECT count(*) FROM artifacts) AS artifacts,
                 (SELECT count(*) FROM artifacts
-                 WHERE deleted_at IS NULL AND redacted_at IS NULL)
+                 WHERE last_event_id != '') AS artifacts,
+                (SELECT count(*) FROM artifacts
+                 WHERE deleted_at IS NULL AND redacted_at IS NULL
+                   AND last_event_id != '')
                     AS active_artifacts,
                 (SELECT count(*) FROM artifact_batches) AS batches,
                 (SELECT count(*) FROM artifact_events) AS events,

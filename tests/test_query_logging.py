@@ -18,8 +18,9 @@ from ai_memory_mcp import query_log
 from ai_memory_mcp import ann
 from ai_memory_mcp.ann import quantized_shortlist
 from ai_memory_mcp.models import RecallResponse
-from ai_memory_mcp.real_world_benchmark import _mcp_environment
-from ai_memory_mcp.recall_worker import _close_pools, _pool_for, _stop_subprocess, _WarmWorker, WorkerExecutionFailed
+from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
+from ai_memory_mcp.recall_worker import _deserialize_settings
+from ai_memory_mcp.recall_worker import _close_pools, _pool_for, _stop_subprocess, _WarmWorker
 from ai_memory_mcp.server import _execute_recall, create_server
 from ai_memory_mcp.service import MemoryService
 
@@ -115,6 +116,23 @@ def test_content_logging_is_explicit_and_does_not_change_digest_audit(benchmark_
         assert stat.S_IMODE((directory / "requests.jsonl").stat().st_mode) == 0o600
 
 
+@pytest.mark.parametrize("transport", ("library", "mcp"))
+def test_the_content_log_masks_a_secret_in_the_query(benchmark_settings, tmp_path, transport):
+    settings = replace(benchmark_settings, log_dir=tmp_path / "logs", query_log_content=True)
+    query = "gateway password: samplevalue9876"
+    if transport == "mcp":
+        arguments = {"query": query}
+        response = asyncio.run(_execute_recall(settings, arguments))
+        assert arguments == {"query": query}
+    else:
+        response = MemoryService(settings).recall(query)
+    # The caller gets its own query back.
+    assert response.query == query
+    logged = records(settings)
+    assert "gateway password: [REDACTED_SECRET]" in json.dumps(logged)
+    assert "samplevalue9876" not in json.dumps(logged)
+
+
 def test_rotation_preserves_complete_records(artifact_settings):
     settings = replace(artifact_settings, query_log_content=True, audit_log_max_bytes=1)
     for number in range(6):
@@ -162,7 +180,7 @@ def test_log_failure_does_not_replace_a_result(artifact_settings):
     (settings.resolved_log_dir / "queries").write_text("A synthetic conflicting file.")
     before = query_log.query_logging_status(settings)["failed_events"]
     with query_log.QueryTrace(settings, {"query": "unwritable log"}, "library") as trace:
-        trace.set_result(RecallResponse(query="unwritable log", status="no_answer", intent="search"))
+        trace.set_result(RecallResponse(query="unwritable log", intent="search"))
     assert query_log.flush_query_logs(3)
     assert query_log.query_logging_status(settings)["failed_events"] == before + 2
 
@@ -184,30 +202,34 @@ def test_brief_cross_process_lock_contention_does_not_drop_records(artifact_sett
 
 
 def test_audit_switch_and_benchmark_environment_control_private_logging(artifact_settings, monkeypatch):
+    from pathlib import Path
+
     monkeypatch.setenv("AI_MEMORY_QUERY_LOG_CONTENT", "true")
-    assert _mcp_environment(artifact_settings)["AI_MEMORY_QUERY_LOG_CONTENT"] == "false"
+    params = _mcp_server_parameters(artifact_settings)
+    config_path = Path(params.args[params.args.index("--settings-json") + 1])
+    loaded = _deserialize_settings(json.loads(config_path.read_text(encoding="utf-8")))
+    assert loaded.query_log_content is False
     settings = replace(artifact_settings, query_log_content=True, audit_logging_enabled=False)
     with query_log.QueryTrace(settings, {"query": "do not record"}, "library"):
         pass
     assert records(settings) == []
 
 
-def test_serialized_mcp_response_matches_private_log_for_both_versions(benchmark_settings, tmp_path):
+def test_serialized_mcp_response_matches_the_private_log(benchmark_settings, tmp_path):
     settings = replace(benchmark_settings, query_log_content=True, log_dir=tmp_path / "logs")
     assert MemoryService(settings).sync().ok
     async def run():
-        parameters = StdioServerParameters(command=sys.executable,
-            args=["-m", "ai_memory_mcp.server", "--transport", "stdio"], env=_mcp_environment(settings))
-        responses = {}
+        parameters = _mcp_server_parameters(settings)
+        responses = []
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
-                for version in ("1", "2"):
+                for query in ("ALPHA-142", "credential rotation"):
                     result = await session.call_tool("memory_recall", {
-                        "query": "ALPHA-142", "response_version": version, "limit": 3,
+                        "query": query, "limit": 3,
                     })
                     assert not result.isError
-                    responses[version] = result.structuredContent
+                    responses.append(result.structuredContent)
                 # Parent completion does not flush the worker's independent queue.
                 # Keep the server alive until both correlated worker traces arrive.
                 for _ in range(100):
@@ -226,9 +248,8 @@ def test_serialized_mcp_response_matches_private_log_for_both_versions(benchmark
         return responses
     responses = asyncio.run(run())
     events = records(settings)
-    for version, response in responses.items():
-        end = next(e for e in events if e["event"] == "query_completed" and e["response_version"] == version)
-        assert end["response"] == response
+    for response in responses:
+        end = next(e for e in events if e["event"] == "query_completed" and e["response"] == response)
         assert end["timing"]["queue_ms"] >= 0
         assert end["timing"]["worker_ms"] > 0
         assert end["timing"]["worker_pid"] > 0
@@ -262,7 +283,7 @@ def test_stuck_worker_leaves_correlated_progress_and_terminal_log(benchmark_sett
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     pool.available.put(_WarmWorker(process))
     async def run():
-        task = asyncio.create_task(_execute_recall(settings, {"query": "stuck source"}, "2"))
+        task = asyncio.create_task(_execute_recall(settings, {"query": "stuck source"}))
         if cancel:
             for _ in range(150):
                 if any(e.get("stage") == "synthetic_stuck_provider" for e in records(settings)):
@@ -301,7 +322,7 @@ def test_expiry_before_executor_start_records_queue_time(artifact_settings, canc
     blocked = pool.managers.submit(occupy_manager)
     assert entered.wait(1)
     async def run():
-        task = asyncio.create_task(_execute_recall(settings, {"query": "queued request"}, "2"))
+        task = asyncio.create_task(_execute_recall(settings, {"query": "queued request"}))
         if cancel:
             await asyncio.sleep(.04)
             task.cancel()
@@ -321,8 +342,7 @@ def test_expiry_before_executor_start_records_queue_time(artifact_settings, canc
         _close_pools()
 
 
-@pytest.mark.parametrize("version", ["1", "2"])
-def test_worker_error_envelope_has_failed_timing(benchmark_settings, tmp_path, version):
+def test_worker_error_envelope_has_failed_timing(benchmark_settings, tmp_path):
     settings = replace(benchmark_settings, query_log_content=True, log_dir=tmp_path / "logs", recall_worker_count=1)
     assert MemoryService(settings).sync().ok
     injected_worker(settings, "\n".join([
@@ -331,13 +351,9 @@ def test_worker_error_envelope_has_failed_timing(benchmark_settings, tmp_path, v
         "MemoryService._recall = failed",
     ]))
     try:
-        if version == "1":
-            with pytest.raises(WorkerExecutionFailed):
-                asyncio.run(_execute_recall(settings, {"query": "provider failure"}, version))
-        else:
-            response = asyncio.run(_execute_recall(settings, {"query": "provider failure"}, version))
-            assert response.reason_codes == ["worker_failed"]
-        end = next(e for e in records(settings) if e["event"] == ("query_failed" if version == "1" else "query_completed"))
+        response = asyncio.run(_execute_recall(settings, {"query": "provider failure"}))
+        assert response.reason_codes == ["worker_failed"]
+        end = next(e for e in records(settings) if e["event"] == "query_completed")
         assert end["timing"]["outcome"] == "worker_failed"
         assert "RuntimeError" in end["diagnostics"]["worker_error"]["message"]
     finally:
@@ -360,7 +376,7 @@ def test_worker_terminal_log_failure_reaches_parent_status(benchmark_settings, t
     ]))
     try:
         for index in range(2):
-            response = asyncio.run(_execute_recall(settings, {"query": "ALPHA-142"}, "2"))
+            response = asyncio.run(_execute_recall(settings, {"query": "ALPHA-142"}))
             assert response.execution == "complete"
             # The child sends a delta, not its cumulative total on every reply.
             assert MemoryService(settings).status().logging.query_log.worker_failed_events == before + index + 1
@@ -380,7 +396,7 @@ def test_blocked_worker_log_disk_does_not_fail_recall(benchmark_settings, tmp_pa
         "def blocked(*args): time.sleep(60)", "query_log._write = blocked",
     ]))
     try:
-        response = asyncio.run(_execute_recall(settings, {"query": "ALPHA-142"}, "2"))
+        response = asyncio.run(_execute_recall(settings, {"query": "ALPHA-142"}))
         assert response.execution == "complete"
         assert response.evidence
         end = next(e for e in records(settings) if e["event"] == "query_completed")
@@ -401,7 +417,7 @@ def test_planned_worker_retirement_flushes_queued_logs(benchmark_settings, tmp_p
         "query_log._write = delayed",
     ]))
     try:
-        response = asyncio.run(_execute_recall(settings, {"query": "ALPHA-142"}, "2"))
+        response = asyncio.run(_execute_recall(settings, {"query": "ALPHA-142"}))
         assert response.execution == "complete"
         replacement = _pool_for(settings).available.get_nowait()
         try:

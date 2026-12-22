@@ -157,7 +157,8 @@ The setup is complete when all these conditions are true:
 
 - `memory_status` is satisfactory.
 - `ai-memory-artifact check` passes.
-- The provider emits a batch without a credential or signed URL.
+- Artifact import stores text, titles, and metadata as received.
+- Default `memory_recall` and `memory_artifact_read` mask secret-like values unless the caller sets `include_secrets=True`.
 - Replaying the batch creates no duplicate artifact or event.
 - The provider has no unacknowledged delivery after a normal run.
 - Raw search returns the ingested source text.

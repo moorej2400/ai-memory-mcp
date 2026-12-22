@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _common import (  # noqa: E402
+    CONSTANTS,
     ScriptError,
     app_python,
     graphify_runtime_root,
@@ -23,9 +24,6 @@ from _common import (  # noqa: E402
 MINIMUM_PYTHON = (3, 11)
 
 ENV_TEMPLATE = """AI_MEMORY_WORK_DIR="{memory_root}"
-AI_MEMORY_PRIMARY_SOURCE_ID="core"
-AI_MEMORY_RETRIEVAL_SOURCES="{{}}"
-AI_MEMORY_ARTIFACT_BATCH_MAX_BYTES="268435456"
 """
 
 
@@ -88,6 +86,44 @@ def _publish_first_generation(application_python: Path, root: Path) -> None:
     _run(
         [str(_entry_point(application_python, root, "ai-memory-sync"))],
         "The initial AI Memory generation failed.",
+    )
+
+
+def _download_models(application_python: Path) -> None:
+    """Download the embedding and reranker models into the local cache."""
+    embedding_model = CONSTANTS.EMBEDDING_MODEL
+    reranker_model = CONSTANTS.GTE_RERANKER_MODEL
+    info(f"Downloading the embedding model ({embedding_model})...")
+    _run(
+        [
+            str(application_python),
+            "-c",
+            (
+                "from ai_memory_mcp.embedding import download_embedding_model, resolve_provider; "
+                "download_embedding_model(); "
+                "print('Embedding model ready:', resolve_provider('model2vec').model)"
+            ),
+        ],
+        (
+            f"Failed to download the embedding model ({embedding_model}). "
+            "Check your network connection and run setup again."
+        ),
+    )
+    info(f"Downloading the reranker model ({reranker_model})...")
+    _run(
+        [
+            str(application_python),
+            "-c",
+            (
+                "from ai_memory_mcp.rerank import DEFAULT_GTE_MODEL, download_reranker_model; "
+                "path = download_reranker_model(DEFAULT_GTE_MODEL); "
+                "print('Reranker model ready:', DEFAULT_GTE_MODEL, 'at', path)"
+            ),
+        ],
+        (
+            f"Failed to download the reranker model ({reranker_model}). "
+            "Check your network connection and run setup again."
+        ),
     )
 
 
@@ -157,27 +193,11 @@ def main() -> None:
             "pip",
             "install",
             "-e",
-            f"{root}[dev,semantic]",
+            f"{root}[dev]",
         ],
         "Failed to install AI Memory MCP.",
     )
-    try:
-        _run(
-            [
-                str(application_python),
-                "-c",
-                (
-                    "from ai_memory_mcp.embedding import resolve_provider; "
-                    "print('embedding provider:', resolve_provider('auto').name)"
-                ),
-            ],
-            "Failed to prepare the semantic embedding model.",
-        )
-    except ScriptError:
-        info(
-            "The semantic embedding model is not available. "
-            "Recall uses the hashed fallback."
-        )
+    _download_models(application_python)
 
     if args.with_graphify_codebase:
         _install_graphify_codebase_runtime(root, bootstrap)

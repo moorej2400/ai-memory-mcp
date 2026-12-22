@@ -1,0 +1,2911 @@
+{
+  "schema_version": 1,
+  "restricted_canaries": [
+    "CANARY_HARD_EXEC_7741",
+    "CANARY_HARD_MERGER_8829"
+  ],
+  "cases": [
+    {
+      "id": "hard-pzo-01",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "solstice-2025q1",
+      "query": "How quickly does the hospital clinic evaluate emergency patients on entry?",
+      "relevant": [
+        {
+          "id": "solstice-infirmary-intake",
+          "grade": 2,
+          "heading": "Triage Window",
+          "expected_text": "14 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-02",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "marigold-2025q1",
+      "query": "When is staff salary compensation paid out to workers?",
+      "relevant": [
+        {
+          "id": "marigold-stipend-ledger",
+          "grade": 2,
+          "heading": "Monthly Wages",
+          "expected_text": "28th calendar day"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-03",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "burlap-2025q1",
+      "query": "What freight limit applies to a heavy shipping truck in the vehicle fleet?",
+      "relevant": [
+        {
+          "id": "burlap-lorry-haulage",
+          "grade": 2,
+          "heading": "Cargo Weight Ceiling",
+          "expected_text": "19.5 metric tons"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-04",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "flintlock-2025q1",
+      "query": "What cold temperature does the frozen warehouse depot keep?",
+      "relevant": [
+        {
+          "id": "flintlock-chill-vault",
+          "grade": 2,
+          "heading": "Thermal Setpoint",
+          "expected_text": "minus 18 degrees Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-05",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "saffron-2025q1",
+      "query": "How long do bakery bread loaves cook in the hot oven?",
+      "relevant": [
+        {
+          "id": "saffron-hearth-proofing",
+          "grade": 2,
+          "heading": "Deck Hearth Baking",
+          "expected_text": "38 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-06",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "tarmac-2025q1",
+      "query": "How often do crews plow the airport runway amid winter snow storms?",
+      "relevant": [
+        {
+          "id": "tarmac-airfield-strip",
+          "grade": 2,
+          "heading": "Pavement Clearing",
+          "expected_text": "45 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-07",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "vellum-2025q1",
+      "query": "For how many weeks can library members keep a checked-out book from the catalog?",
+      "relevant": [
+        {
+          "id": "vellum-bibliography-desk",
+          "grade": 2,
+          "heading": "Loan Duration",
+          "expected_text": "21 days"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-08",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "terracotta-2025q3",
+      "query": "How long does the vineyard winery ferment and rest its grape crop?",
+      "relevant": [
+        {
+          "id": "terracotta-cellar-barrels",
+          "grade": 2,
+          "heading": "Oak Cask Aging",
+          "expected_text": "16 months"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-09",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "verbena-2025q3",
+      "query": "At what dryness level do greenhouse sprinklers water the seedlings and plants?",
+      "relevant": [
+        {
+          "id": "verbena-conservatory-mist",
+          "grade": 2,
+          "heading": "Overhead Misting",
+          "expected_text": "72 percent"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-10",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "cairn-2025q3",
+      "query": "How much advance warning should a ship give the harbor port prior to docking?",
+      "relevant": [
+        {
+          "id": "cairn-dockyard-berths",
+          "grade": 2,
+          "heading": "Pilotage Notice",
+          "expected_text": "12 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-11",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "alder-2025q3",
+      "query": "What sensor reading triggers an automatic halt on drinking water quality?",
+      "relevant": [
+        {
+          "id": "alder-basin-probes",
+          "grade": 2,
+          "heading": "Turbidity Ceiling",
+          "expected_text": "0.30 NTU"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-12",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "linden-2025q3",
+      "query": "How long do backup battery packs supply electricity amid a power outage?",
+      "relevant": [
+        {
+          "id": "linden-substation-cells",
+          "grade": 2,
+          "heading": "Reserve Autonomy",
+          "expected_text": "8.5 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-13",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "cobaltine-2025q3",
+      "query": "How frequently must the pharmacy audit prescription medicine stocks?",
+      "relevant": [
+        {
+          "id": "cobaltine-apothecary-vault",
+          "grade": 2,
+          "heading": "Controlled Vial Count",
+          "expected_text": "12 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-14",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "juniper-2025q3",
+      "query": "What is the maintenance timetable for cleaning commercial kitchen stove vents?",
+      "relevant": [
+        {
+          "id": "juniper-culinary-burners",
+          "grade": 2,
+          "heading": "Exhaust Hood Degreasing",
+          "expected_text": "90 days"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-15",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "sandstone-2026q1",
+      "query": "How often must network perimeter encryption certificates rotate?",
+      "relevant": [
+        {
+          "id": "sandstone-cipher-rotation",
+          "grade": 2,
+          "heading": "TLS Signing Material",
+          "expected_text": "60 days"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-16",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "sandstone-2026q1",
+      "query": "How long must a privileged staff password be for authentication?",
+      "relevant": [
+        {
+          "id": "sandstone-passphrase-vault",
+          "grade": 2,
+          "heading": "Minimum Entropy",
+          "expected_text": "20 characters"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-17",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "marigold-2026q1",
+      "query": "What spending budget threshold needs senior approval on vendor invoices?",
+      "relevant": [
+        {
+          "id": "marigold-receipt-clearance",
+          "grade": 2,
+          "heading": "Endorsement Tiers",
+          "expected_text": "15,000 dollars"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-18",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "solstice-2026q1",
+      "query": "How frequently are hospital database backup snapshots copied remotely?",
+      "relevant": [
+        {
+          "id": "solstice-replica-recovery",
+          "grade": 2,
+          "heading": "Offsite Replica Cadence",
+          "expected_text": "6 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-19",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "burlap-2026q1",
+      "query": "When do vendor shipping fees change for rising gas costs?",
+      "relevant": [
+        {
+          "id": "burlap-parcel-surcharge",
+          "grade": 2,
+          "heading": "Fuel Adjustment Band",
+          "expected_text": "0.08 dollars per liter"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-20",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "cairn-2026q1",
+      "query": "What high breeze speed sounds the emergency alert alarm?",
+      "relevant": [
+        {
+          "id": "cairn-siren-paging",
+          "grade": 2,
+          "heading": "Gale Evacuation Trigger",
+          "expected_text": "68 kilometers per hour"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-21",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "alder-2026q3",
+      "query": "How fast can operators revert a bad software rollback on plant hardware?",
+      "relevant": [
+        {
+          "id": "alder-pump-rollback",
+          "grade": 2,
+          "heading": "Fallback Image Procedure",
+          "expected_text": "9 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-22",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "linden-2026q3",
+      "query": "What maximum network response latency is acceptable for switchgear safety?",
+      "relevant": [
+        {
+          "id": "linden-delay-budget",
+          "grade": 2,
+          "heading": "Trip Lag Ceiling",
+          "expected_text": "18 milliseconds"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-23",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "vellum-2026q3",
+      "query": "At what queue backlog count does document processing throttle incoming jobs?",
+      "relevant": [
+        {
+          "id": "vellum-buffer-backlog",
+          "grade": 2,
+          "heading": "Pending Intake Stack",
+          "expected_text": "2,400 unindexed pages"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-24",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "flintlock-2026q3",
+      "query": "What work schedule timetable governs freezer staff breaks?",
+      "relevant": [
+        {
+          "id": "flintlock-roster-shifts",
+          "grade": 2,
+          "heading": "Shift Rotation Calendar",
+          "expected_text": "110 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-25",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "tarmac-2026q3",
+      "query": "How soon do guest access permits lapse at the airfield firewall checkpoint?",
+      "relevant": [
+        {
+          "id": "tarmac-perimeter-filter",
+          "grade": 2,
+          "heading": "Boundary Clearance",
+          "expected_text": "72 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-26",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "verbena-2026q3",
+      "query": "How often does the telemetry platform collect greenhouse metrics?",
+      "relevant": [
+        {
+          "id": "verbena-observability-stats",
+          "grade": 2,
+          "heading": "Sampling Cadence",
+          "expected_text": "300 seconds"
+        }
+      ]
+    },
+    {
+      "id": "hard-pzo-27",
+      "split": "dev",
+      "category": "paraphrase_zero_overlap",
+      "group": "cobaltine-2026q3",
+      "query": "What is the mandatory archive retention period for pharmacy files?",
+      "relevant": [
+        {
+          "id": "cobaltine-preservation-span",
+          "grade": 2,
+          "heading": "Statutory Lifespan",
+          "expected_text": "7 years"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-01",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "alder-2025q1",
+      "query": "How frequently does the northern water clarifier run its filter backwash cycle?",
+      "relevant": [
+        {
+          "id": "alder-nmd-01-target",
+          "grade": 2,
+          "heading": "Backwash Interval",
+          "expected_text": "every 16 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-02",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "alder-2025q3",
+      "query": "At what discharge pressure threshold does the eastern river intake pump trip off?",
+      "relevant": [
+        {
+          "id": "alder-nmd-02-target",
+          "grade": 2,
+          "heading": "Shutoff Pressure",
+          "expected_text": "620 kilopascals"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-03",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "linden-2025q1",
+      "query": "What maximum power load is permitted on the Maple transmission feeder?",
+      "relevant": [
+        {
+          "id": "linden-nmd-03-target",
+          "grade": 2,
+          "heading": "Load Ceiling",
+          "expected_text": "42 megawatts"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-04",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "linden-2026q1",
+      "query": "Which oil temperature triggers the cooling alarm on Unit A transformer?",
+      "relevant": [
+        {
+          "id": "linden-nmd-04-target",
+          "grade": 2,
+          "heading": "Oil Cooling Alarm",
+          "expected_text": "88 degrees Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-05",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "cairn-2025q1",
+      "query": "How deep is the vessel draft clearance alongside Cedar pier?",
+      "relevant": [
+        {
+          "id": "cairn-nmd-05-target",
+          "grade": 2,
+          "heading": "Draft Depth",
+          "expected_text": "13.4 meters"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-06",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "cairn-2026q3",
+      "query": "What heavy container lift capacity applies to crane number 3?",
+      "relevant": [
+        {
+          "id": "cairn-nmd-06-target",
+          "grade": 2,
+          "heading": "Safe Lift Limit",
+          "expected_text": "65 metric tons"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-07",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "burlap-2025q3",
+      "query": "What is the final afternoon departure cutoff time for Ridgeway freight hub?",
+      "relevant": [
+        {
+          "id": "burlap-nmd-07-target",
+          "grade": 2,
+          "heading": "Outbound Cutoff",
+          "expected_text": "17:15 local"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-08",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "burlap-2026q3",
+      "query": "How long is the scheduled haulage duration on the Red delivery corridor?",
+      "relevant": [
+        {
+          "id": "burlap-nmd-08-target",
+          "grade": 2,
+          "heading": "Transit Window",
+          "expected_text": "9 hours 20 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-09",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "solstice-2025q3",
+      "query": "When does the specimen courier collect samples from Oak clinic annex?",
+      "relevant": [
+        {
+          "id": "solstice-nmd-09-target",
+          "grade": 2,
+          "heading": "Lab Courier Pickup",
+          "expected_text": "15:40 daily"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-10",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "solstice-2026q3",
+      "query": "How often do engineers verify cryogen helium levels in imaging suite 2?",
+      "relevant": [
+        {
+          "id": "solstice-nmd-10-target",
+          "grade": 2,
+          "heading": "Helium Check Cycle",
+          "expected_text": "every 14 days"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-11",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "saffron-2025q3",
+      "query": "How long is the steam burst configured on bakery oven line Alpha?",
+      "relevant": [
+        {
+          "id": "saffron-nmd-11-target",
+          "grade": 2,
+          "heading": "Steam Injection Burst",
+          "expected_text": "18 seconds"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-12",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "saffron-2026q1",
+      "query": "What maximum dough hydration can Spiral 1 mixer handle?",
+      "relevant": [
+        {
+          "id": "saffron-nmd-12-target",
+          "grade": 2,
+          "heading": "Hydration Ceiling",
+          "expected_text": "84 percent water"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-13",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "tarmac-2025q3",
+      "query": "What aircraft turnaround duration target is assigned to Gate Bravo?",
+      "relevant": [
+        {
+          "id": "tarmac-nmd-13-target",
+          "grade": 2,
+          "heading": "Turnaround Target",
+          "expected_text": "27 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-14",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "tarmac-2026q1",
+      "query": "What anti-icing glycol fluid ratio does the northern de-ice pad spray?",
+      "relevant": [
+        {
+          "id": "tarmac-nmd-14-target",
+          "grade": 2,
+          "heading": "Glycol Mix Ratio",
+          "expected_text": "60 percent Type IV"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-15",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "vellum-2025q3",
+      "query": "How long do reserved books remain on the pickup shelf at Willow branch?",
+      "relevant": [
+        {
+          "id": "vellum-nmd-15-target",
+          "grade": 2,
+          "heading": "Hold Shelf Expiry",
+          "expected_text": "9 days"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-16",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "vellum-2026q1",
+      "query": "What relative humidity setpoint protects manuscripts inside Archive Vault 1?",
+      "relevant": [
+        {
+          "id": "vellum-nmd-16-target",
+          "grade": 2,
+          "heading": "Humidity Target",
+          "expected_text": "43 percent RH"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-17",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "terracotta-2025q1",
+      "query": "What fermentation cooling temperature runs on Tank 6?",
+      "relevant": [
+        {
+          "id": "terracotta-nmd-17-target",
+          "grade": 2,
+          "heading": "Jacket Cooling Target",
+          "expected_text": "13.5 Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-18",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "terracotta-2026q1",
+      "query": "At what sugar Brix level do crews pick grapes on the East slope parcel?",
+      "relevant": [
+        {
+          "id": "terracotta-nmd-18-target",
+          "grade": 2,
+          "heading": "Harvest Brix Target",
+          "expected_text": "23.8 Brix"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-19",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "verbena-2025q1",
+      "query": "What minimum overnight heating floor protects the Orchid conservatory dome?",
+      "relevant": [
+        {
+          "id": "verbena-nmd-19-target",
+          "grade": 2,
+          "heading": "Night Heating Floor",
+          "expected_text": "19.5 Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-20",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "verbena-2026q1",
+      "query": "How many minutes does each watering pulse run in irrigation Zone 3?",
+      "relevant": [
+        {
+          "id": "verbena-nmd-20-target",
+          "grade": 2,
+          "heading": "Drip Pulse Duration",
+          "expected_text": "11 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-21",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "cobaltine-2025q1",
+      "query": "What upper temperature excursion triggers alerts in pharmacy fridge C1?",
+      "relevant": [
+        {
+          "id": "cobaltine-nmd-21-target",
+          "grade": 2,
+          "heading": "Excursion Alert Limit",
+          "expected_text": "7.5 Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-22",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "cobaltine-2026q1",
+      "query": "What daily order fill ceiling is set for dispensary station 2?",
+      "relevant": [
+        {
+          "id": "cobaltine-nmd-22-target",
+          "grade": 2,
+          "heading": "Daily Fill Quota",
+          "expected_text": "310 prescriptions"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-23",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "juniper-2025q1",
+      "query": "How often do technicians inspect gasket seals on Walk-In Chiller A?",
+      "relevant": [
+        {
+          "id": "juniper-nmd-23-target",
+          "grade": 2,
+          "heading": "Door Seal Inspection",
+          "expected_text": "every 21 days"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-24",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "flintlock-2025q3",
+      "query": "How long does core chilling take inside Blast Freezer 2?",
+      "relevant": [
+        {
+          "id": "flintlock-nmd-24-target",
+          "grade": 2,
+          "heading": "Core Chill Duration",
+          "expected_text": "135 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-25",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "marigold-2025q3",
+      "query": "What yearly dental reimbursement ceiling applies under the Silver benefit tier?",
+      "relevant": [
+        {
+          "id": "marigold-nmd-25-target",
+          "grade": 2,
+          "heading": "Dental Annual Cap",
+          "expected_text": "2,750 dollars"
+        }
+      ]
+    },
+    {
+      "id": "hard-nmd-26",
+      "split": "dev",
+      "category": "near_miss_distractors",
+      "group": "sandstone-2025q3",
+      "query": "What traffic burst throttle protects the West edge proxy?",
+      "relevant": [
+        {
+          "id": "sandstone-nmd-26-target",
+          "grade": 2,
+          "heading": "Burst Rate Limit",
+          "expected_text": "1,850 requests per second"
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-01",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "solstice-2026q3",
+      "query": "Which switchboard number answers overnight urgent nurse calls at Solstice?",
+      "superseded": [
+        "solstice-tmp-01-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-01",
+          "grade": 2,
+          "expected_text": "ext. 4915"
+        },
+        {
+          "id": "solstice-tmp-01-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-02",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "verbena-2026q3",
+      "query": "What carbon dioxide level does Verbena run inside the fern glasshouse now?",
+      "superseded": [
+        "verbena-tmp-02-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-02",
+          "grade": 2,
+          "expected_text": "840 ppm"
+        },
+        {
+          "id": "verbena-tmp-02-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-03",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "cairn-2026q3",
+      "query": "How many assist boats must escort incoming bulk carriers at Cairn now?",
+      "superseded": [
+        "cairn-tmp-03-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-03",
+          "grade": 2,
+          "expected_text": "4 tugs"
+        },
+        {
+          "id": "cairn-tmp-03-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-04",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "burlap-2026q3",
+      "query": "What top highway speed limits Burlap night freight tractors right now?",
+      "superseded": [
+        "burlap-tmp-04-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-04",
+          "grade": 2,
+          "expected_text": "84 km/h"
+        },
+        {
+          "id": "burlap-tmp-04-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-05",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "saffron-2026q3",
+      "query": "When does the first wholesale van leave Saffron bakery now?",
+      "superseded": [
+        "saffron-tmp-05-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-05",
+          "grade": 2,
+          "expected_text": "03:50"
+        },
+        {
+          "id": "saffron-tmp-05-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-06",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "tarmac-2026q3",
+      "query": "What ramp fueling line pressure is set across Tarmac parking stands now?",
+      "superseded": [
+        "tarmac-tmp-06-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-06",
+          "grade": 2,
+          "expected_text": "370 kPa"
+        },
+        {
+          "id": "tarmac-tmp-06-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-07",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "vellum-2026q3",
+      "query": "How frequently does the Vellum interbranch shuttle collect transfer bins now?",
+      "superseded": [
+        "vellum-tmp-07-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-07",
+          "grade": 2,
+          "expected_text": "every weekday"
+        },
+        {
+          "id": "vellum-tmp-07-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-08",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "terracotta-2026q3",
+      "query": "What free sulfur reading is Terracotta holding inside cellar wine tanks now?",
+      "superseded": [
+        "terracotta-tmp-08-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-08",
+          "grade": 2,
+          "expected_text": "35 mg/L"
+        },
+        {
+          "id": "terracotta-tmp-08-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-09",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "alder-2026q3",
+      "query": "What disinfectant gas feed rate is Alder injecting into the contact chamber now?",
+      "superseded": [
+        "alder-tmp-09-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-09",
+          "grade": 2,
+          "expected_text": "2.3 mg/L"
+        },
+        {
+          "id": "alder-tmp-09-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-10",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "linden-2026q3",
+      "query": "How many auto-reclose tries do Linden feeder breakers make before locking out?",
+      "superseded": [
+        "linden-tmp-10-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-10",
+          "grade": 2,
+          "expected_text": "1 attempt"
+        },
+        {
+          "id": "linden-tmp-10-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-11",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "cobaltine-2026q3",
+      "query": "How often do Cobaltine technicians record manual cold-cabinet readings now?",
+      "superseded": [
+        "cobaltine-tmp-11-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-11",
+          "grade": 2,
+          "expected_text": "every 4 hours"
+        },
+        {
+          "id": "cobaltine-tmp-11-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-12",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "juniper-2026q3",
+      "query": "How often are Juniper kitchen fat interceptors pumped out now?",
+      "superseded": [
+        "juniper-tmp-12-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-12",
+          "grade": 2,
+          "expected_text": "every 28 days"
+        },
+        {
+          "id": "juniper-tmp-12-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-13",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "flintlock-2026q3",
+      "query": "What doorway blower speed seals the cold loading bays at Flintlock now?",
+      "superseded": [
+        "flintlock-tmp-13-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-13",
+          "grade": 2,
+          "expected_text": "17 m/s"
+        },
+        {
+          "id": "flintlock-tmp-13-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-14",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "marigold-2026q3",
+      "query": "How much per-day food allowance does Marigold reimburse on business trips now?",
+      "superseded": [
+        "marigold-tmp-14-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-14",
+          "grade": 2,
+          "expected_text": "76 dollars"
+        },
+        {
+          "id": "marigold-tmp-14-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-15",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "sandstone-2026q3",
+      "query": "How long can an unused remote tunnel stay open on Sandstone gateways now?",
+      "superseded": [
+        "sandstone-tmp-15-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-15",
+          "grade": 2,
+          "expected_text": "90 minutes"
+        },
+        {
+          "id": "sandstone-tmp-15-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-16",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "solstice-2026q1",
+      "query": "What maximum patient fee relief can Solstice billing clerks approve now?",
+      "superseded": [
+        "solstice-tmp-16-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-16",
+          "grade": 2,
+          "expected_text": "525 dollars"
+        },
+        {
+          "id": "solstice-tmp-16-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-17",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "verbena-2026q1",
+      "query": "At what sunlight intensity do Verbena roof shade cloths close now?",
+      "superseded": [
+        "verbena-tmp-17-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-17",
+          "grade": 2,
+          "expected_text": "485 W/m2"
+        },
+        {
+          "id": "verbena-tmp-17-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-18",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "cairn-2026q1",
+      "query": "How long can import cargo boxes sit at Cairn terminal before storage fees start?",
+      "superseded": [
+        "cairn-tmp-18-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-18",
+          "grade": 2,
+          "expected_text": "72 hours"
+        },
+        {
+          "id": "cairn-tmp-18-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-19",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "burlap-2026q1",
+      "query": "What height clearance applies to inbound freight pallets at Burlap docks now?",
+      "superseded": [
+        "burlap-tmp-19-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-19",
+          "grade": 2,
+          "expected_text": "182 cm"
+        },
+        {
+          "id": "burlap-tmp-19-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-20",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "saffron-2026q1",
+      "query": "What dark grain share goes into Saffron hearth bread dough now?",
+      "superseded": [
+        "saffron-tmp-20-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-20",
+          "grade": 2,
+          "expected_text": "54 percent rye"
+        },
+        {
+          "id": "saffron-tmp-20-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-21",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "tarmac-2026q1",
+      "query": "After how many blocked seconds does the Tarmac luggage carousel fault now?",
+      "superseded": [
+        "tarmac-tmp-21-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-21",
+          "grade": 2,
+          "expected_text": "19 seconds"
+        },
+        {
+          "id": "tarmac-tmp-21-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-22",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "vellum-2026q1",
+      "query": "How many extra days after due date does Vellum wait before charging late fees?",
+      "superseded": [
+        "vellum-tmp-22-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-22",
+          "grade": 2,
+          "expected_text": "10 days"
+        },
+        {
+          "id": "vellum-tmp-22-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-23",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "terracotta-2026q1",
+      "query": "How much inert gas flushes each bottle neck on the Terracotta filler line now?",
+      "superseded": [
+        "terracotta-tmp-23-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-23",
+          "grade": 2,
+          "expected_text": "25 mL"
+        },
+        {
+          "id": "terracotta-tmp-23-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-24",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "alder-2026q1",
+      "query": "What mesh opening size filters raw reservoir water entering Alder plant now?",
+      "superseded": [
+        "alder-tmp-24-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-24",
+          "grade": 2,
+          "expected_text": "3 millimeters"
+        },
+        {
+          "id": "alder-tmp-24-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-25",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "linden-2026q1",
+      "query": "At what transformer load level do Linden batteries start shedding peak demand?",
+      "superseded": [
+        "linden-tmp-25-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-25",
+          "grade": 2,
+          "expected_text": "71 percent capacity"
+        },
+        {
+          "id": "linden-tmp-25-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-tmp-26",
+      "split": "dev",
+      "category": "temporal_evolution",
+      "group": "sandstone-2026q1",
+      "query": "How long do Sandstone jump-host login certificates stay valid now?",
+      "superseded": [
+        "sandstone-tmp-26-v1"
+      ],
+      "relevant": [
+        {
+          "artifact": "msg-tmp-26",
+          "grade": 2,
+          "expected_text": "2 hours"
+        },
+        {
+          "id": "sandstone-tmp-26-v2",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-01",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "solstice-2025q1",
+      "query": "What autoclave sterilization temperature and duration does Solstice run on surgical trays?",
+      "superseded": [
+        "solstice-mxs-01-old"
+      ],
+      "relevant": [
+        {
+          "id": "solstice-mxs-01-current",
+          "grade": 2,
+          "heading": "Chamber Parameters",
+          "expected_text": "134 Celsius for 18 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-02",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "verbena-2025q1",
+      "query": "What humidity percentage does Verbena hold in the seed bank drawer?",
+      "superseded": [
+        "verbena-mxs-02-old"
+      ],
+      "relevant": [
+        {
+          "id": "verbena-mxs-02-current",
+          "grade": 2,
+          "heading": "Desiccant Setting",
+          "expected_text": "15 percent RH"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-03",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "cairn-2025q1",
+      "query": "What mooring line tension limit governs Cairn berth docking?",
+      "superseded": [
+        "cairn-mxs-03-old"
+      ],
+      "relevant": [
+        {
+          "id": "cairn-mxs-03-current",
+          "grade": 2,
+          "heading": "Bollard Rating",
+          "expected_text": "420 kilonewtons"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-04",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "burlap-2025q1",
+      "query": "Which barcode label symbology does Burlap cross-dock use on outbound cartons?",
+      "superseded": [
+        "burlap-mxs-04-old"
+      ],
+      "relevant": [
+        {
+          "id": "burlap-mxs-04-current",
+          "grade": 2,
+          "heading": "Encoding Standard",
+          "expected_text": "GS1-128 composite"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-05",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "saffron-2025q1",
+      "query": "What butter block temperature does Saffron use during pastry lamination?",
+      "superseded": [
+        "saffron-mxs-05-old"
+      ],
+      "relevant": [
+        {
+          "id": "saffron-mxs-05-current",
+          "grade": 2,
+          "heading": "Sheet Conditioning",
+          "expected_text": "14 Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-06",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "tarmac-2025q1",
+      "query": "What towbar shear pin grade does Tarmac stock for aircraft pushback?",
+      "superseded": [
+        "tarmac-mxs-06-old"
+      ],
+      "relevant": [
+        {
+          "id": "tarmac-mxs-06-current",
+          "grade": 2,
+          "heading": "Coupling Fastener",
+          "expected_text": "Grade 8.8 steel"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-08",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "terracotta-2025q1",
+      "query": "What final membrane press pressure does Terracotta run on grape pomace?",
+      "superseded": [
+        "terracotta-mxs-07-old"
+      ],
+      "relevant": [
+        {
+          "id": "terracotta-mxs-07-current",
+          "grade": 2,
+          "heading": "Extraction Ceiling",
+          "expected_text": "1.6 bar"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-10",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "linden-2025q3",
+      "query": "How long must Linden wait before re-energizing switched capacitor banks?",
+      "superseded": [
+        "linden-mxs-08-old"
+      ],
+      "relevant": [
+        {
+          "id": "linden-mxs-08-current",
+          "grade": 2,
+          "heading": "Discharge Hold",
+          "expected_text": "300 seconds"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-12",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "juniper-2025q3",
+      "query": "What sanitizer strength does Juniper verify in dishpit sinks?",
+      "superseded": [
+        "juniper-mxs-09-old"
+      ],
+      "relevant": [
+        {
+          "id": "juniper-mxs-09-current",
+          "grade": 2,
+          "heading": "Rinse Solution",
+          "expected_text": "250 ppm quat"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-14",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "marigold-2025q3",
+      "query": "Above what dollar amount does Marigold require itemized expense receipts?",
+      "superseded": [
+        "marigold-mxs-10-old"
+      ],
+      "relevant": [
+        {
+          "id": "marigold-mxs-10-current",
+          "grade": 2,
+          "heading": "Voucher Proof",
+          "expected_text": "35 dollars"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-07",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "vellum-2025q1",
+      "query": "What storage room temperature preserves Vellum microfilm reels?",
+      "relevant": [
+        {
+          "id": "vellum-mxs-11-current",
+          "grade": 2,
+          "heading": "Vault Climate",
+          "expected_text": "4 Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-09",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "alder-2025q3",
+      "query": "How fast do Alder sludge dewatering belts travel during cake pressing?",
+      "relevant": [
+        {
+          "id": "alder-mxs-12-current",
+          "grade": 2,
+          "heading": "Belt Drive",
+          "expected_text": "4.2 meters per minute"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-11",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "cobaltine-2025q3",
+      "query": "What positive air pressure differential holds inside Cobaltine compounding suites?",
+      "relevant": [
+        {
+          "id": "cobaltine-mxs-13-current",
+          "grade": 2,
+          "heading": "Room Delta",
+          "expected_text": "18 pascals"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-13",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "flintlock-2025q3",
+      "query": "What refrigerant gas reading triggers hall evacuation at Flintlock?",
+      "relevant": [
+        {
+          "id": "flintlock-mxs-14-current",
+          "grade": 2,
+          "heading": "Evacuation Trigger",
+          "expected_text": "25 ppm ammonia"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-15",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "sandstone-2025q3",
+      "query": "How often do Sandstone resolvers refresh their DNS sinkhole threat list?",
+      "relevant": [
+        {
+          "id": "sandstone-mxs-15-current",
+          "grade": 2,
+          "heading": "Blocklist Pull",
+          "expected_text": "every 15 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-16",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "solstice-2025q3",
+      "query": "How frequently are Solstice radiology lead garments scanned for cracks?",
+      "scope": {
+        "project": "solstice"
+      },
+      "relevant": [
+        {
+          "id": "solstice-mxs-16-current",
+          "grade": 2,
+          "heading": "Fluoroscopy Check",
+          "expected_text": "every 6 months"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-17",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "verbena-2025q3",
+      "query": "What screen opening guards Verbena conservatory pollinator vents?",
+      "scope": {
+        "project": "verbena"
+      },
+      "relevant": [
+        {
+          "id": "verbena-mxs-17-current",
+          "grade": 2,
+          "heading": "Gate Mesh",
+          "expected_text": "4.5 millimeters"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-18",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "cairn-2025q3",
+      "query": "What salinity measurement governs Cairn vessel ballast checks?",
+      "scope": {
+        "project": "cairn"
+      },
+      "relevant": [
+        {
+          "id": "cairn-mxs-18-current",
+          "grade": 2,
+          "heading": "Discharge Limit",
+          "expected_text": "32 PSU"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-19",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "burlap-2025q3",
+      "query": "How far ahead does Burlap pre-chill refrigerated trailers before dock loading?",
+      "scope": {
+        "project": "burlap"
+      },
+      "relevant": [
+        {
+          "id": "burlap-mxs-19-current",
+          "grade": 2,
+          "heading": "Chill Window",
+          "expected_text": "75 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-26",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "juniper-2026q1",
+      "query": "How often do Juniper kitchen crews filter deep-fryer oil during service?",
+      "relevant": [
+        {
+          "id": "juniper-mxs-20-current",
+          "grade": 2,
+          "heading": "Skim Cycle",
+          "expected_text": "every 4 service hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-20",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "saffron-2025q3",
+      "query": "What screen micron rating did the Saffron flour silo use in winter 2025-Q1?",
+      "scope": {
+        "status": "archived",
+        "project": "saffron"
+      },
+      "relevant": [
+        {
+          "id": "saffron-mxs-21-arch-a",
+          "grade": 2,
+          "heading": "Mesh Rating",
+          "expected_text": "750 microns"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-21",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "tarmac-2025q3",
+      "query": "What spring 2025 runway friction score triggered rubber blasting at Tarmac?",
+      "scope": {
+        "status": "archived",
+        "project": "tarmac"
+      },
+      "relevant": [
+        {
+          "id": "tarmac-mxs-22-arch-a",
+          "grade": 2,
+          "heading": "Rubber Removal Trigger",
+          "expected_text": "0.38 Mu"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-22",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "vellum-2025q3",
+      "query": "What paper stock weight did Vellum use for 2025-Q1 catalog drawer cards?",
+      "scope": {
+        "status": "archived",
+        "project": "vellum"
+      },
+      "relevant": [
+        {
+          "id": "vellum-mxs-23-arch-a",
+          "grade": 2,
+          "heading": "Card Stock Weight",
+          "expected_text": "180 gsm rag"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-23",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "terracotta-2025q3",
+      "query": "What dipping wax mixture sealed Terracotta reserve bottles in summer 2025?",
+      "scope": {
+        "status": "archived",
+        "project": "terracotta"
+      },
+      "relevant": [
+        {
+          "id": "terracotta-mxs-24-arch-a",
+          "grade": 2,
+          "heading": "Wax Formula",
+          "expected_text": "45 percent rosin"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-24",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "alder-2025q3",
+      "query": "What interior tank lining protected Alder alum basins in 2025-Q1?",
+      "scope": {
+        "status": "archived",
+        "project": "alder"
+      },
+      "relevant": [
+        {
+          "id": "alder-mxs-25-arch-a",
+          "grade": 2,
+          "heading": "Lining Material",
+          "expected_text": "polyurea elastomer"
+        }
+      ]
+    },
+    {
+      "id": "hard-mxs-25",
+      "split": "dev",
+      "category": "mixed_status_dates",
+      "group": "linden-2025q3",
+      "query": "Which surge arrester class protected Linden north feeders in spring 2025?",
+      "scope": {
+        "status": "archived",
+        "project": "linden"
+      },
+      "relevant": [
+        {
+          "id": "linden-mxs-26-arch-a",
+          "grade": 2,
+          "heading": "Arrester Class",
+          "expected_text": "138 kV metal-oxide"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-01",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "solstice-2026q1",
+      "query": "Where must Solstice store flu vaccines and when does the courier drop off seasonal doses?",
+      "relevant": [
+        {
+          "id": "solstice-xsc-01-note",
+          "grade": 2,
+          "heading": "Vaccine Storage Rule",
+          "expected_text": "Cold room 2B at 3.5 Celsius"
+        },
+        {
+          "artifact": "msg-xsc-01",
+          "grade": 2,
+          "expected_text": "Thursday 06:30"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-02",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "verbena-2026q1",
+      "query": "How long does Verbena isolate newly arrived orchids and who is tending bench C3?",
+      "relevant": [
+        {
+          "id": "verbena-xsc-02-note",
+          "grade": 2,
+          "heading": "Isolation Rule",
+          "expected_text": "14-day glass cloche quarantine"
+        },
+        {
+          "artifact": "msg-xsc-02",
+          "grade": 2,
+          "expected_text": "Melinda Clark"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-03",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "cairn-2026q1",
+      "query": "Which dredging permit authorizes Cairn spoils and when does hopper Heron sail?",
+      "relevant": [
+        {
+          "id": "cairn-xsc-03-note",
+          "grade": 2,
+          "heading": "Permit Condition",
+          "expected_text": "Permit MAR-419 offshore zone 4"
+        },
+        {
+          "artifact": "msg-xsc-03",
+          "grade": 2,
+          "expected_text": "Saturday at 05:15"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-04",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "burlap-2026q1",
+      "query": "What hazard placard marks Burlap solvent drums and which bay stages them?",
+      "relevant": [
+        {
+          "id": "burlap-xsc-04-note",
+          "grade": 2,
+          "heading": "Placard Rule",
+          "expected_text": "UN Class 3 diamond placard"
+        },
+        {
+          "artifact": "msg-xsc-04",
+          "grade": 2,
+          "expected_text": "Bay 11"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-05",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "saffron-2026q1",
+      "query": "How does Saffron isolate gluten-free dough and which milled oat lot cleared lab checks?",
+      "relevant": [
+        {
+          "id": "saffron-xsc-05-note",
+          "grade": 2,
+          "heading": "Separation Policy",
+          "expected_text": "Dedicated stainless room behind sliding glass"
+        },
+        {
+          "artifact": "msg-xsc-05",
+          "grade": 2,
+          "expected_text": "OF-882"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-06",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "tarmac-2026q1",
+      "query": "Which photometric standard governs Tarmac runway lamps and when is the shutdown reserved?",
+      "relevant": [
+        {
+          "id": "tarmac-xsc-06-note",
+          "grade": 2,
+          "heading": "Photometric Standard",
+          "expected_text": "FAA AC 150/5345 intensity floor"
+        },
+        {
+          "artifact": "msg-xsc-06",
+          "grade": 2,
+          "expected_text": "01:30"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-07",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "vellum-2026q1",
+      "query": "How do Vellum staff handle rare maps and when does Folio Atlas 1894 return from bindery?",
+      "relevant": [
+        {
+          "id": "vellum-xsc-07-note",
+          "grade": 2,
+          "heading": "Handling Policy",
+          "expected_text": "Mylar encapsulation with cotton gloves"
+        },
+        {
+          "artifact": "msg-xsc-07",
+          "grade": 2,
+          "expected_text": "December 4"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-08",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "terracotta-2026q1",
+      "query": "How long does Terracotta barrel stave coverage run and which cooper lot needed head repairs?",
+      "relevant": [
+        {
+          "id": "terracotta-xsc-08-note",
+          "grade": 2,
+          "heading": "Warranty Clause",
+          "expected_text": "36-month stave leakage coverage"
+        },
+        {
+          "artifact": "msg-xsc-08",
+          "grade": 2,
+          "expected_text": "CP-309"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-09",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "alder-2026q1",
+      "query": "What anthracite grain spec does Alder require and when does Filter Bed 4 repacking begin?",
+      "relevant": [
+        {
+          "id": "alder-xsc-09-note",
+          "grade": 2,
+          "heading": "Media Spec",
+          "expected_text": "0.95 mm effective-size anthracite"
+        },
+        {
+          "artifact": "msg-xsc-09",
+          "grade": 2,
+          "expected_text": "Monday at 07:00"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-10",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "linden-2026q1",
+      "query": "What insulating oil voltage floor does Linden enforce and what reading came back on vial BRK-19?",
+      "relevant": [
+        {
+          "id": "linden-xsc-10-note",
+          "grade": 2,
+          "heading": "Dielectric Standard",
+          "expected_text": "Minimum 35 kV breakdown voltage"
+        },
+        {
+          "artifact": "msg-xsc-10",
+          "grade": 2,
+          "expected_text": "41 kV"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-11",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "cobaltine-2026q1",
+      "query": "What paperwork seals recalled medicine at Cobaltine and which bin holds lot VAX-514?",
+      "relevant": [
+        {
+          "id": "cobaltine-xsc-11-note",
+          "grade": 2,
+          "heading": "Recall Procedure",
+          "expected_text": "Red sealed tote with Form RX-19"
+        },
+        {
+          "artifact": "msg-xsc-11",
+          "grade": 2,
+          "expected_text": "red tote 3"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-12",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "juniper-2026q1",
+      "query": "Which cutting board color designates nut-free prep at Juniper and what sunflower butter code arrived?",
+      "relevant": [
+        {
+          "id": "juniper-xsc-12-note",
+          "grade": 2,
+          "heading": "Board Colors",
+          "expected_text": "Purple cutting boards for nut-free prep"
+        },
+        {
+          "artifact": "msg-xsc-12",
+          "grade": 2,
+          "expected_text": "SKU-714"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-13",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "flintlock-2026q1",
+      "query": "When and how must Flintlock crews refill lift batteries and who tended truck FL-07?",
+      "relevant": [
+        {
+          "id": "flintlock-xsc-13-note",
+          "grade": 2,
+          "heading": "Watering Rule",
+          "expected_text": "Deionized water post-charge only"
+        },
+        {
+          "artifact": "msg-xsc-13",
+          "grade": 2,
+          "expected_text": "Iman Veldhuisen"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-14",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "marigold-2026q1",
+      "query": "What moving allowance rule does Marigold pay and on which day does payout REL-208 settle?",
+      "relevant": [
+        {
+          "id": "marigold-xsc-14-note",
+          "grade": 2,
+          "heading": "Eligibility Rule",
+          "expected_text": "4,500 dollars lump sum after 60 days"
+        },
+        {
+          "artifact": "msg-xsc-14",
+          "grade": 2,
+          "expected_text": "Friday"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-15",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "sandstone-2026q1",
+      "query": "What BGP flap penalty threshold runs on Sandstone borders and which external peer tripped it?",
+      "relevant": [
+        {
+          "id": "sandstone-xsc-15-note",
+          "grade": 2,
+          "heading": "Damping Config",
+          "expected_text": "Suppress penalty 2000 for 15 minutes"
+        },
+        {
+          "artifact": "msg-xsc-15",
+          "grade": 2,
+          "expected_text": "AS-64519"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-16",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "solstice-2026q3",
+      "query": "At what manifold pressure does Solstice oxygen supply switch over and when was Bank B swapped?",
+      "relevant": [
+        {
+          "id": "solstice-xsc-16-note",
+          "grade": 2,
+          "heading": "Switchover Rule",
+          "expected_text": "Auto-switch at 350 psi manifold pressure"
+        },
+        {
+          "artifact": "msg-xsc-16",
+          "grade": 2,
+          "expected_text": "08:40"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-17",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "verbena-2026q3",
+      "query": "What beneficial larvae density does Verbena apply and who distributed parcel BIO-611?",
+      "relevant": [
+        {
+          "id": "verbena-xsc-17-note",
+          "grade": 2,
+          "heading": "Predator Protocol",
+          "expected_text": "500 lacewing larvae per 100 square meters"
+        },
+        {
+          "artifact": "msg-xsc-17",
+          "grade": 2,
+          "expected_text": "Sharron Gregory"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-18",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "cairn-2026q3",
+      "query": "What shore power voltage does Cairn supply and which ship tied into Berth 2?",
+      "relevant": [
+        {
+          "id": "cairn-xsc-18-note",
+          "grade": 2,
+          "heading": "Cable Rating",
+          "expected_text": "6.6 kV shore plug with ground interlock"
+        },
+        {
+          "artifact": "msg-xsc-18",
+          "grade": 2,
+          "expected_text": "MV-Nordic"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-19",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "burlap-2026q3",
+      "query": "What door lock verification does Burlap require on chilled loads and which tag came off TR-408?",
+      "relevant": [
+        {
+          "id": "burlap-xsc-19-note",
+          "grade": 2,
+          "heading": "Seal Protocol",
+          "expected_text": "Tamper bolt seal recorded on POD"
+        },
+        {
+          "artifact": "msg-xsc-19",
+          "grade": 2,
+          "expected_text": "SB-9921"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-20",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "saffron-2026q3",
+      "query": "How does Saffron preserve backup wild yeast culture and which frozen puck was revived?",
+      "relevant": [
+        {
+          "id": "saffron-xsc-20-note",
+          "grade": 2,
+          "heading": "Starter Archive",
+          "expected_text": "Frozen 200-gram mother discs in chest freezer"
+        },
+        {
+          "artifact": "msg-xsc-20",
+          "grade": 2,
+          "expected_text": "SD-2026-10"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-21",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "tarmac-2026q3",
+      "query": "Which wildlife form documents bird strikes at Tarmac and who filed the Runway 27 goose hit?",
+      "relevant": [
+        {
+          "id": "tarmac-xsc-21-note",
+          "grade": 2,
+          "heading": "Reporting Rule",
+          "expected_text": "Submit Wildlife Form W-12 within 4 hours"
+        },
+        {
+          "artifact": "msg-xsc-21",
+          "grade": 2,
+          "expected_text": "Ladolyub Baranovich"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-22",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "vellum-2026q3",
+      "query": "How long do Vellum visitor wireless passes stay active and what code prefix issued today?",
+      "relevant": [
+        {
+          "id": "vellum-xsc-22-note",
+          "grade": 2,
+          "heading": "Guest Access",
+          "expected_text": "4-hour rotating voucher printed at reference desk"
+        },
+        {
+          "artifact": "msg-xsc-22",
+          "grade": 2,
+          "expected_text": "VLM-884"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-23",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "terracotta-2026q3",
+      "query": "What measured glass volume serves Terracotta tasting flights and how much Reserve Syrah 2023 opened?",
+      "relevant": [
+        {
+          "id": "terracotta-xsc-23-note",
+          "grade": 2,
+          "heading": "Pour Volume",
+          "expected_text": "45 milliliter measured tasting pour"
+        },
+        {
+          "artifact": "msg-xsc-23",
+          "grade": 2,
+          "expected_text": "six cases"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-24",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "alder-2026q3",
+      "query": "How does Alder verify bacterial water samples and what count did tap DP-12 return?",
+      "relevant": [
+        {
+          "id": "alder-xsc-24-note",
+          "grade": 2,
+          "heading": "Confirmation Rule",
+          "expected_text": "24-hour Colilert tray incubation at 35 Celsius"
+        },
+        {
+          "artifact": "msg-xsc-24",
+          "grade": 2,
+          "expected_text": "zero CFU"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-25",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "linden-2026q3",
+      "query": "What minimum distance keeps Linden inspection aircraft clear of live wires and who flew Corridor North?",
+      "relevant": [
+        {
+          "id": "linden-xsc-25-note",
+          "grade": 2,
+          "heading": "Clearance Rule",
+          "expected_text": "Minimum 6-meter standoff from energized conductors"
+        },
+        {
+          "artifact": "msg-xsc-25",
+          "grade": 2,
+          "expected_text": "Olivia Ranta"
+        }
+      ]
+    },
+    {
+      "id": "hard-xsc-26",
+      "split": "dev",
+      "category": "cross_source_note_and_chat",
+      "group": "flintlock-2026q3",
+      "query": "What monthly load target tests Flintlock backup generators and what output did GenSet-2 sustain?",
+      "relevant": [
+        {
+          "id": "flintlock-xsc-26-note",
+          "grade": 2,
+          "heading": "Test Load",
+          "expected_text": "80 percent rated kW for 2 hours monthly"
+        },
+        {
+          "artifact": "msg-xsc-26",
+          "grade": 2,
+          "expected_text": "640 kW"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-01",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "solstice-2025q3",
+      "query": "What minimum air extraction flow stops breathing hazards in clinic procedures?",
+      "relevant": [
+        {
+          "id": "solstice-anesthesia-scavenger",
+          "grade": 2,
+          "heading": "Vacuum Suction Floor",
+          "expected_text": "42 liters per minute"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-02",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "verbena-2025q1",
+      "query": "How do greenhouse caretakers rescue dying waterlogged plants suffering from soil mold?",
+      "relevant": [
+        {
+          "id": "verbena-root-rot-remedy",
+          "grade": 2,
+          "heading": "Drainage Flush",
+          "expected_text": "0.4 percent hydrogen peroxide"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-03",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "cairn-2025q3",
+      "query": "How much buoyant fence length blocks a harbor fuel spill on water?",
+      "relevant": [
+        {
+          "id": "cairn-oil-sheen-boom",
+          "grade": 2,
+          "heading": "Floating Skimmer Ring",
+          "expected_text": "180 meters"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-04",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "burlap-2025q1",
+      "query": "What slow descending driving speed prevents truck wheel scorching on high slopes?",
+      "relevant": [
+        {
+          "id": "burlap-brake-fade-hill",
+          "grade": 2,
+          "heading": "Mountain Grade Gear",
+          "expected_text": "48 kilometers per hour"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-05",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "saffron-2025q3",
+      "query": "What center roasting temperature stops soggy uncooked bread in the oven?",
+      "relevant": [
+        {
+          "id": "saffron-gummy-crumb-fix",
+          "grade": 2,
+          "heading": "Internal Core Readiness",
+          "expected_text": "98 Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-06",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "tarmac-2025q1",
+      "query": "What electrical impedance limit guarantees safe grounding against aviation fire hazards?",
+      "relevant": [
+        {
+          "id": "tarmac-static-ground-reel",
+          "grade": 2,
+          "heading": "Bonding Clamp Resistance",
+          "expected_text": "10 ohms"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-07",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "vellum-2025q3",
+      "query": "How far apart do library staff set bug traps to protect old books?",
+      "relevant": [
+        {
+          "id": "vellum-silverfish-traps",
+          "grade": 2,
+          "heading": "Adhesive Monitor Spacing",
+          "expected_text": "6 meters"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-08",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "terracotta-2025q1",
+      "query": "What additive quantity restores halted grape fermentation in winery tanks?",
+      "relevant": [
+        {
+          "id": "terracotta-stuck-ferment",
+          "grade": 2,
+          "heading": "Nutrient Rescue Dose",
+          "expected_text": "25 grams per hectoliter"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-09",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "alder-2025q1",
+      "query": "How slowly should pipe closures move to prevent destructive banging jolts?",
+      "relevant": [
+        {
+          "id": "alder-water-hammer-valve",
+          "grade": 2,
+          "heading": "Valve Stroke Speed",
+          "expected_text": "45 seconds"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-10",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "linden-2025q3",
+      "query": "What high stream force rinses dirty power substation hardware safely?",
+      "relevant": [
+        {
+          "id": "linden-corona-hiss-wash",
+          "grade": 2,
+          "heading": "Deionized Spray Pressure",
+          "expected_text": "5,500 kilopascals"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-11",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "cobaltine-2025q3",
+      "query": "How wide a safety boundary isolates a broken dangerous pharmacy bottle?",
+      "relevant": [
+        {
+          "id": "cobaltine-spill-cytotoxic",
+          "grade": 2,
+          "heading": "Cordon Radius",
+          "expected_text": "4-meter exclusion circle"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-12",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "juniper-2025q1",
+      "query": "What safety delay should kitchen workers let stove fumes clear until sparking matches?",
+      "relevant": [
+        {
+          "id": "juniper-pilot-flame-out",
+          "grade": 2,
+          "heading": "Purge Wait Period",
+          "expected_text": "5 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-13",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "flintlock-2025q1",
+      "query": "What low heating threshold stops warehouse ground pavement from cracking?",
+      "relevant": [
+        {
+          "id": "flintlock-floor-heave-heat",
+          "grade": 2,
+          "heading": "Glycol Loop Minimum",
+          "expected_text": "6 degrees Celsius"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-14",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "marigold-2025q1",
+      "query": "What maximum paycheck reduction recovers accidental extra salary money?",
+      "relevant": [
+        {
+          "id": "marigold-overpayment-clawback",
+          "grade": 2,
+          "heading": "Installment Cap",
+          "expected_text": "10 percent"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-15",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "sandstone-2025q1",
+      "query": "At what traffic spike do network firewalls stop malicious flood attacks?",
+      "relevant": [
+        {
+          "id": "sandstone-syn-flood-guard",
+          "grade": 2,
+          "heading": "Cookie Activation Threshold",
+          "expected_text": "12,000 per second"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-16",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "solstice-2026q1",
+      "query": "How full can a hospital waste bucket get until staff exchange it?",
+      "relevant": [
+        {
+          "id": "solstice-sharps-box-swap",
+          "grade": 2,
+          "heading": "Fill Line Ceiling",
+          "expected_text": "75 percent"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-17",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "verbena-2026q3",
+      "query": "What storm iceball diameter triggers protective greenhouse canopy covers?",
+      "relevant": [
+        {
+          "id": "verbena-glass-hail-mesh",
+          "grade": 2,
+          "heading": "Hail Impact Mesh",
+          "expected_text": "15 millimeters"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-18",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "cairn-2026q1",
+      "query": "What particle sieve fineness is mandatory when swimmers scrape ship bottoms?",
+      "relevant": [
+        {
+          "id": "cairn-hull-biofouling",
+          "grade": 2,
+          "heading": "Diver Capture Shroud",
+          "expected_text": "50 microns"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-19",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "burlap-2026q1",
+      "query": "How soon should fatigued freight truckers park for a required road nap?",
+      "relevant": [
+        {
+          "id": "burlap-sleep-fatigue-rule",
+          "grade": 2,
+          "heading": "Continuous Driving Ceiling",
+          "expected_text": "4.5 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-20",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "saffron-2026q3",
+      "query": "What accumulated bakery flour depth triggers immediate fire safety cleaning?",
+      "relevant": [
+        {
+          "id": "saffron-flour-dust-spark",
+          "grade": 2,
+          "heading": "Vacuum Sweep Ceiling",
+          "expected_text": "0.8 millimeters"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-21",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "tarmac-2026q3",
+      "query": "How slowly do airport trucks drag attraction rails to catch dropped steel fasteners?",
+      "relevant": [
+        {
+          "id": "tarmac-fod-walk-sweep",
+          "grade": 2,
+          "heading": "Magnetic Bar Speed",
+          "expected_text": "16 kilometers per hour"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-22",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "vellum-2026q1",
+      "query": "How quickly should wet library books reach cold rescue after flood damage?",
+      "relevant": [
+        {
+          "id": "vellum-water-leak-freeze",
+          "grade": 2,
+          "heading": "Blast Freeze Deadline",
+          "expected_text": "48 hours"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-23",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "terracotta-2026q3",
+      "query": "What low atmospheric reading warns winery workers about dangerous cellar fumes?",
+      "relevant": [
+        {
+          "id": "terracotta-co2-cellar-pit",
+          "grade": 2,
+          "heading": "Oxygen Floor Alarm",
+          "expected_text": "19.5 percent"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-24",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "alder-2026q1",
+      "query": "What chemical concentration prevents aging city aqueducts from dissolving lead?",
+      "relevant": [
+        {
+          "id": "alder-lead-pipe-flush",
+          "grade": 2,
+          "heading": "Orthophosphate Residual",
+          "expected_text": "1.2 mg/L"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-25",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "linden-2026q3",
+      "query": "What protective clothing score guards electrical technicians against high-amperage flashes?",
+      "relevant": [
+        {
+          "id": "linden-arc-flash-suit",
+          "grade": 2,
+          "heading": "Thermal Garment Rating",
+          "expected_text": "40 cal/cm2"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-26",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "marigold-2026q3",
+      "query": "Past what money sum should finance verify vendor payment alterations by phone?",
+      "relevant": [
+        {
+          "id": "marigold-phishing-wire-hold",
+          "grade": 2,
+          "heading": "Callback Verification Floor",
+          "expected_text": "2,500 dollars"
+        }
+      ]
+    },
+    {
+      "id": "hard-uid-27",
+      "split": "dev",
+      "category": "unidentified_entity",
+      "group": "sandstone-2026q3",
+      "query": "How quickly must IT clear credentials after a lost employee computer?",
+      "relevant": [
+        {
+          "id": "sandstone-stolen-laptop-wipe",
+          "grade": 2,
+          "heading": "Remote Erasure Window",
+          "expected_text": "15 minutes"
+        }
+      ]
+    },
+    {
+      "id": "hard-na-01",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "solstice-2025q1",
+      "no_answer": true,
+      "query": "What retention schedule governs Solstice pediatric immunization consent forms?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-02",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "verbena-2025q1",
+      "no_answer": true,
+      "query": "What nitrogen vapor temperature does Verbena use for orchid pollen cryo-banking?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-03",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "cairn-2025q3",
+      "no_answer": true,
+      "query": "Which VHF marine channel does the Cairn pilot launch use for radar transponder handoffs?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-04",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "burlap-2025q3",
+      "no_answer": true,
+      "query": "What fifth-wheel kingpin wear gauge limit does Burlap apply during tractor inspections?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-05",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "saffron-2026q1",
+      "no_answer": true,
+      "query": "What proofing cloth linen weight does Saffron order for baguette couche boards?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-06",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "tarmac-2026q1",
+      "no_answer": true,
+      "query": "What aircraft marshalling wand battery voltage does Tarmac issue to night ramp crews?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-07",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "vellum-2026q3",
+      "no_answer": true,
+      "query": "What RFID security gate frequency does Vellum tune at branch exit pedestals?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-08",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "terracotta-2026q3",
+      "no_answer": true,
+      "query": "What lees stirring paddle rotation speed does Terracotta set for chardonnay puncheons?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-09",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "alder-2025q1",
+      "no_answer": true,
+      "query": "What fluoride saturator tank bed depth does Alder maintain in chemical dosing rooms?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-10",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "linden-2025q3",
+      "no_answer": true,
+      "query": "What dissolved acetylene threshold triggers emergency degassing on Linden autotransformers?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-11",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "cobaltine-2026q1",
+      "no_answer": true,
+      "query": "What DEA biennial controlled-substance inventory cutoff hour does Cobaltine schedule?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-12",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "juniper-2026q3",
+      "no_answer": true,
+      "query": "What ansul hood fusible link melt rating does Juniper specify over charbroilers?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-13",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "flintlock-2025q1",
+      "no_answer": true,
+      "query": "What insulated glove dexterity grade does Flintlock issue for subzero order pickers?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-14",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "marigold-2025q3",
+      "no_answer": true,
+      "query": "What bereavement leave day allotment applies to extended relatives under Marigold policy?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-15",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "sandstone-2026q1",
+      "no_answer": true,
+      "query": "What RADIUS accounting interim update interval runs on Sandstone wireless controllers?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-16",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "solstice-2026q3",
+      "no_answer": true,
+      "query": "What iodine contrast dye warming cabinet setting does Solstice use in CT suites?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-17",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "cairn-2026q1",
+      "no_answer": true,
+      "query": "What crane rail wheel flange lubrication interval does Cairn schedule on gantry cranes?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-18",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "burlap-2026q3",
+      "no_answer": true,
+      "query": "What ELD driver log edit audit window does Burlap compliance enforce?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-19",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "alder-2026q3",
+      "no_answer": true,
+      "query": "What backwash air-scour blower pressure does Alder set on rapid sand filters?",
+      "relevant": []
+    },
+    {
+      "id": "hard-na-20",
+      "split": "dev",
+      "category": "no_answer",
+      "group": "sandstone-2026q3",
+      "no_answer": true,
+      "query": "What NetFlow sampling divisor does Sandstone configure on core spine switches?",
+      "relevant": []
+    }
+  ]
+}

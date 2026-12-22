@@ -111,13 +111,11 @@ The current system has several gaps:
 
 The final skill must resolve roots through explicit configuration:
 
-- `AI_MEMORY_WORK_DIR`: primary canonical root and the only write target. It replaces the practical role currently served by `AI_MEMORY_DIR`.
-- `AI_MEMORY_PRIMARY_SOURCE_ID`: stable source ID for the primary root. The default is `core`.
+- `AI_MEMORY_WORK_DIR`: primary canonical root and the only write target. Its source ID is `PRIMARY_SOURCE_ID` (`core` in `constants.py`).
 - `AI_MEMORY_RETRIEVAL_SOURCES`: JSON object that maps stable source IDs to additional read-only roots.
-- `AI_MEMORY_PERSONAL_DIR`: optional legacy alias for a read-only source with the source ID `personal`.
-- `AI_MEMORY_DIR`: legacy compatibility fallback for the primary root.
+- `AI_MEMORY_DATA_DIR`: optional folder for derived indexes, logs, raw artifacts, and backups (default `<AI_MEMORY_WORK_DIR>/.ai-memory`).
 - `AI_CUSTOM_SKILLS_DIR`: canonical root for executable custom skills. It must resolve inside an explicitly approved Obsidian memory root, normally `<memory-root>/Skills/Custom`, and must not point to a harness installation directory.
-- Removed: all `GRAPHIFY_*` settings. AI Memory does not use semantic extraction, so it does not need an extraction backend.
+- Removed: all `GRAPHIFY_*` settings and legacy path variables (`AI_MEMORY_DIR`, `AI_MEMORY_PERSONAL_DIR`, `AI_MEMORY_PRIMARY_SOURCE_ID`). AI Memory does not use semantic extraction, so it does not need an extraction backend.
 
 If content must not enter the primary root, the skill must not save it. An additional retrieval source never becomes a write target.
 

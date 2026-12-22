@@ -47,20 +47,19 @@ class Launcher:
 
 
 def memory_root() -> Path:
-    configured = (
-        os.environ.get("AI_MEMORY_WORK_DIR", "").strip()
-        or os.environ.get("AI_MEMORY_DIR", "").strip()
-    )
+    configured = os.environ.get("AI_MEMORY_WORK_DIR", "").strip()
     if not configured:
         raise ScriptError("AI_MEMORY_WORK_DIR is not set.")
     return expand_path(configured)
 
 
+def data_root(root: Path) -> Path:
+    data_dir = os.environ.get("AI_MEMORY_DATA_DIR", "").strip()
+    return expand_path(data_dir) if data_dir else (root / ".ai-memory")
+
+
 def legacy_state_root(root: Path) -> Path:
-    configured = os.environ.get("AI_MEMORY_GRAPHIFY_STATE_DIR", "").strip()
-    if configured:
-        return expand_path(configured)
-    return root / ".ai-memory" / "provider-state" / "graphify"
+    return data_root(root) / "provider-state" / "graphify"
 
 
 def launcher_candidates(home: Path) -> list[Launcher]:
@@ -201,10 +200,11 @@ def main(argv: list[str] | None = None, *, home: Path | None = None) -> int:
     repository = repository_root()
     load_environment(repository)
     root = memory_root()
-    state = legacy_state_root(root)
+    data = data_root(root)
+    state = data / "provider-state" / "graphify"
     graph = state / "global-graph.json"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
-    archive = root / ".ai-memory" / "backups" / "graphify-retirement" / stamp
+    archive = data / "backups" / "graphify-retirement" / stamp
     mode = "apply" if args.apply else "dry run"
     info(f"Graphify retirement ({mode}). Archive: {archive}")
 

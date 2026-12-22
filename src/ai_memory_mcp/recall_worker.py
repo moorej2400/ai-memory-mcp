@@ -27,6 +27,8 @@ from .service import MemoryService
 from .query_log import QueryTrace, accept_worker_log_report, current_trace, query_logging_status
 
 
+# The version of the response that a worker sends to its parent process.
+RESPONSE_SCHEMA_VERSION = 3
 _MAX_WORKER_RESULT_BYTES = 16 * 1024 * 1024
 _MAX_WORKER_REQUEST_BYTES = 1024 * 1024
 _PROCESS_STOP_GRACE_SECONDS = 1.0
@@ -72,10 +74,13 @@ class RecallArguments(BaseModel):
     path_prefix: str | None = None
     source_label: str | None = None
     source_instance: str | None = None
+    author_name: str | None = Field(default=None, min_length=1, max_length=500)
+    conversation: str | None = None
     artifact_kind: str | None = None
     date_from: datetime | None = None
     date_to: datetime | None = None
     limit: int = Field(default=8, ge=1, le=20)
+    include_secrets: bool = False
 
     @field_validator("date_from", "date_to")
     @classmethod
@@ -91,6 +96,7 @@ class RecallWorkerEnvelope(BaseModel):
     settings: dict[str, Any]
     arguments: RecallArguments
     request_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    response_schema_version: int = 1
 
 
 def _decode_worker_payload(raw: bytes, expected_request_id: str | None = None) -> Any:
@@ -109,6 +115,8 @@ def _decode_worker_payload(raw: bytes, expected_request_id: str | None = None) -
         )
     if payload["status"] == "error":
         accept_worker_log_report(payload.get("_query_log"))
+        if payload.get("message"):
+            raise ValueError(payload["message"])
         error_type = payload.get("error_type")
         safe_type = error_type if isinstance(error_type, str) else "UnknownError"
         raise WorkerExecutionFailed(
@@ -129,6 +137,7 @@ _SETTINGS_PATH_FIELDS = (
     "state_dir",
     "graph_path",
     "log_dir",
+    "data_dir",
     "artifact_db",
     "artifact_objects_dir",
     "artifact_backup_dir",
@@ -164,6 +173,15 @@ def _deserialize_settings(payload: dict[str, Any]) -> Settings:
         )
         for source in values.get("retrieval_sources", [])
     )
+    values["archive_source_ids"] = tuple(
+        str(item) for item in values.get("archive_source_ids") or ()
+    )
+    # JSON turns tuples into lists. Settings declares tuple fields, so restore
+    # them; a list would make the worker settings differ from the parent's.
+    if "self_echo_authors" in values:
+        values["self_echo_authors"] = tuple(
+            str(item) for item in values.get("self_echo_authors") or ()
+        )
     return Settings(**values)
 
 
@@ -506,6 +524,7 @@ def _run_recall_subprocess(
         settings=_serialize_settings(settings),
         arguments=RecallArguments.model_validate(arguments),
         request_id=current_trace().request_id if current_trace() else uuid.uuid4().hex,
+        response_schema_version=RESPONSE_SCHEMA_VERSION,
     )
     request = envelope.model_dump_json().encode("utf-8")
     if len(request) > _MAX_WORKER_REQUEST_BYTES:
@@ -540,6 +559,14 @@ def _run_recall_subprocess(
 
 
 
+def _worker_response_payload(response: RecallResponse) -> dict[str, Any]:
+    return {
+        **response.model_dump(mode="json"),
+        "_execution_state": response._execution_state.model_dump(mode="json"),
+        "_diagnostics": response._diagnostics,
+    }
+
+
 def _pool_child_main() -> int:
     service: MemoryService | None = None
     serialized_settings = ""
@@ -551,27 +578,29 @@ def _pool_child_main() -> int:
             return 0
         try:
             request = RecallWorkerEnvelope.model_validate_json(raw)
+            if request.response_schema_version != RESPONSE_SCHEMA_VERSION:
+                # The parent started before an update of this package.
+                raise ValueError("The AI Memory package changed. Restart the MCP server.")
             settings_key = json.dumps(request.settings, sort_keys=True)
             if service is None or settings_key != serialized_settings:
                 service = MemoryService(_deserialize_settings(request.settings))
                 serialized_settings = settings_key
-            with QueryTrace(service.settings, {}, "worker", request_id=request.request_id) as trace:
+            query = {"query": request.arguments.query}
+            with QueryTrace(service.settings, query, "worker", request_id=request.request_id) as trace:
                 response = service.recall(**request.arguments.model_dump())
                 trace.set_result(response)
             response._diagnostics["log_events_failed"] = trace.failed_events
             payload: dict[str, Any] = {
                 "status": "ok",
                 "request_id": request.request_id,
-                "result": {
-                    **response.model_dump(mode="json"),
-                    "_execution_state": response._execution_state.model_dump(mode="json"),
-                    "_diagnostics": response._diagnostics,
-                },
+                "result": _worker_response_payload(response),
             }
         except BaseException as exc:
             payload = {
                 "status": "error",
                 "error_type": type(exc).__name__,
+                # A ValueError tells the caller what to change in the request.
+                "message": str(exc) if type(exc) is ValueError else None,
             }
         if service is not None and service.settings.query_log_content:
             log_status = query_logging_status(service.settings)
