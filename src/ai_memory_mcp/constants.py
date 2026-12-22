@@ -46,10 +46,11 @@ EXACT_ARTIFACT_SEARCH_MULTIPLIER = 2
 RAW_DEDUP_WINDOW_SECONDS = 300.0
 FUSION_SCORE_BLEND = 0.5
 HASHED_SEMANTIC_WEIGHT = 0.5
-# Share of the candidate window protected for each retrieval channel's top notes. The
-# semantic share is larger: the reranker corrects a weak semantic note, but it cannot
-# find a note that is not in the window.
-CHANNEL_QUOTA_SHARES = {"lexical": 0.2, "semantic": 0.7}
+# Share of the candidate window protected for each retrieval channel's top notes.
+CHANNEL_QUOTA_SHARES = {"lexical": 0.4, "semantic": 0.4}
+# A reranker corrects a weak semantic note, but it cannot find a note that is not in
+# its window. Without a reranker, the window is the result list.
+RERANK_QUOTA_SHARES = {"lexical": 0.2, "semantic": 0.7}
 BM25_NOTE_WEIGHTS = (0.0, 4.0, 2.0, 1.0, 7.0)
 BM25_ARTIFACT_WEIGHTS = (2.0, 1.0, 5.0, 1.0)
 MAX_SLICES_PER_DOC = 3

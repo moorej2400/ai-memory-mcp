@@ -439,26 +439,46 @@ def test_channel_quota_counts_distinct_notes_when_one_note_has_several_slices() 
     from ai_memory_mcp.retrieval import RetrievalEngine
 
     # One note holds lexical ranks 1, 2, 3, 4; a second note at lexical rank 5
-    # must still count as the 2nd distinct lexical note (quota = 10 * 0.2 = 2).
+    # must still count as the 2nd distinct lexical note (quota = int(5 * 0.4) = 2).
     multi = [
         _quota_hit("multi", lex=i, sem=i, score=0.90 - i * 0.01, segment=str(i))
         for i in range(1, 5)
     ]
     fillers = [
         _quota_hit(f"fill-{i}", lex=i + 10, sem=i + 10, score=0.70 - i * 0.01)
-        for i in range(1, 11)
+        for i in range(1, 6)
     ]
     second_lex = _quota_hit("lex-2nd-note", lex=5, score=0.40)
     results = RetrievalEngine._rerank_hits(
         "query",
         [*multi, *fillers, second_lex],
-        14,
+        9,
         datetime(2026, 6, 1, tzinfo=timezone.utc),
-        window=10,
+        window=5,
     )
-    top_ids = [hit.memory_id for hit in results[:10]]
+    top_ids = [hit.memory_id for hit in results[:5]]
     assert "lex-2nd-note" in top_ids
     assert top_ids[-1] == "lex-2nd-note"
+
+
+def test_reranker_window_gives_vectors_a_larger_share() -> None:
+    from datetime import datetime, timezone
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    both = [_quota_hit(f"both-{i}", lex=20 + i, sem=20 + i, score=0.9 - i * 0.01) for i in range(10)]
+    lexical = [_quota_hit(f"lex-{i}", lex=i, score=0.4) for i in range(1, 11)]
+    semantic = [_quota_hit(f"sem-{i}", sem=i, score=0.4) for i in range(1, 11)]
+
+    def window(for_reranker: bool) -> tuple[int, int]:
+        results = RetrievalEngine._rerank_hits(
+            "query", [*both, *lexical, *semantic], 10,
+            datetime(2026, 6, 1, tzinfo=timezone.utc), window=10, for_reranker=for_reranker,
+        )
+        ids = [hit.memory_id for hit in results[:10]]
+        return sum(i.startswith("lex-") for i in ids), sum(i.startswith("sem-") for i in ids)
+
+    assert window(False) == (4, 4)
+    assert window(True) == (2, 7)
 
 
 def test_channel_quota_handles_small_limit() -> None:
@@ -470,7 +490,7 @@ def test_channel_quota_handles_small_limit() -> None:
         _quota_hit("both-2", lex=6, sem=6, score=0.75),
         _quota_hit("lex-1", lex=1, score=0.40),
     ]
-    # limit=2 -> the full-text quota is 0, so no promotion and order stays by score.
+    # limit=2 -> quota=int(2 * 0.4)=0, so no promotion and order stays by score.
     results = RetrievalEngine._rerank_hits(
         "query", hits, 2, datetime(2026, 6, 1, tzinfo=timezone.utc)
     )

@@ -1299,6 +1299,7 @@ class MemoryService:
                 scope=scope,
                 limit=search_limit,
                 expand_context=False,
+                for_reranker=not isinstance(reranker, NullReranker),
                 path_filter=_is_markdown_path_eligible,
             )
             execution_state.completed_providers.append("markdown")
