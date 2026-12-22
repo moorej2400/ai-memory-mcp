@@ -602,6 +602,43 @@ def test_status_and_ordered_read_include_artifact_state(
     assert read.records[0].text == "Use the documented rotation procedure."
 
 
+def test_artifact_read_include_payload_masks_dict_secrets_by_default(
+    artifact_settings: Settings,
+) -> None:
+    secret_pw = "Tr0ub4" + "dor99xk"
+    basic_val = "Basic " + "dXNlcjpwYXNzd29yZA"
+    batch = _raw_batch(
+        batch_id="batch-payload-secret",
+        external_id="message-payload-secret",
+        text="Deployment metadata",
+    )
+    batch.events[0].payload.source_payload = {
+        "password": secret_pw,
+        "headers": {"Authorization": basic_val},
+        "plain_word": "winter",
+    }
+    ArtifactStore(artifact_settings).apply_batch(batch)
+    service = MemoryService(artifact_settings)
+    reference = artifact_uri(
+        "message",
+        artifact_id("chat-source", "workspace", "message", "message-payload-secret"),
+    )
+
+    masked = service.artifact_read(reference, include_payload=True)
+    payload_json = masked.model_dump_json()
+    assert secret_pw not in payload_json
+    assert "dXNlcjpwYXNzd29yZA" not in payload_json
+    assert "[REDACTED_SECRET]" in payload_json
+    assert "winter" in payload_json
+
+    revealed = service.artifact_read(
+        reference, include_payload=True, include_secrets=True
+    )
+    revealed_json = revealed.model_dump_json()
+    assert secret_pw in revealed_json
+    assert "dXNlcjpwYXNzd29yZA" in revealed_json
+
+
 def test_historical_instructions_survive_vector_distractors(artifact_settings):
     """A strong lexical match must not lose to a page of weak vector matches."""
     from ai_memory_mcp.models import EvidencePacket, SearchHit
@@ -684,3 +721,38 @@ def test_worker_preserves_sender_filter(artifact_settings):
         assert response.evidence[0].author_name == "Morgan, Casey"
     finally:
         _close_pools()
+
+
+def test_artifact_read_payload_masks_non_ascii_quote_and_backslash_secrets(artifact_settings):
+    umlaut_secret = "Schl\u00fcssel" + "7TanZq91"
+    quote_secret = 'Wal"rus' + "7TanZq91"
+    backslash_secret = r"Wal\rus" + "7TanZq91"
+    cases = [
+        ("umlaut-dict", {"password": umlaut_secret, "nested": {"copy": umlaut_secret}}, umlaut_secret),
+        ("quote-dict", {"password": quote_secret, "nested": {"copy": quote_secret}}, quote_secret),
+        ("quote-string", {"note": f"password: {quote_secret}"}, quote_secret),
+        ("backslash-dict", {"password": backslash_secret, "nested": {"copy": backslash_secret}}, backslash_secret),
+        ("backslash-string", {"note": f"password: {backslash_secret}"}, backslash_secret),
+    ]
+    store = ArtifactStore(artifact_settings)
+    service = MemoryService(artifact_settings)
+    for idx, (slug, source_payload, secret) in enumerate(cases):
+        batch = _raw_batch(
+            batch_id=f"payload-mask-{idx}",
+            external_id=f"payload-msg-{slug}",
+            text="Plain body text without credentials.",
+        )
+        batch.events[0].payload.source_payload = source_payload
+        store.apply_batch(batch)
+        uri = artifact_uri(
+            "message",
+            artifact_id("chat-source", "workspace", "message", f"payload-msg-{slug}"),
+        )
+        masked = service.artifact_read(uri, include_payload=True)
+        masked_payload = masked.records[0].payload["source_payload"]
+        assert secret not in str(masked_payload), f"{slug} leaked default read payload"
+        assert "[REDACTED_SECRET]" in str(masked_payload), f"{slug} missing redaction marker"
+        revealed = service.artifact_read(uri, include_payload=True, include_secrets=True)
+        assert revealed.records[0].payload["source_payload"] == source_payload
+        if "nested" in source_payload:
+            assert masked_payload["nested"]["copy"] == "[REDACTED_SECRET]"

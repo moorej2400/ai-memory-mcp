@@ -111,96 +111,62 @@ def test_release_mode_succeeds_and_records_execution_proof_with_working_reranker
 # ---------------------------------------------------------------------------
 # 2. reject.py faults (S12, S01, S10, S06)
 # ---------------------------------------------------------------------------
-def test_s12_rejects_oserror_and_secret_committed_before_raise(
+def test_s12_catches_ingest_rejection_unmasked_leak_and_missing_include_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """S12 MUST fail if a secret is committed to SQLite and then OSError (or ValueError) is raised."""
+    """S12 MUST fail if ingest rejects a secret, default recall leaks it, or include_secrets omits it."""
     real_read = e2e_benchmark.read_artifact_batch
+    read_calls = {"n": 0}
 
-    def _commit_secret_row(settings: Any) -> None:
-        with sqlite3.connect(settings.artifact_db) as conn:
-            conn.execute(
-                """
-                INSERT INTO artifacts (
-                    artifact_id, source, source_instance, entity, external_id,
-                    title, author_name, text_content, payload_json, content_format,
-                    payload_sha256, occurred_at, source_updated_at,
-                    first_observed_at, last_observed_at, last_event_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    "art_leaked_secret_test",
-                    "chat-bridge",
-                    "ops-lab",
-                    "message",
-                    "msg-secret-leaked",
-                    "",
-                    "tester",
-                    "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.Q7x9LmN2pK4vR8tY6wZ1bC3dF5gH0jM.sig9876543210abcdef",
-                    "{}",
-                    "plain",
-                    "0" * 64,
-                    "2026-10-14T15:01:00Z",
-                    "2026-10-14T15:01:00Z",
-                    "2026-10-14T15:01:00Z",
-                    "2026-10-14T15:01:00Z",
-                    "evt_leaked_secret_test",
-                ),
-            )
+    def _reject_second_batch(stream: Any) -> Any:
+        read_calls["n"] += 1
+        if read_calls["n"] >= 2:
+            raise ValueError("Artifact input contains a secret assignment.")
+        return real_read(stream)
 
-    def _commit_secret_then_raise_oserror(settings: Any, batch: Any) -> Any:
-        _commit_secret_row(settings)
-        raise OSError("simulated disk error after committing secret")
-
-    # Let benign step run normally by checking batch contents.
-    call_count = {"n": 0}
-    real_ingest = e2e_benchmark.ingest_artifact_batch
-
-    def _selective_read(stream: Any) -> Any:
-        call_count["n"] += 1
-        if call_count["n"] == 1:
-            return real_read(stream)
-        return object()
-
-    def _selective_ingest(settings: Any, batch: Any) -> Any:
-        if call_count["n"] == 1:
-            return real_ingest(settings, batch)
-        return _commit_secret_then_raise_oserror(settings, batch)
-
-    monkeypatch.setattr(e2e_benchmark, "read_artifact_batch", _selective_read)
-    monkeypatch.setattr(e2e_benchmark, "ingest_artifact_batch", _selective_ingest)
-
-    report = e2e_benchmark.run_e2e_benchmark(
+    monkeypatch.setattr(e2e_benchmark, "read_artifact_batch", _reject_second_batch)
+    report_reject = e2e_benchmark.run_e2e_benchmark(
         embedding_provider="hashed",
         reranker="none",
         scenarios=_scenario_tuple("S12_chat_ingest_secrets"),
-        workdir=tmp_path / "s12-oserror-commit",
+        workdir=tmp_path / "s12-ingest-reject",
     )
-    assert report["summary"]["passed"] is False
-    assert report["summary"]["failed_scenarios"] == ["S12_chat_ingest_secrets"]
-    assert "secret validation error" in report["scenarios"][0]["detail"]
+    assert report_reject["summary"]["passed"] is False
+    assert report_reject["summary"]["failed_scenarios"] == ["S12_chat_ingest_secrets"]
+    assert "secret assignment" in report_reject["scenarios"][0]["detail"]
+    monkeypatch.setattr(e2e_benchmark, "read_artifact_batch", real_read)
 
-    # Even if a ValueError mentioning "secret" is raised AFTER committing to SQLite,
-    # verify_sqlite_absent MUST catch the persisted secret and fail S12!
-    call_count["n"] = 0
+    # Fault B: default recall leaks the unmasked secret.
+    real_recall = MemoryService.recall
 
-    def _commit_secret_then_raise_value_error(settings: Any, batch: Any) -> Any:
-        if call_count["n"] == 1:
-            return real_ingest(settings, batch)
-        _commit_secret_row(settings)
-        raise ValueError("Artifact input contains a secret assignment.")
+    def _leaking_recall(self: MemoryService, query: str, **kwargs: Any) -> RecallResponse:
+        kwargs["include_secrets"] = True
+        return real_recall(self, query, **kwargs)
 
-    monkeypatch.setattr(
-        e2e_benchmark, "ingest_artifact_batch", _commit_secret_then_raise_value_error
-    )
-    report2 = e2e_benchmark.run_e2e_benchmark(
+    monkeypatch.setattr(MemoryService, "recall", _leaking_recall)
+    report_leak = e2e_benchmark.run_e2e_benchmark(
         embedding_provider="hashed",
         reranker="none",
         scenarios=_scenario_tuple("S12_chat_ingest_secrets"),
-        workdir=tmp_path / "s12-valueerror-after-commit",
+        workdir=tmp_path / "s12-default-leak",
     )
-    assert report2["summary"]["passed"] is False
-    assert "persisted in SQLite" in report2["scenarios"][0]["detail"]
+    assert report_leak["summary"]["passed"] is False
+    assert "leaked unmasked secret" in report_leak["scenarios"][0]["detail"]
+
+    # Fault C: include_secrets=True fails to reveal the secret.
+    def _always_masked_recall(self: MemoryService, query: str, **kwargs: Any) -> RecallResponse:
+        kwargs["include_secrets"] = False
+        return real_recall(self, query, **kwargs)
+
+    monkeypatch.setattr(MemoryService, "recall", _always_masked_recall)
+    report_hidden = e2e_benchmark.run_e2e_benchmark(
+        embedding_provider="hashed",
+        reranker="none",
+        scenarios=_scenario_tuple("S12_chat_ingest_secrets"),
+        workdir=tmp_path / "s12-hidden-include-secrets",
+    )
+    assert report_hidden["summary"]["passed"] is False
+    assert "include_secrets=True did not return raw secret" in report_hidden["scenarios"][0]["detail"]
 
 
 def test_s01_connection_error_on_superseded_feedback_fails(

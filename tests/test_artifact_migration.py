@@ -552,13 +552,17 @@ def test_wal_rows_are_included_in_the_stable_logical_snapshot(
         writer.close()
 
 
-def test_migration_sanitizes_normalized_text_and_uses_source_allowlists(
+def test_migration_preserves_secret_text_and_uses_source_allowlists(
     artifact_settings: Settings,
     legacy_fixture: LegacyFixture,
     tmp_path: Path,
 ) -> None:
+    from ai_memory_mcp.service import MemoryService
+
     chat_note = tmp_path / "legacy-chat.md"
     meeting_note = tmp_path / "legacy-meeting.md"
+    bearer_token = "private-" + "token-marker-9988"
+    secret_marker = "private-" + "secret-marker-7766"
     chat_note.write_text(
         legacy_fixture.chat_notes.read_text(encoding="utf-8")
         + "\nDownload https://files.example.invalid/item?sig=secret-value.\n"
@@ -584,11 +588,11 @@ def test_migration_sanitizes_normalized_text_and_uses_source_allowlists(
             "WHERE message_id = 'message-1'",
             (
                 (
-                    "Authorization: Bearer private-token-marker\n"
+                    f"Migration sentinel Authorization: Bearer {bearer_token}\n"
                     "Cookie: sessionid=private-cookie-marker\n"
                     "cookies=private-cookies-marker\n"
                     "credential: private-credential-marker\n"
-                    "secret: private-secret-marker\n"
+                    f"secret: {secret_marker}\n"
                     "shared_access_signature: private-signature-marker\n"
                     "See https://files.example.invalid/item?"
                     "X-Amz-Signature=secret-value.\n"
@@ -642,19 +646,15 @@ def test_migration_sanitizes_normalized_text_and_uses_source_allowlists(
             "SELECT entity, payload_json FROM artifacts ORDER BY entity"
         ).fetchall()
     serialized = "\n".join(str(row["payload_json"]) for row in payload_rows)
-    assert "secret-value" not in serialized
+    # Secret text and URLs in migrated content are stored as received.
+    assert "secret-value" in serialized
+    assert bearer_token in serialized
+    assert secret_marker in serialized
+    assert "private-cookie-marker" in serialized
+    assert "private-credential-marker" in serialized
+    assert "private-signature-marker" in serialized
+    # Unknown raw_json fields stay excluded by source column allowlists.
     assert "private-value" not in serialized
-    assert "private-token-marker" not in serialized
-    assert "private-cookie-marker" not in serialized
-    assert "private-cookies-marker" not in serialized
-    assert "private-credential-marker" not in serialized
-    assert "private-secret-marker" not in serialized
-    assert "private-signature-marker" not in serialized
-    assert "protocol-marker" not in serialized
-    assert "html-protocol-marker" not in serialized
-    assert "percent-protocol-marker" not in serialized
-    assert "schemeless-marker" not in serialized
-    assert "relative-marker" not in serialized
     assert "accessToken" not in serialized
     assert "temporaryDownloadUrl" not in serialized
     for row in payload_rows:
@@ -662,6 +662,22 @@ def test_migration_sanitizes_normalized_text_and_uses_source_allowlists(
             continue
         payload = json.loads(row["payload_json"])
         assert set(payload["source_payload"]["legacy"]) <= allowed[row["entity"]]
+
+    service = MemoryService(artifact_settings)
+    assert service.sync().ok
+    masked = service.recall("Migration sentinel Authorization Bearer", limit=5)
+    assert masked.evidence
+    assert bearer_token not in masked.model_dump_json()
+    assert secret_marker not in masked.model_dump_json()
+    assert "[REDACTED_" in masked.model_dump_json()
+    unmasked = service.recall(
+        "Migration sentinel Authorization Bearer",
+        limit=5,
+        include_secrets=True,
+    )
+    unmasked_blob = "\n".join(item.text for item in unmasked.evidence)
+    assert bearer_token in unmasked_blob
+    assert secret_marker in unmasked_blob
 
 
 def test_migration_cli_dry_run_writes_one_json_object(

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from ai_memory_mcp import constants
 from ai_memory_mcp.config import Settings
+from ai_memory_mcp.recall_masking import note_masker, payload_sources
 
 from .ingest import ingest_artifact_batch, read_artifact_batch
 from .models import ArtifactScope
@@ -59,6 +60,11 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--date-from")
     search.add_argument("--date-to")
     search.add_argument("--limit", type=int, default=20)
+    search.add_argument(
+        "--include-secrets",
+        action="store_true",
+        help="Return unmasked secret values in search results.",
+    )
 
     read = commands.add_parser("read", help="Read ordered artifact context.")
     read.add_argument("--reference", required=True)
@@ -70,6 +76,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     read.add_argument("--limit", type=int, default=20)
     read.add_argument("--include-payload", action="store_true")
+    read.add_argument(
+        "--include-secrets",
+        action="store_true",
+        help="Return unmasked secret values in read results.",
+    )
 
     pending = commands.add_parser(
         "pending",
@@ -79,6 +90,11 @@ def _parser() -> argparse.ArgumentParser:
     pending.add_argument("--source")
     pending.add_argument("--source-instance")
     pending.add_argument("--limit", type=int, default=20)
+    pending.add_argument(
+        "--include-secrets",
+        action="store_true",
+        help="Return unmasked secret values in pending candidates.",
+    )
 
     distilled = commands.add_parser(
         "mark-distilled",
@@ -242,12 +258,15 @@ def _status(settings: Settings) -> dict[str, Any]:
     ) as connection:
         journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
         artifacts = int(
-            connection.execute("SELECT count(*) FROM artifacts").fetchone()[0]
+            connection.execute(
+                "SELECT count(*) FROM artifacts WHERE last_event_id != ''"
+            ).fetchone()[0]
         )
         active = int(
             connection.execute(
                 "SELECT count(*) FROM artifacts "
-                "WHERE deleted_at IS NULL AND redacted_at IS NULL"
+                "WHERE deleted_at IS NULL AND redacted_at IS NULL "
+                "AND last_event_id != ''"
             ).fetchone()[0]
         )
         batches = int(
@@ -255,8 +274,9 @@ def _status(settings: Settings) -> dict[str, Any]:
         )
         pending = int(
             connection.execute(
-                "SELECT count(*) FROM distillation_state "
-                "WHERE status = 'pending'"
+                "SELECT count(*) FROM distillation_state AS d "
+                "JOIN artifacts AS a USING(artifact_id) "
+                "WHERE d.status = 'pending' AND a.last_event_id != ''"
             ).fetchone()[0]
         )
         last = connection.execute(
@@ -285,18 +305,38 @@ def _search(settings: Settings, args: argparse.Namespace) -> dict[str, Any]:
         date_from=args.date_from,
         date_to=args.date_to,
     )
-    hits = ArtifactSearch(settings).search(args.query, scope, args.limit)
+    search = ArtifactSearch(settings)
+    hits = search.search(args.query, scope, args.limit)
+    if not getattr(args, "include_secrets", False) and hits:
+        full_sources = search.sources([hit.artifact_id for hit in hits])
+        for hit in hits:
+            src_title, _, src_text = full_sources.get(
+                hit.artifact_id, (hit.title, "", hit.text)
+            )
+            mask = note_masker(src_title, src_text, hit.title, hit.text, hit.external_id)
+            for name in ("title", "text", "author_name", "external_id", "matched_identity"):
+                setattr(hit, name, mask(getattr(hit, name), name == "external_id"))
     return {"results": hits}
 
 
 def _read(settings: Settings, args: argparse.Namespace) -> Any:
-    return ArtifactSearch(settings).read(
+    response = ArtifactSearch(settings).read(
         args.reference,
         cursor=args.cursor,
         direction=args.direction,
         limit=args.limit,
         include_payload=args.include_payload,
     )
+    if not getattr(args, "include_secrets", False):
+        for record in response.records:
+            mask = note_masker(
+                record.title,
+                record.text,
+                *payload_sources(record.payload),
+            )
+            for name in ("title", "text", "author_name", "payload"):
+                setattr(record, name, mask(getattr(record, name)))
+    return response
 
 
 def _pending(settings: Settings, args: argparse.Namespace) -> dict[str, Any]:
@@ -307,13 +347,16 @@ def _pending(settings: Settings, args: argparse.Namespace) -> dict[str, Any]:
         source_instance=args.source_instance,
         entities=(args.entity,) if args.entity else (),
     )
-    return {
-        "candidates": list_pending_distillations(
-            settings,
-            scope=scope,
-            limit=args.limit,
-        )
-    }
+    candidates = list_pending_distillations(
+        settings,
+        scope=scope,
+        limit=args.limit,
+    )
+    if not getattr(args, "include_secrets", False):
+        for candidate in candidates:
+            mask = note_masker(candidate.title)
+            candidate.title = mask(candidate.title)
+    return {"candidates": candidates}
 
 
 def _mark_distilled(settings: Settings, args: argparse.Namespace) -> dict[str, Any]:

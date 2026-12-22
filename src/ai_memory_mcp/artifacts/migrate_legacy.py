@@ -10,23 +10,13 @@ from dataclasses import dataclass
 from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote
 
 import yaml
 
 from ai_memory_mcp.config import Settings
 
 from .identity import artifact_id, canonical_json, sha256_text
-from .ingest import (
-    AUTH_QUERY_KEY_TOKENS,
-    HTTP_URL_RE,
-    PROTOCOL_RELATIVE_URL_RE,
-    SECRET_ASSIGNMENT_RE,
-    SECRET_KEY_TOKENS,
-    _decode_html_url_entities,
-    _normalize_security_key,
-    _reject_secret_material,
-)
 from .models import (
     ArtifactActor,
     ArtifactAlias,
@@ -48,11 +38,6 @@ REQUIRED_TABLES = {"conversations", "messages", "attachments", "meetings"}
 CUE_RE = re.compile(
     r"^\s*\[?(?P<time>\d{1,2}:\d{2}(?::\d{2})?)\]?\s+"
     r"(?P<speaker>[^:]{1,100}):\s*(?P<text>.*)$"
-)
-URL_QUERY_VALUE_RE = re.compile(
-    r"(?P<delimiter>[?&#])(?P<html>amp;)?(?P<key>[A-Za-z0-9_.-]+)="
-    r"(?P<value>[^&#\s<>\"']*)",
-    re.IGNORECASE,
 )
 
 
@@ -555,123 +540,22 @@ def plan_legacy_migration(
     ).plan
 
 
-def _sanitize_fragment(value: str, *, depth: int) -> str:
-    route, marker, query_text = value.partition("?")
-    safe_route = _sanitize_text(route, depth=depth + 1)
-    if not marker:
-        return safe_route
-    safe_query = [
-        (key, _sanitize_text(child, depth=depth + 1))
-        for key, child in parse_qsl(query_text, keep_blank_values=True)
-        if _normalize_security_key(key) not in AUTH_QUERY_KEY_TOKENS
-    ]
-    encoded = urlencode(safe_query)
-    return f"{safe_route}?{encoded}" if encoded else safe_route
-
-
-def _sanitize_url(value: str, *, depth: int) -> str:
-    if depth > 8:
-        return "[redacted-url]"
-    try:
-        parsed = urlsplit(value)
-        host = parsed.hostname or ""
-        port = parsed.port
-    except ValueError:
-        return "[redacted-url]"
-    protocol_relative = not parsed.scheme and bool(parsed.netloc)
-    if parsed.scheme.casefold() not in {"http", "https"} and not protocol_relative:
-        return value
-    # Rebuild the authority from the host and port so URL userinfo cannot survive.
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{port}" if port is not None else host
-    safe_query = [
-        (key, _sanitize_text(child, depth=depth + 1))
-        for key, child in parse_qsl(parsed.query, keep_blank_values=True)
-        if _normalize_security_key(key) not in AUTH_QUERY_KEY_TOKENS
-    ]
-    return urlunsplit(
-        (
-            parsed.scheme,
-            netloc,
-            parsed.path,
-            urlencode(safe_query),
-            _sanitize_fragment(parsed.fragment, depth=depth + 1),
-        )
-    )
-
-
-def _sanitize_text(value: str, *, depth: int = 0) -> str:
-    if depth > 8:
-        return "[redacted]"
-    try:
-        value = _decode_html_url_entities(value)
-    except ValueError:
-        return "[redacted]"
-    decoded = unquote(value)
-    if decoded != value and (
-        HTTP_URL_RE.search(decoded)
-        or PROTOCOL_RELATIVE_URL_RE.search(decoded)
-        or SECRET_ASSIGNMENT_RE.search(decoded)
-    ):
-        return _sanitize_text(decoded, depth=depth + 1)
-
-    def replace_url(match: re.Match[str]) -> str:
-        raw = match.group(0)
-        candidate = raw.rstrip(".,;!)]}")
-        suffix = raw[len(candidate) :]
-        return f"{_sanitize_url(candidate, depth=depth + 1)}{suffix}"
-
-    def replace_query_value(match: re.Match[str]) -> str:
-        key = match.group("key")
-        if _normalize_security_key(key) not in AUTH_QUERY_KEY_TOKENS:
-            return match.group(0)
-        # Legacy text can contain relative or schemeless URLs. Remove both the
-        # secret key and value so the generic intake boundary can accept them.
-        return f'{match.group("delimiter")}redacted=redacted'
-
-    without_capability_urls = URL_QUERY_VALUE_RE.sub(replace_query_value, value)
-    without_capability_urls = HTTP_URL_RE.sub(replace_url, without_capability_urls)
-    without_capability_urls = PROTOCOL_RELATIVE_URL_RE.sub(
-        replace_url,
-        without_capability_urls,
-    )
-    return SECRET_ASSIGNMENT_RE.sub(
-        r"\g<prefix>\g<indent>[redacted]",
-        without_capability_urls,
-    )
-
-
-def _sanitize(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            str(key): _sanitize(child)
-            for key, child in value.items()
-            if _normalize_security_key(str(key)) not in SECRET_KEY_TOKENS
-        }
-    if isinstance(value, list):
-        return [_sanitize(child) for child in value]
-    if not isinstance(value, str):
-        return value
-    return _sanitize_text(value)
-
-
 def _safe_text(value: Any) -> str:
-    return _sanitize_text(str(value or ""))
+    return str(value or "")
 
 
 def _legacy_source_payload(
     row: dict[str, Any],
     keys: tuple[str, ...],
 ) -> dict[str, Any]:
-    return {key: _sanitize(row.get(key)) for key in keys if row.get(key) is not None}
+    return {key: row.get(key) for key in keys if row.get(key) is not None}
 
 
 def _raw_json(value: Any) -> Any:
     if not value:
         return None
     try:
-        return _sanitize(json.loads(str(value)))
+        return json.loads(str(value))
     except json.JSONDecodeError:
         return None
 
@@ -1283,8 +1167,6 @@ def _validate_migration_events(
         if value in artifact_ids:
             raise ValueError("Legacy records map to duplicate artifact identities.")
         artifact_ids[value] = event
-        # Migration is a trust-boundary adapter. Validate the final envelope too.
-        _reject_secret_material(event.model_dump(mode="json", by_alias=True))
 
     for value, event in artifact_ids.items():
         references: list[ArtifactReference] = []
@@ -1371,6 +1253,7 @@ def _verify_import(
                     "ON artifact.artifact_id = expected.artifact_id "
                     "AND artifact.deleted_at IS NULL "
                     "AND artifact.redacted_at IS NULL "
+                    "AND artifact.last_event_id != '' "
                     "GROUP BY expected.entity"
                 )
             }
@@ -1388,6 +1271,7 @@ def _verify_import(
                     "expected.parent_artifact_id "
                     "AND artifact.deleted_at IS NULL "
                     "AND artifact.redacted_at IS NULL "
+                    "AND artifact.last_event_id != '' "
                     "WHERE expected.parent_artifact_id IS NOT NULL "
                     "GROUP BY expected.entity, expected.parent_artifact_id"
                 )

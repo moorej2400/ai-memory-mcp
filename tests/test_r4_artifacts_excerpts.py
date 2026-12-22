@@ -14,6 +14,9 @@ from ai_memory_mcp.artifacts.search import ArtifactSearch
 from ai_memory_mcp.artifacts.store import ArtifactStore
 from ai_memory_mcp.artifacts.vector_index import search_artifact_vectors
 from ai_memory_mcp.config import Settings
+from ai_memory_mcp import masking
+from ai_memory_mcp.models import RecallCitation, RecallEvidence, RecallResponse
+from ai_memory_mcp.recall_masking import RecallMasker
 from ai_memory_mcp.service import MemoryService
 
 
@@ -158,27 +161,54 @@ def test_multiline_secret_in_neighbor_and_matched_row_masked_and_include_secrets
     service = MemoryService(settings)
     assert service.sync().ok
 
-    # Recall with default include_secrets=False masks neighbor multiline passphrase.
+    # build_excerpts returns raw excerpts and raw excerpt_sources; masking runs at the response boundary.
     search = ArtifactSearch(settings)
     hits = search.search("malachite")
-    masked_excerpts, _ = search.build_excerpts(hits, query="malachite")
-    assert masked_excerpts
-    assert "sunshine" not in masked_excerpts[0].text
-    assert "pumpkin" not in masked_excerpts[0].text
-    assert "[REDACTED_SECRET]" in masked_excerpts[0].text
+    excerpts, excerpt_sources = search.build_excerpts(hits, query="malachite")
+    assert excerpts
+    assert "sunshine" in excerpts[0].text
+    assert "pumpkin" in excerpts[0].text
+    assert excerpts[0].artifact_id in excerpt_sources
+    assert any("sunshine" in body for body in excerpt_sources[excerpts[0].artifact_id][2:])
 
-    unmasked_excerpts, _ = search.build_excerpts(hits, query="malachite", include_secrets=True)
-    assert unmasked_excerpts
-    assert "sunshine" in unmasked_excerpts[0].text
-    assert "pumpkin" in unmasked_excerpts[0].text
+    resp_m = RecallResponse(
+        intent="search",
+        query="malachite",
+        evidence=[
+            RecallEvidence(
+                memory_id=excerpts[0].artifact_id,
+                source_id="chat",
+                heading=excerpts[0].title,
+                text=excerpts[0].text,
+                evidence_class="raw",
+            )
+        ],
+    )
+    assert RecallMasker(resp_m, sources=lambda ids: {i: excerpt_sources[i] for i in ids if i in excerpt_sources}).apply()
+    assert "sunshine" not in resp_m.evidence[0].text
+    assert "pumpkin" not in resp_m.evidence[0].text
+    assert "[REDACTED_SECRET]" in resp_m.evidence[0].text
 
     hits_p = search.search("puffin")
-    masked_p, _ = search.build_excerpts(hits_p, query="puffin")
-    assert masked_p
-    assert "amber" not in masked_p[0].text and "stone" not in masked_p[0].text
-    assert "[REDACTED_SECRET]" in masked_p[0].text
-    unmasked_p, _ = search.build_excerpts(hits_p, query="puffin", include_secrets=True)
-    assert "amber" in unmasked_p[0].text and "stone" in unmasked_p[0].text
+    excerpts_p, sources_p = search.build_excerpts(hits_p, query="puffin")
+    assert excerpts_p
+    assert "amber" in excerpts_p[0].text and "stone" in excerpts_p[0].text
+    resp_p_unit = RecallResponse(
+        intent="search",
+        query="puffin",
+        evidence=[
+            RecallEvidence(
+                memory_id=excerpts_p[0].artifact_id,
+                source_id="chat",
+                heading=excerpts_p[0].title,
+                text=excerpts_p[0].text,
+                evidence_class="raw",
+            )
+        ],
+    )
+    assert RecallMasker(resp_p_unit, sources=lambda ids: {i: sources_p[i] for i in ids if i in sources_p}).apply()
+    assert "amber" not in resp_p_unit.evidence[0].text and "stone" not in resp_p_unit.evidence[0].text
+    assert "[REDACTED_SECRET]" in resp_p_unit.evidence[0].text
 
     # End-to-end recall with default include_secrets=False masks neighbor and matched multiline passphrases.
     res = service.recall("malachite", artifact_kind="message")
@@ -240,11 +270,41 @@ def test_multiline_secret_in_transcript_cue_and_metadata_title_masked(tmp_path: 
 
     search = ArtifactSearch(settings)
     hits = search.search("mackerel", ArtifactScope(entities=("meeting",)))
-    masked, _ = search.build_excerpts(hits, ArtifactScope(entities=("meeting",)), query="mackerel")
-    assert masked
-    assert "cobalt" not in masked[0].text and "quartz" not in masked[0].text
-    assert "SampleSecret9911" not in masked[0].text and "SampleSecret9911" not in masked[0].title
-    assert "[REDACTED_SECRET]" in masked[0].text
+    raw_excerpts, raw_sources = search.build_excerpts(
+        hits, ArtifactScope(entities=("meeting",)), query="mackerel"
+    )
+    assert raw_excerpts
+    assert "cobalt" in raw_excerpts[0].text and "quartz" in raw_excerpts[0].text
+    assert "SampleSecret9911" in raw_excerpts[0].title
+    cue_resp = RecallResponse(
+        intent="search",
+        query="mackerel",
+        evidence=[
+            RecallEvidence(
+                memory_id=raw_excerpts[0].artifact_id,
+                source_id="chat",
+                heading=raw_excerpts[0].title,
+                text=raw_excerpts[0].text,
+                evidence_class="raw",
+            )
+        ],
+        citations=[
+            RecallCitation(
+                memory_id=raw_excerpts[0].artifact_id,
+                path=raw_excerpts[0].artifact_uri,
+                title=raw_excerpts[0].title,
+            )
+        ],
+    )
+    assert RecallMasker(
+        cue_resp,
+        sources=lambda ids: {i: raw_sources[i] for i in ids if i in raw_sources},
+    ).apply()
+    assert "cobalt" not in cue_resp.evidence[0].text and "quartz" not in cue_resp.evidence[0].text
+    assert "SampleSecret9911" not in cue_resp.evidence[0].text
+    assert "SampleSecret9911" not in cue_resp.evidence[0].heading
+    assert "SampleSecret9911" not in cue_resp.citations[0].title
+    assert "[REDACTED_SECRET]" in cue_resp.evidence[0].text
 
     res = service.recall("mackerel", artifact_kind="meeting")
     assert res.evidence
@@ -522,3 +582,321 @@ def test_build_excerpts_batches_neighbor_queries(tmp_path: Path) -> None:
     neighbor_queries = [s for s in sql_log if "artifact_source_order" in s]
     # Previously 2 queries per anchor (>80 queries). Batched should be far smaller.
     assert len(neighbor_queries) <= 15, f"Too many neighbor SQL queries: {len(neighbor_queries)}"
+
+
+# ---------------------------------------------------------------------------
+# Task C: Mask artifacts once at response boundary
+# ---------------------------------------------------------------------------
+
+
+def test_build_excerpts_does_not_call_secret_spans_and_merges_non_overlapping_sources(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    ts = "2026-01-01T00:00:"
+    pad = " ".join(f"filler{i}" for i in range(400))
+    body = (
+        'north bridge opening password: "alphaquote secretphrase"\n'
+        + pad
+        + '\nmiddle section token: "middlevalue8899" '
+        + pad
+        + '\nsouth bridge closing password: "omegaquote secretphrase"'
+    )
+    _apply_events(
+        settings,
+        "b-no-mask",
+        [
+            _container_event("conversation", "conv-long", f"{ts}00Z", title="Long thread"),
+            _msg_event("m-long", "conv-long", body, f"{ts}01Z", seq=1, author="Nora"),
+            _msg_event("m-other", "conv-long", "neighbor note", f"{ts}02Z", seq=2, author="Caleb"),
+        ],
+    )
+    search = ArtifactSearch(settings)
+    aid = artifact_id("chat", "default", "message", "m-long")
+    uri = artifact_uri("message", aid)
+    mid_pos = body.index("middle section")
+    tail_pos = body.index("south bridge")
+    hit_mid = ArtifactSearchHit(
+        artifact_id=aid,
+        artifact_uri=uri,
+        anchor_artifact_uri=uri,
+        entity="message",
+        source="chat",
+        source_instance="default",
+        external_id="m-long",
+        title="Long thread",
+        text=body[mid_pos : mid_pos + 32],
+        score=0.9,
+        segment_start=mid_pos,
+        segment_end=mid_pos + 32,
+        evidence_class="raw",
+    )
+    hit_tail = ArtifactSearchHit(
+        artifact_id=aid,
+        artifact_uri=uri,
+        anchor_artifact_uri=uri,
+        entity="message",
+        source="chat",
+        source_instance="default",
+        external_id="m-long",
+        title="Long thread",
+        text=body[tail_pos : tail_pos + 40],
+        score=0.8,
+        segment_start=tail_pos,
+        segment_end=tail_pos + 40,
+        evidence_class="raw",
+    )
+    with patch.object(masking, "secret_spans", wraps=masking.secret_spans) as spy:
+        excerpts, excerpt_sources = search.build_excerpts([hit_mid, hit_tail], query="bridge")
+    assert spy.call_count == 0
+    assert len(excerpts) == 2
+    assert aid in excerpt_sources
+    # Tuple shape is (anchor_title, anchor_uri, *distinct_raw_bodies) without joining rows.
+    assert excerpt_sources[aid][1] == uri
+    assert body in excerpt_sources[aid][2:]
+
+    # Truncated quotes in both sub-span excerpts are masked at the response boundary.
+    response = RecallResponse(
+        intent="search",
+        query="bridge",
+        evidence=[
+            RecallEvidence(
+                memory_id=ex.artifact_id,
+                source_id="chat",
+                heading=ex.title,
+                text=ex.text,
+                evidence_class="raw",
+            )
+            for ex in excerpts
+        ],
+    )
+    assert RecallMasker(response, sources=lambda ids: {i: excerpt_sources[i] for i in ids if i in excerpt_sources}).apply()
+    dumped = response.model_dump_json()
+    assert "middlevalue" not in dumped
+    assert "omegaquote" not in dumped
+    assert "[REDACTED_SECRET]" in response.evidence[0].text
+    assert "[REDACTED_SECRET]" in response.evidence[1].text
+
+
+def test_build_excerpts_merges_two_non_overlapping_hits_on_same_aid_without_overwrite(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    ts = "2026-01-01T00:00:"
+    pad = " ".join(f"word{i}" for i in range(400))
+    anchor_body = "head intro " + pad + '\ntail password: "tailsecretvalue99"'
+    neighbor_body = "neighbor password: neighborsecretvalue77"
+    _apply_events(
+        settings,
+        "b-merge",
+        [
+            _container_event("conversation", "conv-m", f"{ts}00Z", title="Merge thread"),
+            _msg_event("m-anchor", "conv-m", anchor_body, f"{ts}01Z", seq=1, author="Nora"),
+            _msg_event("m-nbr", "conv-m", neighbor_body, f"{ts}02Z", seq=2, author="Caleb"),
+        ],
+    )
+    search = ArtifactSearch(settings)
+    aid = artifact_id("chat", "default", "message", "m-anchor")
+    uri = artifact_uri("message", aid)
+    tail_start = anchor_body.index("tail password:")
+    head_hit = ArtifactSearchHit(
+        artifact_id=aid,
+        artifact_uri=uri,
+        anchor_artifact_uri=uri,
+        entity="message",
+        source="chat",
+        source_instance="default",
+        external_id="m-anchor",
+        title="Merge thread",
+        text=anchor_body,
+        score=1.0,
+        segment_start=0,
+        segment_end=len(anchor_body),
+        evidence_class="raw",
+    )
+    sub_hit = ArtifactSearchHit(
+        artifact_id=aid,
+        artifact_uri=uri,
+        anchor_artifact_uri=uri,
+        entity="message",
+        source="chat",
+        source_instance="default",
+        external_id="m-anchor",
+        title="Merge thread",
+        text=anchor_body[tail_start : tail_start + 26],
+        score=0.8,
+        segment_start=tail_start,
+        segment_end=tail_start + 26,
+        evidence_class="raw",
+    )
+    # Put sub-span first so it is not collapsed into the full-row hit, then full-row expansion adds neighbor.
+    # Use non-overlapping head hit [0, 30) and tail sub-span hit so both emit on the same aid.
+    short_head_hit = head_hit.model_copy(update={"text": anchor_body[:30], "segment_start": 0, "segment_end": 30})
+    excerpts, excerpt_sources = search.build_excerpts(
+        [sub_hit, short_head_hit], query="intro"
+    )
+    assert len(excerpts) == 2
+    # Now also check multi-row expansion + sub-span on same aid by having full-row first (covers anchor)
+    # and verifying anchor, neighbor, and their newline-joined pair are recorded for cross-message masking.
+    excerpts2, sources2 = search.build_excerpts([head_hit], query="intro", max_chars=8000)
+    assert len(excerpts2) == 1
+    bodies = sources2[aid][2:]
+    assert anchor_body in bodies
+    assert neighbor_body in bodies
+    assert f"{anchor_body}\n{neighbor_body}" in bodies
+    # Sub-span first followed by multi-row expansion also preserves all bodies without overwrite.
+    assert anchor_body in excerpt_sources[aid][2:]
+
+
+def test_reply_password_in_next_message_is_masked_on_default_recall(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    ts = "2026-01-01T00:00:"
+    secret = "Tr0ub4dor" + "99xk"
+    _apply_events(
+        settings,
+        "b-m1",
+        [
+            _container_event("conversation", "conv-m1", f"{ts}00Z", title="Walrus thread"),
+            _msg_event(
+                "m0",
+                "conv-m1",
+                "walrus gateway login, the password:",
+                f"{ts}01Z",
+                seq=1,
+                author="Caleb",
+            ),
+            _msg_event("m1", "conv-m1", secret, f"{ts}02Z", seq=2, author="Nora"),
+        ],
+    )
+    service = MemoryService(settings)
+    assert service.sync().ok
+    default_res = service.recall("walrus gateway", artifact_kind="message", limit=5)
+    assert default_res.evidence
+    dumped_default = default_res.model_dump_json(exclude={"query"})
+    assert secret not in dumped_default
+    assert "[REDACTED_SECRET]" in dumped_default
+
+    unmasked_res = service.recall(
+        "walrus gateway", artifact_kind="message", limit=5, include_secrets=True
+    )
+    assert unmasked_res.evidence
+    assert secret in unmasked_res.model_dump_json(exclude={"query"})
+
+
+def test_unreturned_secret_candidate_does_not_trigger_masking_warning(tmp_path: Path) -> None:
+    """Unreturned candidates are never scanned by secret_spans and emit no masking warning."""
+    settings = _settings(tmp_path)
+    ts = "2026-01-01T00:00:"
+    secret = "SecretValue" + "NotReturned99"
+    _apply_events(
+        settings,
+        "b-unret",
+        [
+            _container_event("conversation", "conv-a", f"{ts}00Z", title="Alpha"),
+            _msg_event(
+                "m-top",
+                "conv-a",
+                "zephyr checklist zephyr checklist zephyr checklist",
+                f"{ts}01Z",
+                seq=1,
+                author="Nora",
+            ),
+            _msg_event(
+                "m-top-nbr",
+                "conv-a",
+                "zephyr checklist confirmed",
+                f"{ts}02Z",
+                seq=2,
+                author="Alex",
+            ),
+            _container_event("conversation", "conv-b", f"{ts}00Z", title="Beta"),
+            _msg_event(
+                "m-low",
+                "conv-b",
+                f"zephyr note password: {secret}",
+                f"{ts}03Z",
+                seq=1,
+                author="Caleb",
+            ),
+            _msg_event(
+                "m-low-nbr",
+                "conv-b",
+                "zephyr follow up",
+                f"{ts}04Z",
+                seq=2,
+                author="Dana",
+            ),
+        ],
+    )
+    service = MemoryService(settings)
+    assert service.sync().ok
+    scanned_texts: list[str] = []
+    real_secret_spans = masking.secret_spans
+
+    def _spy(text: str) -> list[masking.SecretSpan]:
+        scanned_texts.append(text)
+        return real_secret_spans(text)
+
+    with patch.object(masking, "secret_spans", side_effect=_spy):
+        res = service.recall("zephyr checklist", artifact_kind="message", limit=1)
+    assert len(res.evidence) == 1
+    assert "zephyr checklist" in res.evidence[0].text
+    assert not any("masked" in w.lower() for w in res.warnings)
+    assert not any(secret in text for text in scanned_texts)
+
+
+def test_expired_token_message_ranks_first_before_response_masking(tmp_path: Path) -> None:
+    """build_excerpts keeps raw text before ranking so masked plain words stay rankable."""
+    settings = _settings(tmp_path)
+    ts = "2026-01-01T00:00:"
+    _apply_events(
+        settings,
+        "b-rank",
+        [
+            _container_event("conversation", "conv-r1", f"{ts}00Z", title="Auth incident"),
+            _msg_event(
+                "m-exp",
+                "conv-r1",
+                "token: expired during gateway deploy",
+                f"{ts}01Z",
+                seq=1,
+                author="Nora",
+            ),
+            _msg_event(
+                "m-exp2",
+                "conv-r1",
+                "gateway deploy resumed",
+                f"{ts}02Z",
+                seq=2,
+                author="Caleb",
+            ),
+            _container_event("conversation", "conv-r2", f"{ts}00Z", title="Other deploy"),
+            _msg_event(
+                "m-other",
+                "conv-r2",
+                "gateway deploy checklist complete",
+                f"{ts}03Z",
+                seq=1,
+                author="Alex",
+            ),
+        ],
+    )
+    search = ArtifactSearch(settings)
+    hits = search.search("token expired gateway deploy", limit=5)
+    excerpts, _ = search.build_excerpts(hits, query="token expired gateway deploy")
+    exp_id = artifact_id("chat", "default", "message", "m-exp")
+    exp_excerpt = next(ex for ex in excerpts if ex.artifact_id == exp_id)
+    # Before response masking, build_excerpts preserves "expired" so rankers and rerankers see it.
+    assert "expired" in exp_excerpt.text
+    assert "[REDACTED_SECRET]" not in exp_excerpt.text
+
+    service = MemoryService(settings)
+    assert service.sync().ok
+    res = service.recall("token expired gateway deploy", artifact_kind="message", limit=2)
+    assert res.evidence
+    assert res.evidence[0].memory_id == exp_id
+    # Response masking runs after ranking and hides the base-rule value in default recall output.
+    assert "expired" not in res.evidence[0].text
+    assert "[REDACTED_SECRET]" in res.evidence[0].text

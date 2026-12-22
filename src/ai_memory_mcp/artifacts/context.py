@@ -95,7 +95,7 @@ context(artifact_id) AS (
 SELECT a.*
 FROM context
 JOIN artifacts AS a USING(artifact_id)
-WHERE a.deleted_at IS NULL AND a.redacted_at IS NULL
+WHERE a.deleted_at IS NULL AND a.redacted_at IS NULL AND a.last_event_id != ''
 """
 
 
@@ -122,7 +122,7 @@ WITH RECURSIVE context(artifact_id) AS (
 SELECT a.*
 FROM context
 JOIN artifacts AS a USING(artifact_id)
-WHERE a.deleted_at IS NULL AND a.redacted_at IS NULL
+WHERE a.deleted_at IS NULL AND a.redacted_at IS NULL AND a.last_event_id != ''
 """
 
 

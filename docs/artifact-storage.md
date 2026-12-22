@@ -43,10 +43,16 @@ AI Memory stores the latest reviewed event and source digest in SQLite.
 Completion fails when the source changes during distillation.
 Meeting completion also requires a valid Markdown summary and artifact-linked evidence.
 
+Messages whose parent conversation has not arrived yet stay searchable in raw search and recall.
+Pending distillation lists do not include an empty placeholder parent.
+When the real parent conversation arrives later, distillation lists offer that conversation normally.
+
 ## Provider boundary
 
 The provider adapter owns authentication, paging, remote cursors, and complete-snapshot claims.
 AI Memory owns validation, canonical storage, revisions, receipts, search, and citations.
+Artifact import stores text, titles, and metadata as received.
+Default `memory_recall` and `memory_artifact_read` mask secret-like values unless the caller sets `include_secrets=True`.
 
 ## Retrieval
 

@@ -337,9 +337,17 @@ A value after a usual secret key is also an exception, as in a `password` line b
 A quoted value of a password key, or a value after `=`, has no plain-word exception.
 After `=`, the password value continues to the end of the line, as in `DB_PASSWORD=lunar river`.
 After `:`, an unquoted password value is one word.
-The extended rules also find a key in Markdown emphasis, a Basic authorization header, and a YAML block below a key.
+The extended rules also find keys in Markdown emphasis, signed URL parameters, cookie headers, and YAML blocks.
+They also mask `Basic`, `Digest`, `Negotiate`, and `Token` authorization headers, URL user parts, and protocol-relative URL passwords.
 The base rules redact each value of six characters or more, also a plain word.
 All rules have linear run time on long text.
+
+Known masking limits apply to values that look like usual text or short strings:
+
+- Values shorter than six characters, such as short passwords or PINs, stay visible.
+- `Bearer` tokens shorter than 16 characters stay visible.
+- Parameters and keys with usual plain meanings (`code`, `key`, `auth`, `state`) stay visible.
+- URL passwords that contain an unencoded `/` character stay visible.
 
 Recall returns an excerpt of a note or a raw message.
 The rules read the complete text first, and then the excerpt shows the masked form of its lines.

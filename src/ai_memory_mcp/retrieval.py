@@ -1211,7 +1211,8 @@ class RetrievalEngine:
                 source.source_id for source in settings.retrieval_sources
             ),
         )
-        self._scoped_paths_cache: dict[tuple[Any, ...], set[str]] = {}
+        self._scoped_paths_stamp: tuple[int, int] | None = None
+        self._scoped_paths_cache: dict[tuple[Any, ...], frozenset[str]] = {}
         self._short_name_owners_cache: dict[str, set[str]] | None = None
 
     def _plan(self, query: str, supplied: ScopeFilter | None) -> ScopeFilter:
@@ -1387,7 +1388,18 @@ class RetrievalEngine:
             hits.append(_row_hit(row, score, "semantic", interp_rank))
         return hits
 
-    def _scoped_paths(self, scope: ScopeFilter) -> set[str]:
+    def _index_file_stamp(self) -> tuple[int, int] | None:
+        try:
+            stat = self.index.path.stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
+
+    def _scoped_paths(self, scope: ScopeFilter) -> frozenset[str]:
+        stamp = self._index_file_stamp()
+        if stamp != self._scoped_paths_stamp:
+            self._scoped_paths_cache.clear()
+            self._scoped_paths_stamp = stamp
         cache_key = (
             scope.source_id,
             scope.root_scope,
@@ -1414,15 +1426,26 @@ class RetrievalEngine:
             ),
         )
         with self.index.connection() as connection:
-            paths = {
-                str(row[0])
+            paths = frozenset(
+                self.graph._path_key(row[0])
                 for row in connection.execute(
                     f"SELECT d.path FROM documents d {where}",
                     parameters,
                 )
-            }
+            )
         self._scoped_paths_cache[cache_key] = paths
         return paths
+
+    def _graph_path_filter(
+        self,
+        scope: ScopeFilter,
+        path_filter: Callable[[str], bool] | None,
+    ) -> Callable[[str], bool]:
+        allowed_paths = self._scoped_paths(scope)
+        path_key = self.graph._path_key
+        if path_filter is None:
+            return lambda raw: path_key(raw) in allowed_paths
+        return lambda raw: path_key(raw) in allowed_paths and path_filter(raw)
 
     @staticmethod
     def _declared_target_keys(value: object) -> set[str]:
@@ -2181,6 +2204,8 @@ class RetrievalEngine:
         hits: list[SearchHit],
         scope: ScopeFilter,
         limit: int,
+        *,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> list[SearchHit]:
         """Two-stage multi-hop bridge expansion over direct note-to-note links."""
         if not hits:
@@ -2211,7 +2236,7 @@ class RetrievalEngine:
         if not seeds:
             return hits
 
-        allowed_paths = self._scoped_paths(scope)
+        graph_filter = self._graph_path_filter(scope, path_filter)
         seed_chunks_map = self.index.chunks_for_memories([s.memory_id for s in seeds])
 
         # Collect direct note-to-note neighbors from incomplete seed bridges.
@@ -2242,7 +2267,7 @@ class RetrievalEngine:
                 continue
             direct = self.graph.direct_note_neighbors(
                 seed.path,
-                allowed_paths=allowed_paths,
+                path_filter=graph_filter,
             )
             if not direct:
                 continue
@@ -2686,6 +2711,7 @@ class RetrievalEngine:
             redirected_pool,
             planned_scope,
             max(requested_limit + 4, 8),
+            path_filter=path_filter,
         )
         if path_filter is not None:
             bridged_pool = [hit for hit in bridged_pool if path_filter(hit.path)]
@@ -2846,6 +2872,7 @@ class RetrievalEngine:
         depth: int = 1,
         scope: ScopeFilter | None = None,
         *,
+        limit: int = 20,
         path_filter: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
         document = self.index.document(
@@ -2887,20 +2914,13 @@ class RetrievalEngine:
                 if ineligible:
                     continue
             declared_related.append(value)
-        allowed_paths = self._scoped_paths(selected_scope)
-        if path_filter is not None and allowed_paths is not None:
-            allowed_paths = {p for p in allowed_paths if path_filter(p)}
+        graph_filter = self._graph_path_filter(selected_scope, path_filter)
         graph_neighbors = self.graph.neighbors(
             str(document["path"]),
             depth=max(1, min(depth, 4)),
-            allowed_paths=allowed_paths,
+            limit=limit,
+            path_filter=graph_filter,
         )
-        if path_filter is not None:
-            graph_neighbors = [
-                nb
-                for nb in graph_neighbors
-                if not nb.get("path") or path_filter(str(nb["path"]))
-            ]
         return {
             "found": True,
             "memory": {
@@ -2917,6 +2937,8 @@ class RetrievalEngine:
         source: str,
         target: str,
         scope: ScopeFilter | None = None,
+        *,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
         left = self.index.document(
             source,
@@ -2928,6 +2950,11 @@ class RetrievalEngine:
             scope,
             excluded_source_ids=self.settings.archive_source_ids,
         )
+        if path_filter is not None:
+            if left is not None and not path_filter(str(left["path"])):
+                left = None
+            if right is not None and not path_filter(str(right["path"])):
+                right = None
         if not left or not right:
             return {
                 "found": False,
@@ -2938,10 +2965,11 @@ class RetrievalEngine:
                 ],
             }
         selected_scope = scope or ScopeFilter(status="")
+        graph_filter = self._graph_path_filter(selected_scope, path_filter)
         chain = self.graph.path(
             str(left["path"]),
             str(right["path"]),
-            allowed_paths=self._scoped_paths(selected_scope),
+            path_filter=graph_filter,
         )
         return {
             "found": bool(chain),

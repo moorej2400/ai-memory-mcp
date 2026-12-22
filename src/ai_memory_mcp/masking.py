@@ -243,23 +243,48 @@ SECRET_KEY_TERMS: tuple[tuple[str, ...], ...] = (
     ("secret", "key"),
     ("auth", "token"),
     ("private", "key"),
+    ("shared", "access", "signature"),
+    ("temporary", "download", "url"),
+    ("x", "amz", "security", "token"),
+    ("x", "amz", "credential"),
+    ("x", "amz", "signature"),
+    ("x", "goog", "credential"),
+    ("x", "goog", "signature"),
     ("credential",),
     ("credentials",),
+    ("signature",),
+    ("tempauth",),
+    ("cookies",),
+    ("cookie",),
+    ("skoid",),
     ("secret",),
     ("token",),
+    ("sig",),
+    ("jwt",),
 )
 # A key word starts at the start of a word, after "_", or at a camelCase
 # step, as in DEPLOY_TOKEN and sampleApiKey. Markdown emphasis can surround the
 # key or the key and its separator, as in **Password**: and **Password:**.
+_STRICT_VALUE_KEYS = frozenset(
+    {"signature", "sig", "cookie", "cookies", "jwt", "skoid", "tempauth"}
+)
+_SECRET_KEY_PATTERN = "|".join(
+    r"[ \t_-]{0,2}".join(words)
+    for words in sorted(SECRET_KEY_TERMS, key=lambda words: -len("".join(words)))
+)
 _KEY = (
-    r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))(?:"
-    + "|".join(
-        r"[ \t_-]{0,2}".join(words)
-        for words in sorted(SECRET_KEY_TERMS, key=lambda words: -len("".join(words)))
-    )
+    r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))(?P<key>"
+    + _SECRET_KEY_PATTERN
     + r")(?!_{0,3}[A-Za-z0-9])['\"`*_]{0,4}\s*[:=](?:[*_]{1,3}(?=\s))?"
 )
 _KEY_RE = re.compile(r"(?i)" + _KEY)
+# Percent-encoded query or fragment parameters inside nested URLs, such as
+# ``?next=https%3A%2F%2Fhost%2Fpath%3Fsig%3D<value>``.
+_URL_ENCODED_PARAM_RE = re.compile(
+    r"(?i)(?:%3F|%26|%23)(?P<key>"
+    + _SECRET_KEY_PATTERN
+    + r")%3D(?P<value>(?:[^\s'\"`,;}{&%#]|%(?!26|23)[0-9A-Fa-f]{2}){6,})"
+)
 # A YAML block scalar: the value is in the deeper lines below the key.
 _BLOCK_RE = re.compile(
     r"(?im)^(?P<indent>[ \t]*)(?![ \t])[^\r\n]*?" + _KEY
@@ -276,10 +301,36 @@ _VALUE_RE = re.compile(r"[^\s'\"`,;}{]{6,}")
 # line. After ":", which is also usual in prose, it is one word.
 _PASSWORD_KEY_RE = re.compile(r"pass(?:word|wd|phrase)|pwd")
 _PASSWORD_LINE_RE = re.compile(r"[^\r\n]{6,}")
-_PASSWORD_WORD_RE = re.compile(r"[^\s'\"`]{6,}")
+_PASSWORD_WORD_RE = re.compile(
+    r"[^\s'\"`](?:[^\s'\"`]|[\"'](?=[^\s'\"`,;}{\]])){5,}"
+)
 # The base rules have the Bearer form of this header.
 _BASIC_RE = re.compile(
-    r"(?i)\bAuthorization['\"]?\s*[:=]\s*['\"]?Basic\s+(?P<value>[A-Za-z0-9+/=_-]{6,})"
+    r"(?i)\bAuthorization['\"]?\s*[:=]\s*['\"]?(?:Basic|Negotiate|Token)\s+(?P<value>[A-Za-z0-9+/=_-]{6,})"
+)
+# Digest and Cookie header values span multiple parameters to the end of the line
+# (or the closing quote when the header itself is quoted).
+_DIGEST_HEADER_RE = re.compile(
+    r"(?i)(?:"
+    r"\bAuthorization['\"]?\s*[:=]\s*\"Digest[ \t]+(?P<dval>(?:[^\"\\\r\n]|\\.){6,})"
+    r"|\bAuthorization['\"]?\s*[:=]\s*'Digest[ \t]+(?P<sval>[^'\r\n]{6,})"
+    r"|'[A-Za-z-]{0,32}Authorization[ \t]*:[ \t]*Digest[ \t]+(?P<hsval>[^'\r\n]{6,})"
+    r'|"[A-Za-z-]{0,32}Authorization[ \t]*:[ \t]*Digest[ \t]+(?P<hdval>(?:[^"\\\r\n]|\\.){6,})'
+    r"|\bAuthorization['\"]?\s*[:=]\s*Digest[ \t]+(?P<uval>[^\r\n]{6,})"
+    r")"
+)
+_COOKIE_HEADER_RE = re.compile(
+    r"(?im)(?:"
+    r"'(?:Set-)?Cookie:[ \t]+(?P<sval>[^'\r\n]{6,})"
+    r'|"(?:Set-)?Cookie:[ \t]+(?P<dval>(?:[^"\\\r\n]|\\.){6,})'
+    r"|(?:^|(?<=[\s(\[{]))(?:Set-)?Cookie:[ \t]+(?P<uval>[^\r\n]{6,})"
+    r")"
+)
+# Extended URL credential forms: ``scheme://user@host`` (no password part) and
+# protocol-relative ``//user:password@host``.
+_URL_USER_ONLY_RE = re.compile(r"(?i)(?<=[a-z0-9+.-])://(?P<value>[^/\s:@?#]{6,})@")
+_PROTOCOL_RELATIVE_PASSWORD_RE = re.compile(
+    r"(?:^|(?<=[\s'\"(\[{]))//[^/\s:@]+:(?P<value>[^/\s@]{6,})@"
 )
 # A value position that holds the next key instead of a value. The rules find
 # the value of that key on their own, so its name stays readable. A name with
@@ -307,6 +358,15 @@ def is_plain_value(value: str) -> bool:
     )
 
 
+def _is_token_like(value: str) -> bool:
+    """Return True when ``value`` has a letter, a digit, and no '('."""
+    return (
+        any(ch.isalpha() for ch in value)
+        and any(ch.isdigit() for ch in value)
+        and "(" not in value
+    )
+
+
 def _extended_spans(text: str) -> Iterator[SecretSpan]:
     """Yield the values of spaced, prefixed, and compound secret keys.
 
@@ -320,7 +380,49 @@ def _extended_spans(text: str) -> Iterator[SecretSpan]:
     for match in _BASIC_RE.finditer(text):
         if not is_plain_value(match.group("value")):
             yield SecretSpan(*match.span("value"))
+    for match in _DIGEST_HEADER_RE.finditer(text):
+        group = str(match.lastgroup)
+        value = match.group(group)
+        if value.startswith("[REDACTED_") and value.endswith("]"):
+            continue
+        if not is_plain_value(value):
+            yield SecretSpan(*match.span(group))
+    for match in _COOKIE_HEADER_RE.finditer(text):
+        group = str(match.lastgroup)
+        value = match.group(group)
+        if value.startswith("[REDACTED_") and value.endswith("]"):
+            continue
+        if _is_token_like(value) and not is_plain_value(value):
+            yield SecretSpan(*match.span(group))
+    for match in _URL_ENCODED_PARAM_RE.finditer(text):
+        value = match.group("value")
+        if is_plain_value(value):
+            continue
+        if match.group("key").casefold() in _STRICT_VALUE_KEYS and not _is_token_like(value):
+            continue
+        yield SecretSpan(*match.span("value"))
+    position = 0
+    scheme_floor = 0
+    while (match := _URL_USER_ONLY_RE.search(text, position)) is not None:
+        index = match.start() - 1
+        while index >= scheme_floor and _URL_SCHEME_CHARACTER_RE.match(text, index):
+            if _URL_SCHEME_START_RE.match(text, index):
+                break
+            index -= 1
+        else:
+            position = match.start() + 1
+            continue
+        value = match.group("value")
+        if _is_token_like(value) and not is_plain_value(value):
+            yield SecretSpan(*match.span("value"))
+        position = scheme_floor = match.end()
+    for match in _PROTOCOL_RELATIVE_PASSWORD_RE.finditer(text):
+        if not is_plain_value(match.group("value")):
+            yield SecretSpan(*match.span("value"))
     for match in _BLOCK_RE.finditer(text):
+        value = match.group("value")
+        if match.group("key").casefold() in _STRICT_VALUE_KEYS and not _is_token_like(value):
+            continue
         yield SecretSpan(*match.span("value"))
     scanned = 0
     for match in _KEY_RE.finditer(text):
@@ -329,6 +431,7 @@ def _extended_spans(text: str) -> Iterator[SecretSpan]:
         if start >= len(text):
             return
         key = match.group().casefold()
+        bare_key = match.group("key").casefold()
         if "pwd" in key and text.startswith(("/", "./", "~/"), start):
             continue
         later_line = "\n" in gap.group() or "\r" in gap.group()
@@ -361,6 +464,8 @@ def _extended_spans(text: str) -> Iterator[SecretSpan]:
         if value.startswith("[REDACTED_") and value.endswith("]"):
             continue
         if "pwd" in key and value.startswith(("/", "./", "~/")):
+            continue
+        if bare_key in _STRICT_VALUE_KEYS and not _is_token_like(value):
             continue
         if (
             is_plain_value(value.rstrip(",;"))
@@ -395,7 +500,9 @@ _BLANKS = {
 }
 
 
-def excerpt_masker(source: str) -> Callable[[str], str]:
+def excerpt_masker(
+    source: str, *, spans: list[SecretSpan] | None = None
+) -> Callable[[str], str]:
     """Return a function that masks an excerpt as ``source`` is masked.
 
     A cut can remove the key, the closing quote, or the header that shows a
@@ -403,7 +510,7 @@ def excerpt_masker(source: str) -> Callable[[str], str]:
     an excerpt takes the result. A line that is not in the source stays
     unchanged.
     """
-    spans = secret_spans(source)
+    spans = secret_spans(source) if spans is None else spans
     if not spans:
         return lambda excerpt: excerpt
     parts: list[str] = []
@@ -418,6 +525,9 @@ def excerpt_masker(source: str) -> Callable[[str], str]:
         # Of equal lines, the redacted one counts.
         if lines.get(line, line) == line:
             lines[line] = result
+        stripped = line.rstrip()
+        if stripped != line and lines.get(stripped, stripped) == stripped:
+            lines[stripped] = result.rstrip()
 
     def masked_line(line: str) -> str:
         if line in lines:

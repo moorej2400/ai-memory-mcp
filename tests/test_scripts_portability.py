@@ -118,11 +118,14 @@ def test_environment_file_does_not_override_explicit_values(
     with (tmp_path / ".env").open("a", encoding="utf-8") as handle:
         handle.write('AI_MEMORY_SCRIPT_EMPTY="from-file"\n')
 
-    common.load_environment(tmp_path)
+    try:
+        common.load_environment(tmp_path)
 
-    assert os.environ["AI_MEMORY_SCRIPT_FIRST"] == "from-file"
-    assert os.environ["AI_MEMORY_SCRIPT_SECOND"] == "from-process"
-    assert os.environ["AI_MEMORY_SCRIPT_EMPTY"] == ""
+        assert os.environ["AI_MEMORY_SCRIPT_FIRST"] == "from-file"
+        assert os.environ["AI_MEMORY_SCRIPT_SECOND"] == "from-process"
+        assert os.environ["AI_MEMORY_SCRIPT_EMPTY"] == ""
+    finally:
+        os.environ.pop("AI_MEMORY_SCRIPT_FIRST", None)
 
 
 def test_setup_uses_one_configured_memory_root(project_root: Path) -> None:

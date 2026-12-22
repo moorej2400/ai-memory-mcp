@@ -157,6 +157,9 @@ Use `mark-no-durable-memory` for a reviewed meeting or conversation.
 Use `backup` to create a consistent SQLite database backup.
 Use `migrate-legacy` to stage a supported legacy import.
 
+The `search`, `read`, and `pending` commands mask secret-like values by default.
+Pass `--include-secrets` to return unmasked values from those commands.
+
 ## Back up and check raw artifacts
 
 Treat the active database file and its WAL files as one database unit.

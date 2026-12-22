@@ -264,3 +264,191 @@ def test_a_briefing_path_holds_no_value_from_the_title(settings: Settings) -> No
     result = generate_global_memory_index(settings, write=False)
     assert result["entry_count"] == 1
     _assert_clean(result["content"])
+
+
+def test_excerpt_masker_handles_trailing_spaces_and_crlf_duplicate_lines() -> None:
+    from ai_memory_mcp.masking import excerpt_masker, secret_spans
+
+    # First occurrence has a plain line; second occurrence is a secret block line with CRLF/trailing spaces.
+    source = "  amber\r\npassphrase: |\r\n  amber   \r\n  stone  \r\n"
+    spans = secret_spans(source)
+    assert spans
+    mask = excerpt_masker(source, spans=spans)
+    # _clean_multiline_text strips trailing spaces and normalizes CRLF -> LF.
+    cleaned_excerpt = "passphrase: |\n  amber\n  stone"
+    masked = mask(cleaned_excerpt)
+    assert "amber" not in masked
+    assert "stone" not in masked
+    assert "[REDACTED_SECRET]" in masked
+
+
+def test_recall_masker_runs_excerpt_masker_on_every_body_and_avoids_model_dump_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+    from ai_memory_mcp import masking
+    from ai_memory_mcp.models import RecallCitation, RecallEvidence, RecallResponse
+    from ai_memory_mcp.recall_masking import RecallMasker
+
+    # Two separate raw bodies for one artifact id: first body has a truncated quoted secret
+    # (sub-span cut before closing quote), second body has a multiline passphrase.
+    # Neither is joined with "\n".
+    body_a = 'intro password: "firstbodysecretvalue"'
+    body_b = "passphrase: |\n  secondlinealpha\n  secondlinebeta"
+    excerpt_text = (
+        'intro password: "firstbodysec\n'
+        '2026-01-01T00:00:02Z Caleb:\n'
+        'passphrase: |\n'
+        '  secondlinealpha\n'
+        '  secondlinebeta'
+    )
+
+    response = RecallResponse(
+        intent="search",
+        query="intro",
+        evidence=[
+            RecallEvidence(
+                memory_id="art-1",
+                source_id="chat",
+                heading="Thread",
+                text=excerpt_text,
+                evidence_class="raw",
+            )
+        ],
+        citations=[
+            RecallCitation(
+                memory_id="art-1",
+                path="artifact://message/art-1",
+                title="Thread",
+            )
+        ],
+    )
+
+    def _forbid_dump(*args, **kwargs):
+        raise AssertionError("RecallMasker.apply must not call model_dump_json")
+
+    monkeypatch.setattr(RecallResponse, "model_dump_json", _forbid_dump)
+
+    span_calls: list[str] = []
+    real_secret_spans = masking.secret_spans
+
+    def _counting_spans(text: str):
+        span_calls.append(text)
+        return real_secret_spans(text)
+
+    with patch.object(masking, "secret_spans", side_effect=_counting_spans):
+        changed = RecallMasker(
+            response,
+            sources=lambda ids: {"art-1": ("Thread", "artifact://message/art-1", body_a, body_b)},
+        ).apply()
+
+    assert changed is True
+    assert "firstbodysec" not in response.evidence[0].text
+    assert "secondlinealpha" not in response.evidence[0].text
+    assert "secondlinebeta" not in response.evidence[0].text
+    assert "[REDACTED_SECRET]" in response.evidence[0].text
+    # Each unique source body was scanned at most once (cached across _learn and excerpt_masker).
+    assert span_calls.count(body_a) == 1
+    assert span_calls.count(body_b) == 1
+    assert span_calls.count("Thread") == 1
+
+
+def test_recall_masker_returns_false_when_clean_and_true_when_already_redacted() -> None:
+    from ai_memory_mcp.models import RecallEvidence, RecallResponse
+    from ai_memory_mcp.recall_masking import RecallMasker
+
+    clean = RecallResponse(
+        intent="search",
+        query="hello",
+        evidence=[
+            RecallEvidence(
+                memory_id="m1",
+                source_id="notes",
+                heading="Hello",
+                text="Just a plain note.",
+            )
+        ],
+    )
+    assert RecallMasker(clean).apply() is False
+
+    pre_redacted = RecallResponse(
+        intent="search",
+        query="hello",
+        evidence=[
+            RecallEvidence(
+                memory_id="m1",
+                source_id="notes",
+                heading="Hello",
+                text="Already masked [REDACTED_SECRET].",
+            )
+        ],
+    )
+    assert RecallMasker(pre_redacted).apply() is True
+
+
+@pytest.mark.parametrize(
+    ("secret_value",),
+    (
+        ("Schl\u00fcssel7" + "Zq91",),
+        ('Wal"rus7Tan' + "Zq91",),
+        ("Wal\\rus7Tan" + "Zq91",),
+        ('ab"cd99',),
+        ("ab\\cd99",),
+    ),
+)
+def test_payload_sources_masks_non_ascii_quote_and_backslash_values(
+    secret_value: str,
+) -> None:
+    from ai_memory_mcp.recall_masking import note_masker, payload_sources
+
+    for payload in (
+        {"password": secret_value},
+        {"note": f"password: {secret_value}"},
+        {"auth": {"password": secret_value, "copy": secret_value}},
+    ):
+        mask = note_masker(*payload_sources(payload))
+        masked = mask(payload)
+        rendered = json.dumps(masked, ensure_ascii=False)
+        assert secret_value not in rendered
+        assert "[REDACTED_SECRET]" in rendered
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "keep"),
+    (
+        ("Signature: parse_note(path)", "call parse_note(path) in heron", "parse_note(path)"),
+        ("cookies: third-party", "heron blocks third-party trackers", "third-party"),
+        (
+            "repo https://nora.nair" + "@" + "bitbucket.example/heron/x.git",
+            "heron review by nora.nair today",
+            "nora.nair",
+        ),
+        ("signature: 2026-12-01", "heron release is 2026-12-01", "2026-12-01"),
+    ),
+)
+def test_ordinary_values_after_strict_keys_and_url_users_stay_visible_in_recall_response(
+    first: str, second: str, keep: str
+) -> None:
+    from ai_memory_mcp.models import RecallEvidence, RecallResponse
+    from ai_memory_mcp.recall_masking import RecallMasker
+
+    response = RecallResponse(
+        intent="search",
+        query="heron",
+        evidence=[
+            RecallEvidence(
+                memory_id="art-1",
+                source_id="chat",
+                heading="Thread",
+                text=f"{first}\n{second}",
+                evidence_class="raw",
+            )
+        ],
+    )
+    changed = RecallMasker(
+        response,
+        sources=lambda ids: {"art-1": ("Thread", "artifact://message/art-1", first, second)},
+    ).apply()
+    assert changed is False
+    assert keep in response.evidence[0].text
+    assert "[REDACTED_" not in response.evidence[0].text

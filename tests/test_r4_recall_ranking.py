@@ -954,3 +954,222 @@ def test_expand_context_preserves_same_heading_continuation_when_prior_section_e
     res = service.recall("step0210 step0212 step0214", limit=1)
     assert len(res.evidence) == 1
     assert "SPLIT_ANSWER_MARKER_END" in res.evidence[0].text
+
+
+def test_lazy_graph_eligibility_blocks_revoked_chain_and_preserves_scope_and_case(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    vault = settings.memory_root
+    # Chain A -> B -> C with distinct scopes so A and C are only connected via B.
+    _write_note(
+        vault,
+        "MixedCase/NoteA.md",
+        memory_id="mem-a",
+        title="Alpha MixedCase Note",
+        body="Alpha anchor note.",
+        extra=[
+            "related:",
+            "  - mem-b",
+            "scope_kind: project",
+            "scope_id: alpha-only",
+        ],
+    )
+    note_b = _write_note(
+        vault,
+        "MixedCase/NoteB.md",
+        memory_id="mem-b",
+        title="Middle MixedCase Note",
+        body="Middle bridge note.",
+        extra=[
+            "related:",
+            "  - mem-c",
+            "scope_kind: project",
+            "scope_id: beta-only",
+        ],
+    )
+    _write_note(
+        vault,
+        "MixedCase/NoteC.md",
+        memory_id="mem-c",
+        title="Gamma MixedCase Note",
+        body="Confidential tail marker QUARTZ-TAIL.",
+        extra=["scope_kind: project", "scope_id: gamma-only"],
+    )
+    # Separate pair sharing a scope node to confirm empty-path scope nodes still connect.
+    _write_note(
+        vault,
+        "Shared/LeftNote.md",
+        memory_id="mem-left",
+        title="Left Scoped Note",
+        body="Scoped left note.",
+        extra=["scope_kind: project", "scope_id: shared-hub"],
+    )
+    _write_note(
+        vault,
+        "Shared/RightNote.md",
+        memory_id="mem-right",
+        title="Right Scoped Note",
+        body="Scoped right note.",
+        extra=["scope_kind: project", "scope_id: shared-hub"],
+    )
+    service = MemoryService(settings)
+    assert service.sync().ok
+
+    source_roots = {
+        source.source_id: source.root for source in settings.memory_sources
+    }
+    seen_paths: list[str] = []
+
+    def tracking_filter(raw: str) -> bool:
+        seen_paths.append(raw)
+        return MemoryService._check_markdown_path_eligible(raw, source_roots)
+
+    # Baseline before revocation: path A -> B -> C exists and preserves original case.
+    before = service.engine.path("mem-a", "mem-c", path_filter=tracking_filter)
+    assert before["found"] is True
+    assert "core/MixedCase/NoteA.md" in seen_paths
+    assert "core/MixedCase/NoteB.md" in seen_paths
+    assert "core/MixedCase/NoteC.md" in seen_paths
+
+    def _assert_revoked_blocked() -> None:
+        res = service.recall("mem-a")
+        assert res.evidence and res.evidence[0].memory_id == "mem-a"
+        dumped = res.model_dump_json()
+        assert "NoteB" not in dumped
+        assert "NoteC" not in dumped
+        assert "Middle MixedCase Note" not in dumped
+        assert "Gamma MixedCase Note" not in dumped
+        assert "mem-b" not in dumped
+        assert "mem-c" not in dumped
+
+        path_ac = service.engine.path("mem-a", "mem-c", path_filter=tracking_filter)
+        assert path_ac["found"] is False
+        assert path_ac.get("path", []) == []
+
+        path_ab = service.engine.path("mem-a", "mem-b", path_filter=tracking_filter)
+        assert path_ab == {"found": False, "missing": ["mem-b"]}
+
+        # Scope node still bridges eligible notes in the shared scope.
+        path_shared = service.engine.path(
+            "mem-left", "mem-right", path_filter=tracking_filter
+        )
+        assert path_shared["found"] is True
+        assert any(step["target_path"] == "" for step in path_shared["path"])
+
+    # 1. Revoke B by moving into Restricted/ post-sync.
+    restricted = vault / "Restricted"
+    restricted.mkdir()
+    restricted_b = restricted / "NoteB.md"
+    note_b.rename(restricted_b)
+    _assert_revoked_blocked()
+
+    # 2. Revoke B by replacing with a symlink post-sync.
+    outside_b = tmp_path / "outside_b.md"
+    restricted_b.rename(outside_b)
+    note_b.symlink_to(outside_b)
+    _assert_revoked_blocked()
+
+    # 3. Revoke B by chmod 000 post-sync.
+    note_b.unlink()
+    outside_b.rename(note_b)
+    note_b.chmod(0o000)
+    try:
+        _assert_revoked_blocked()
+    finally:
+        note_b.chmod(0o644)
+
+
+def test_lazy_graph_eligibility_bounds_check_count_in_large_scope(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    vault = settings.memory_root
+    _write_note(
+        vault,
+        "Hub/Anchor.md",
+        memory_id="mem-anchor",
+        title="Anchor Beacon",
+        body="Anchor beacon unique marker HELIOS-771.",
+        extra=["scope_kind: project", "scope_id: big-scope"],
+    )
+    for idx in range(210):
+        _write_note(
+            vault,
+            f"Hub/Note_{idx:03d}.md",
+            memory_id=f"mem-n-{idx:03d}",
+            title=f"Routine Note {idx:03d}",
+            body=f"Routine filler entry {idx:03d} in the shared project.",
+            extra=["scope_kind: project", "scope_id: big-scope"],
+        )
+    service = MemoryService(settings)
+    assert service.sync().ok
+
+    real_check = MemoryService._check_markdown_path_eligible
+    calls: list[str] = []
+
+    def counted_check(indexed_path: str, source_roots: dict[str, Path]) -> bool:
+        calls.append(indexed_path)
+        return real_check(indexed_path, source_roots)
+
+    source_roots = {
+        source.source_id: source.root for source in settings.memory_sources
+    }
+
+    def filter_fn(raw: str) -> bool:
+        return counted_check(raw, source_roots)
+
+    # Direct engine.neighbors() with tight limits (as service.py passes for ranked/exact).
+    calls.clear()
+    pkt_one = service.engine.neighbors(
+        "mem-anchor", depth=2, limit=1, path_filter=filter_fn
+    )
+    assert pkt_one["found"] is True
+    assert len(pkt_one["graph_neighbors"]) == 1
+    assert len(calls) <= 2
+    assert len(calls) <= 5
+
+    calls.clear()
+    pkt_six = service.engine.neighbors(
+        "mem-anchor", depth=2, limit=6, path_filter=filter_fn
+    )
+    assert pkt_six["found"] is True
+    assert len(pkt_six["graph_neighbors"]) == 6
+    assert len(calls) <= 8
+    assert len(calls) <= 10
+
+    # Exact recall on a 211-note scope must not scan the vault.
+    calls.clear()
+    with patch.object(
+        MemoryService, "_check_markdown_path_eligible", staticmethod(counted_check)
+    ):
+        exact = service.recall("mem-anchor")
+    assert exact.intent == "exact"
+    assert exact.evidence and exact.evidence[0].memory_id == "mem-anchor"
+    # Default neighbors(limit=20) checks at most ~20 paths; service.py tightens to limit=6 (<=10).
+    assert len(calls) <= 25
+
+    # Ranked recall: count calls inside engine.neighbors() specifically, and confirm
+    # total checks stay far below the 211-note vault size.
+    neighbor_calls: list[str] = []
+    real_neighbors = RetrievalEngine.neighbors
+
+    def wrapped_neighbors(self_engine, *args, **kwargs):
+        before = len(calls)
+        try:
+            return real_neighbors(self_engine, *args, **kwargs)
+        finally:
+            neighbor_calls.extend(calls[before:])
+
+    calls.clear()
+    with (
+        patch.object(
+            MemoryService, "_check_markdown_path_eligible", staticmethod(counted_check)
+        ),
+        patch.object(RetrievalEngine, "neighbors", wrapped_neighbors),
+    ):
+        ranked = service.recall("HELIOS-771 beacon", limit=5)
+    assert ranked.evidence and ranked.evidence[0].memory_id == "mem-anchor"
+    # Default neighbors(limit=20) checks at most ~20 paths; service.py tightens to limit=1 (<=5).
+    assert len(neighbor_calls) <= 25
+    assert len(calls) < 80

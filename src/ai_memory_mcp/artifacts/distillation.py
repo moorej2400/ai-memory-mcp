@@ -114,6 +114,7 @@ def _list_pending_distillations(
         "a.entity IN ('meeting', 'conversation')",
         "a.deleted_at IS NULL",
         "a.redacted_at IS NULL",
+        "a.last_event_id != ''",
         active_ancestor_predicate("a"),
     ]
     parameters: list[Any] = []
@@ -452,6 +453,7 @@ def _current_state(
         JOIN distillation_state AS d USING(artifact_id)
         WHERE a.artifact_id = ? AND a.entity = ?
           AND a.deleted_at IS NULL AND a.redacted_at IS NULL
+          AND a.last_event_id != ''
           AND {active_ancestor_predicate("a")}
         """,
         (artifact_id, entity),

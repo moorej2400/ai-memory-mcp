@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 GRAPH_SNAPSHOT_FORMAT = "ai-memory-graph@1"
@@ -144,29 +144,32 @@ class MemoryGraph:
     def _node_allowed(
         self,
         node_id: str,
-        allowed_paths: frozenset[str] | None,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> bool:
-        if allowed_paths is None:
+        if path_filter is None:
             return True
-        source = self._path_key(self.nodes[node_id].get("source_file"))
+        raw = str(self.nodes[node_id].get("source_file") or "")
         # Scope nodes contain no source document. They can connect allowed
         # documents, but a disallowed document can never become an intermediate.
-        return not source or source in allowed_paths
+        if not raw:
+            return True
+        return path_filter(raw)
 
     def direct_note_neighbors(
         self,
         path: str,
         *,
-        allowed_paths: set[str] | frozenset[str] | None = None,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> list[dict[str, Any]]:
         """Return 1-hop note-to-note neighbors linked by declared-related or body-link."""
         self._load()
-        allowed = (
-            frozenset(self._path_key(item) for item in allowed_paths)
-            if allowed_paths is not None
-            else None
-        )
-        starts = self.source_nodes.get(self._path_key(path), set())
+        starts = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(path), set())
+            if self._node_allowed(node_id, path_filter)
+        }
+        if not starts:
+            return []
         seen: set[str] = set()
         results: list[dict[str, Any]] = []
         for node_id in starts:
@@ -174,7 +177,9 @@ class MemoryGraph:
                 relation = str(edge.get("relation") or "")
                 if relation not in {"declared-related", "body-link"}:
                     continue
-                if neighbor_id in starts or not self._node_allowed(neighbor_id, allowed):
+                if neighbor_id in starts or not self._node_allowed(
+                    neighbor_id, path_filter
+                ):
                     continue
                 node = self.nodes[neighbor_id]
                 neighbor_path = self._source_path(node.get("source_file"))
@@ -202,15 +207,16 @@ class MemoryGraph:
         depth: int = 1,
         limit: int = 20,
         *,
-        allowed_paths: set[str] | frozenset[str] | None = None,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> list[dict[str, Any]]:
         self._load()
-        allowed = (
-            frozenset(self._path_key(item) for item in allowed_paths)
-            if allowed_paths is not None
-            else None
-        )
-        starts = self.source_nodes.get(self._path_key(path), set())
+        starts = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(path), set())
+            if self._node_allowed(node_id, path_filter)
+        }
+        if not starts:
+            return []
         queue = deque((node_id, 0) for node_id in starts)
         visited = set(starts)
         results: list[dict[str, Any]] = []
@@ -219,9 +225,11 @@ class MemoryGraph:
             if distance >= depth:
                 continue
             for neighbor_id, edge in self.adjacency.get(node_id, []):
+                if len(results) >= limit:
+                    break
                 if (
                     neighbor_id in visited
-                    or not self._node_allowed(neighbor_id, allowed)
+                    or not self._node_allowed(neighbor_id, path_filter)
                 ):
                     continue
                 visited.add(neighbor_id)
@@ -245,16 +253,19 @@ class MemoryGraph:
         target_path: str,
         max_depth: int = 6,
         *,
-        allowed_paths: set[str] | frozenset[str] | None = None,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> list[dict[str, Any]]:
         self._load()
-        allowed = (
-            frozenset(self._path_key(item) for item in allowed_paths)
-            if allowed_paths is not None
-            else None
-        )
-        starts = self.source_nodes.get(self._path_key(source_path), set())
-        targets = self.source_nodes.get(self._path_key(target_path), set())
+        starts = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(source_path), set())
+            if self._node_allowed(node_id, path_filter)
+        }
+        targets = {
+            node_id
+            for node_id in self.source_nodes.get(self._path_key(target_path), set())
+            if self._node_allowed(node_id, path_filter)
+        }
         if not starts or not targets:
             return []
         queue = deque(starts)
@@ -273,7 +284,7 @@ class MemoryGraph:
             for neighbor_id, edge in self.adjacency.get(node_id, []):
                 if (
                     neighbor_id in parents
-                    or not self._node_allowed(neighbor_id, allowed)
+                    or not self._node_allowed(neighbor_id, path_filter)
                 ):
                     continue
                 parents[neighbor_id] = (node_id, edge)

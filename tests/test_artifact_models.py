@@ -64,3 +64,37 @@ def test_event_forbids_unknown_fields() -> None:
                 "unknown": "value",
             }
         )
+
+
+def test_long_title_author_and_alias_are_accepted() -> None:
+    event = ArtifactEvent.model_validate(
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "message",
+            "operation": "upsert",
+            "external_id": "message-long",
+            "payload": {
+                "title": "T" * 3000,
+                "text": "Body",
+                "author": {"name": "A" * 1000},
+                "aliases": [{"kind": "url", "value": "https://example.invalid/" + "x" * 5000}],
+            },
+        }
+    )
+    assert len(event.payload.title or "") == 3000  # type: ignore[union-attr]
+
+
+def test_source_sequence_rejects_above_signed_int64() -> None:
+    with pytest.raises(ValidationError, match="source_sequence"):
+        ArtifactEvent.model_validate(
+            {
+                "schema": "ai-memory/artifact-event@1",
+                "record": "event",
+                "entity": "message",
+                "operation": "upsert",
+                "external_id": "message-huge-seq",
+                "source_sequence": 2**63,
+                "payload": {"text": "Body"},
+            }
+        )

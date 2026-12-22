@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import heapq
 import json
@@ -280,7 +281,8 @@ def _observed_bounds(settings: Settings) -> tuple[str, str]:
         row = connection.execute(
             "SELECT min(occurred_at), max(occurred_at) FROM artifacts "
             "WHERE entity IN ('message', 'transcript', 'transcript-cue') "
-            "AND deleted_at IS NULL AND redacted_at IS NULL"
+            "AND deleted_at IS NULL AND redacted_at IS NULL "
+            "AND last_event_id != ''"
         ).fetchone()
     return str(row[0] or ""), str(row[1] or "")
 
@@ -437,6 +439,7 @@ def _conversations_with_stale_children(
             has_active_child = connection.execute(
                 "SELECT 1 FROM artifacts WHERE parent_artifact_id = ? "
                 "AND deleted_at IS NULL AND redacted_at IS NULL "
+                "AND last_event_id != '' "
                 "AND entity IN ('message', 'transcript-cue', 'transcript') LIMIT 1",
                 (conversation_id,),
             ).fetchone()
@@ -689,6 +692,7 @@ def _load_records(
                          AND attachment.entity = 'attachment'
                          AND attachment.deleted_at IS NULL
                          AND attachment.redacted_at IS NULL
+                         AND attachment.last_event_id != ''
                    ) AS has_attachment_child
             FROM artifacts AS child
             JOIN artifacts AS parent
@@ -703,10 +707,12 @@ def _load_records(
                               AND cue.entity = 'transcript-cue'
                               AND cue.deleted_at IS NULL
                               AND cue.redacted_at IS NULL
+                              AND cue.last_event_id != ''
                         )
                     )
                   )
               AND child.deleted_at IS NULL AND child.redacted_at IS NULL
+              AND child.last_event_id != ''
               AND parent.deleted_at IS NULL AND parent.redacted_at IS NULL
               AND {active_ancestor_predicate("child")}
               {parent_filter}
@@ -1749,6 +1755,7 @@ def search_artifact_vectors(
     index_path: Path | None = None,
     expected_change_counter: int | None = None,
     force_exact: bool = False,
+    canonical_connection: sqlite3.Connection | None = None,
 ) -> ArtifactVectorSearchResult:
     current = index_path or current_artifact_index_path(settings)
     if current is None:
@@ -1762,11 +1769,10 @@ def search_artifact_vectors(
     )
     if not settings.artifact_db.is_file():
         return ArtifactVectorSearchResult(available=True, stale=True)
-    canonical_counter = (
-        expected_change_counter
-        if expected_change_counter is not None
-        else _canonical_change_counter(settings)
-    )
+    if expected_change_counter is not None:
+        canonical_counter = expected_change_counter
+    else:
+        canonical_counter = _canonical_change_counter(settings)
     if (
         int(metadata.get("artifact_change_counter", "-1"))
         != canonical_counter
@@ -1933,99 +1939,163 @@ def search_artifact_vectors(
     else:
         scored = prescored
     hits: list[ArtifactSearchHit] = []
+    target_hits = max(1, min(limit, 100))
+    row_cache: dict[str, sqlite3.Row | None] = {}
     parent_entity_cache: dict[str, str | None] = {}
-    with connect_artifact_db(settings.artifact_db, read_only=True) as canonical:
-        for score, row in scored:
-            if score <= 0 or len(hits) >= max(1, min(limit, 100)):
-                continue
-            dependency_uris = tuple(json.loads(str(row["dependencies_json"])))
-            dependency_ids = [parse_artifact_uri(value)[1] for value in dependency_uris]
-            placeholders = ", ".join("?" for _ in dependency_ids)
-            current_rows = (
-                canonical.execute(
-                    "SELECT * FROM artifacts WHERE artifact_id IN ("
-                    + placeholders
-                    + ") AND deleted_at IS NULL AND redacted_at IS NULL AND "
-                    + active_ancestor_predicate("artifacts"),
-                    dependency_ids,
-                ).fetchall()
-                if dependency_ids
-                else []
+    active_rows_sql = (
+        "SELECT a.artifact_id, a.last_event_id, a.text_content, a.author_name, "
+        "a.occurred_at, a.parent_artifact_id, p.entity AS parent_entity "
+        "FROM artifacts AS a "
+        "LEFT JOIN artifacts AS p ON p.artifact_id = a.parent_artifact_id "
+        "AND p.last_event_id != '' "
+        "WHERE a.artifact_id IN ({ids}) "
+        "AND a.deleted_at IS NULL "
+        "AND a.redacted_at IS NULL "
+        "AND a.last_event_id != '' AND "
+        + active_ancestor_predicate("a")
+    )
+    canonical_context = (
+        contextlib.nullcontext(canonical_connection)
+        if canonical_connection is not None
+        else connect_artifact_db(settings.artifact_db, read_only=True)
+    )
+    with canonical_context as canonical:
+        offset = 0
+        scored_len = len(scored)
+        while offset < scored_len and len(hits) < target_hits:
+            chunk_size = (
+                target_hits
+                if offset == 0
+                else max(target_hits - len(hits), 16)
             )
-            current_by_id = {
-                str(current_row["artifact_id"]): current_row
-                for current_row in current_rows
-            }
-            if len(current_by_id) != len(dependency_ids):
-                continue
-            current_digest = hashlib.sha256(
-                "\n".join(
-                    f"{artifact_id}:{current_by_id[artifact_id]['last_event_id']}:"
-                    f"{hashlib.sha256(str(current_by_id[artifact_id]['text_content']).encode('utf-8')).hexdigest()}"
-                    for artifact_id in dependency_ids
-                ).encode("utf-8")
-            ).hexdigest()
-            if current_digest != str(row["dependency_digest"]):
-                continue
-            anchor_uri = str(row["anchor_artifact_uri"])
-            entity, artifact_id = parse_artifact_uri(anchor_uri)
-            anchor = current_by_id.get(artifact_id)
-            if anchor is None:
-                continue
-            source_text = str(anchor["text_content"])
-            if str(row["representation_kind"]) in {"base", "context"}:
-                segment_start = min(int(row["segment_start"]), len(source_text))
-                segment_end = min(int(row["segment_end"]), len(source_text))
-                excerpt = source_text[segment_start:segment_end]
-            else:
-                excerpt, segment_start, segment_end = _bounded_search_span(
-                    source_text, query
+            chunk: list[tuple[float, sqlite3.Row, list[str]]] = []
+            needed_ids: set[str] = set()
+            stop_scoring = False
+            chunk_end = min(scored_len, offset + chunk_size)
+            for score, row in scored[offset:chunk_end]:
+                if score <= 0:
+                    stop_scoring = True
+                    break
+                dependency_uris = tuple(json.loads(str(row["dependencies_json"])))
+                dependency_ids = [
+                    parse_artifact_uri(value)[1] for value in dependency_uris
+                ]
+                chunk.append((score, row, dependency_ids))
+                for dep_id in dependency_ids:
+                    if dep_id not in row_cache:
+                        needed_ids.add(dep_id)
+            offset = chunk_end
+            if needed_ids:
+                for dep_id in needed_ids:
+                    row_cache[dep_id] = None
+                for current_row in _rows_for_ids(
+                    canonical, active_rows_sql, needed_ids
+                ):
+                    row_cache[str(current_row["artifact_id"])] = current_row
+            validated: list[
+                tuple[float, sqlite3.Row, sqlite3.Row, str, str, str]
+            ] = []
+            fallback_parent_ids: set[str] = set()
+            remaining = target_hits - len(hits)
+            for score, row, dependency_ids in chunk:
+                if len(validated) >= remaining:
+                    break
+                if not dependency_ids or len(set(dependency_ids)) != len(dependency_ids):
+                    continue
+                if any(row_cache.get(dep_id) is None for dep_id in dependency_ids):
+                    continue
+                current_digest = hashlib.sha256(
+                    "\n".join(
+                        f"{dep_id}:{row_cache[dep_id]['last_event_id']}:"
+                        f"{hashlib.sha256(str(row_cache[dep_id]['text_content']).encode('utf-8')).hexdigest()}"
+                        for dep_id in dependency_ids
+                    ).encode("utf-8")
+                ).hexdigest()
+                if current_digest != str(row["dependency_digest"]):
+                    continue
+                anchor_uri = str(row["anchor_artifact_uri"])
+                entity, artifact_id = parse_artifact_uri(anchor_uri)
+                if artifact_id not in dependency_ids:
+                    continue
+                anchor = row_cache.get(artifact_id)
+                if anchor is None:
+                    continue
+                validated.append(
+                    (score, row, anchor, anchor_uri, entity, artifact_id)
                 )
-            parent_id = str(
-                anchor["parent_artifact_id"] or row["parent_artifact_id"] or ""
-            )
-            parent_uri: str | None = None
-            if parent_id:
-                if parent_id not in parent_entity_cache:
-                    parent_row = canonical.execute(
-                        "SELECT entity FROM artifacts WHERE artifact_id = ?",
-                        (parent_id,),
-                    ).fetchone()
-                    parent_entity_cache[parent_id] = (
-                        str(parent_row["entity"])
-                        if parent_row is not None
-                        else None
+                if not anchor["parent_artifact_id"] and row["parent_artifact_id"]:
+                    fallback_parent_id = str(row["parent_artifact_id"])
+                    if fallback_parent_id not in parent_entity_cache:
+                        fallback_parent_ids.add(fallback_parent_id)
+            if fallback_parent_ids:
+                for pid in fallback_parent_ids:
+                    parent_entity_cache[pid] = None
+                for parent_row in _rows_for_ids(
+                    canonical,
+                    "SELECT artifact_id, entity FROM artifacts "
+                    "WHERE artifact_id IN ({ids}) "
+                    "AND deleted_at IS NULL AND redacted_at IS NULL "
+                    "AND last_event_id != ''",
+                    fallback_parent_ids,
+                ):
+                    parent_entity_cache[str(parent_row["artifact_id"])] = str(
+                        parent_row["entity"]
                     )
-                parent_entity = parent_entity_cache[parent_id]
-                if parent_entity:
-                    parent_uri = artifact_uri(parent_entity, parent_id)
-            hits.append(
-                ArtifactSearchHit(
-                    artifact_id=artifact_id,
-                    artifact_uri=anchor_uri,
-                    entity=entity,
-                    source=str(row["source"]),
-                    source_instance=str(row["source_instance"]),
-                    title=str(row["parent_title"]),
-                    text=excerpt,
-                    author_name=str(anchor["author_name"]),
-                    occurred_at=anchor["occurred_at"],
-                    score=score,
-                    evidence_class="burst",
-                    segment_id=str(row["burst_id"]),
-                    segment_start=segment_start,
-                    segment_end=segment_end,
-                    anchor_artifact_uri=anchor_uri,
-                    parent_artifact_uri=parent_uri,
-                    meeting_artifact_uri=(
-                        str(row["meeting_artifact_uri"])
-                        if row["meeting_artifact_uri"] else None
-                    ),
-                    continuation=bool(
-                        segment_start > 0 or segment_end < len(source_text)
-                    ),
+            for score, row, anchor, anchor_uri, entity, artifact_id in validated:
+                source_text = str(anchor["text_content"])
+                if str(row["representation_kind"]) in {"base", "context"}:
+                    segment_start = min(int(row["segment_start"]), len(source_text))
+                    segment_end = min(int(row["segment_end"]), len(source_text))
+                    excerpt = source_text[segment_start:segment_end]
+                else:
+                    excerpt, segment_start, segment_end = _bounded_search_span(
+                        source_text, query
+                    )
+                anchor_parent_id = str(anchor["parent_artifact_id"] or "")
+                parent_uri: str | None = None
+                if anchor_parent_id:
+                    parent_entity = anchor["parent_entity"]
+                    if parent_entity:
+                        parent_uri = artifact_uri(
+                            str(parent_entity), anchor_parent_id
+                        )
+                elif row["parent_artifact_id"]:
+                    fallback_parent_id = str(row["parent_artifact_id"])
+                    parent_entity = parent_entity_cache.get(fallback_parent_id)
+                    if parent_entity:
+                        parent_uri = artifact_uri(
+                            parent_entity, fallback_parent_id
+                        )
+                hits.append(
+                    ArtifactSearchHit(
+                        artifact_id=artifact_id,
+                        artifact_uri=anchor_uri,
+                        entity=entity,
+                        source=str(row["source"]),
+                        source_instance=str(row["source_instance"]),
+                        title=str(row["parent_title"]),
+                        text=excerpt,
+                        author_name=str(anchor["author_name"]),
+                        occurred_at=anchor["occurred_at"],
+                        score=score,
+                        evidence_class="burst",
+                        segment_id=str(row["burst_id"]),
+                        segment_start=segment_start,
+                        segment_end=segment_end,
+                        anchor_artifact_uri=anchor_uri,
+                        parent_artifact_uri=parent_uri,
+                        meeting_artifact_uri=(
+                            str(row["meeting_artifact_uri"])
+                            if row["meeting_artifact_uri"]
+                            else None
+                        ),
+                        continuation=bool(
+                            segment_start > 0 or segment_end < len(source_text)
+                        ),
+                    )
                 )
-            )
+            if stop_scoring:
+                break
     return ArtifactVectorSearchResult(
         hits=hits,
         available=True,

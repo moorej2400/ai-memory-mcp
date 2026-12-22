@@ -5,6 +5,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import create_model
@@ -1171,3 +1172,467 @@ def test_query_uses_recorded_provider_after_configuration_change(artifact_settin
     result = search_artifact_vectors(changed, "deployment credential rotation", ArtifactScope(), 8)
     assert result.hits
     assert not result.stale
+
+
+def _update_vector_index_bursts(
+    index_path: Path, sql: str, params: tuple[object, ...] = ()
+) -> None:
+    segment_names = vector_index_module.artifact_segment_names(index_path)
+    if not segment_names:
+        with sqlite3.connect(index_path) as connection:
+            connection.execute(sql, params)
+            connection.commit()
+        return
+    for name in segment_names:
+        seg_path = index_path.parent / name
+        with sqlite3.connect(seg_path) as connection:
+            connection.execute(sql, params)
+            connection.commit()
+        stat = seg_path.stat()
+        sha256 = vector_index_module._segment_full_sha256(seg_path)
+        sample = vector_index_module._segment_sample_sha256(seg_path, stat.st_size)
+        with sqlite3.connect(index_path) as manifest:
+            manifest.execute(
+                "UPDATE vector_segments SET bytes = ?, sha256 = ?, mtime_ns = ?, sample_sha256 = ? "
+                "WHERE path = ?",
+                (stat.st_size, sha256, stat.st_mtime_ns, sample, name),
+            )
+            manifest.commit()
+
+
+def test_batched_validation_enforces_privacy_and_parent_uri_without_rebuild(
+    artifact_settings: Settings,
+) -> None:
+    events = [
+        _event("conversation", "conv-active", "Active chat", "2026-01-02T10:00:00Z"),
+        _event("conversation", "conv-redacted-1hop", "One hop chat", "2026-01-02T10:00:00Z"),
+        _event("conversation", "conv-grandparent", "Grandparent chat", "2026-01-02T10:00:00Z"),
+        _event(
+            "conversation",
+            "conv-parent-2hop",
+            "Middle thread",
+            "2026-01-02T10:00:30Z",
+            parent=("conversation", "conv-grandparent"),
+        ),
+        _event(
+            "message",
+            "msg-active",
+            "Quartz telemetry pipeline calibration note stays active.",
+            "2026-01-02T10:01:00Z",
+            parent=("conversation", "conv-active"),
+        ),
+        _event(
+            "message",
+            "msg-2hop",
+            "Quartz telemetry pipeline calibration note under redacted grandparent.",
+            "2026-01-02T10:01:10Z",
+            parent=("conversation", "conv-parent-2hop"),
+        ),
+        _event(
+            "message",
+            "msg-1hop",
+            "Quartz telemetry pipeline calibration note under redacted parent.",
+            "2026-01-02T10:01:20Z",
+            parent=("conversation", "conv-redacted-1hop"),
+        ),
+        _event(
+            "message",
+            "msg-deleted",
+            "Quartz telemetry pipeline calibration note deleted later.",
+            "2026-01-02T10:01:30Z",
+            parent=("conversation", "conv-active"),
+        ),
+        _event(
+            "message",
+            "msg-edited",
+            "Quartz telemetry pipeline calibration note edited later.",
+            "2026-01-02T10:01:40Z",
+            parent=("conversation", "conv-active"),
+        ),
+        _event(
+            "message",
+            "msg-empty-deps",
+            "Quartz telemetry pipeline calibration note empty dependencies.",
+            "2026-01-02T10:01:50Z",
+            parent=("conversation", "conv-active"),
+        ),
+        _event(
+            "message",
+            "msg-dup-deps",
+            "Quartz telemetry pipeline calibration note duplicate dependencies.",
+            "2026-01-02T10:02:00Z",
+            parent=("conversation", "conv-active"),
+        ),
+        _event("conversation", "conv-ctx", "Context chat", "2026-01-02T10:00:00Z"),
+        _event(
+            "message",
+            "ctx-question",
+            "Where is the quartz telemetry pipeline calibration guide?",
+            "2026-01-02T10:05:00Z",
+            parent=("conversation", "conv-ctx"),
+        ),
+        ArtifactEvent.model_validate(
+            {
+                "schema": "ai-memory/artifact-event@1",
+                "record": "event",
+                "entity": "message",
+                "operation": "upsert",
+                "external_id": "ctx-reply",
+                "parent": {"entity": "conversation", "external_id": "conv-ctx"},
+                "source_updated_at": "2026-01-02T10:05:30Z",
+                "payload": {
+                    "text": "Check the calibration guide here.",
+                    "occurred_at": "2026-01-02T10:05:30Z",
+                    "author": {"id": "actor-b", "name": "Actor B"},
+                    "links": [
+                        {
+                            "relation": "reply-to",
+                            "target": {
+                                "entity": "message",
+                                "external_id": "ctx-question",
+                            },
+                        }
+                    ],
+                },
+            }
+        ),
+    ]
+    ArtifactStore(artifact_settings).apply_batch(_batch("privacy-batch-1", events))
+    build_result = build_artifact_vector_index(artifact_settings)
+    index_path = current_artifact_index_path(artifact_settings)
+    assert index_path is not None
+    pinned_counter = build_result.change_counter
+
+    def _id(entity: str, ext: str) -> str:
+        return artifact_id("chat-source", "workspace", entity, ext)
+
+    def _uri(entity: str, ext: str) -> str:
+        return artifact_uri(entity, _id(entity, ext))
+
+    # Corrupt dependencies_json on two specific bursts to test empty and duplicate guards.
+    _update_vector_index_bursts(
+        index_path,
+        "UPDATE bursts SET dependencies_json = '[]' WHERE anchor_artifact_uri = ?",
+        (_uri("message", "msg-empty-deps"),),
+    )
+    dup_uri = _uri("message", "msg-dup-deps")
+    _update_vector_index_bursts(
+        index_path,
+        "UPDATE bursts SET dependencies_json = ? WHERE anchor_artifact_uri = ?",
+        (json.dumps([dup_uri, dup_uri]), dup_uri),
+    )
+
+    # Mutate canonical DB directly without rebuilding the vector index.
+    with sqlite3.connect(artifact_settings.artifact_db) as canonical:
+        canonical.execute(
+            "UPDATE artifacts SET redacted_at = '2026-01-03T00:00:00Z' WHERE artifact_id = ?",
+            (_id("conversation", "conv-grandparent"),),
+        )
+        canonical.execute(
+            "UPDATE artifacts SET redacted_at = '2026-01-03T00:00:00Z' WHERE artifact_id = ?",
+            (_id("conversation", "conv-redacted-1hop"),),
+        )
+        canonical.execute(
+            "UPDATE artifacts SET redacted_at = '2026-01-03T00:00:00Z' WHERE artifact_id = ?",
+            (_id("message", "ctx-question"),),
+        )
+        canonical.execute(
+            "UPDATE artifacts SET deleted_at = '2026-01-03T00:00:00Z' WHERE artifact_id = ?",
+            (_id("message", "msg-deleted"),),
+        )
+        canonical.execute(
+            "UPDATE artifacts SET text_content = 'Edited text that breaks digest.' WHERE artifact_id = ?",
+            (_id("message", "msg-edited"),),
+        )
+        canonical.commit()
+
+    result = search_artifact_vectors(
+        artifact_settings,
+        "quartz telemetry pipeline calibration",
+        ArtifactScope(entities=("message",)),
+        limit=20,
+        expected_change_counter=pinned_counter,
+    )
+
+    returned_ids = {hit.artifact_id for hit in result.hits}
+    # Context burst for ctx-reply depends on redacted ctx-question and must be
+    # excluded; ctx-reply's own base burst (whose text doesn't contain the
+    # redacted question) may still match "calibration". Assert zero leaks for
+    # every redacted/deleted/edited/malformed artifact AND zero context hits
+    # referencing ctx-question.
+    leaked_ids = {
+        _id("message", "msg-2hop"),
+        _id("message", "msg-1hop"),
+        _id("message", "msg-deleted"),
+        _id("message", "msg-edited"),
+        _id("message", "msg-empty-deps"),
+        _id("message", "msg-dup-deps"),
+        _id("message", "ctx-question"),
+    }
+    assert not (returned_ids & leaked_ids)
+    assert _id("message", "msg-active") in returned_ids
+    # Verify ctx-reply's context representation (which depended on ctx-question)
+    # was dropped even if its independent base representation matched.
+    with vector_index_module._connect(index_path, read_only=True) as vec_conn:
+        ctx_reply_context_ids = {
+            str(r["burst_id"])
+            for r in vec_conn.execute(
+                "SELECT burst_id FROM bursts "
+                "WHERE anchor_artifact_uri = ? AND representation_kind = 'context'",
+                (_uri("message", "ctx-reply"),),
+            )
+        }
+    assert ctx_reply_context_ids
+    assert not ({hit.segment_id for hit in result.hits} & ctx_reply_context_ids)
+    active_hit = next(
+        hit for hit in result.hits if hit.artifact_id == _id("message", "msg-active")
+    )
+    assert active_hit.parent_artifact_uri == _uri("conversation", "conv-active")
+
+    # Also verify fallback parent_artifact_uri resolution when canonical anchor
+    # has NULL parent_artifact_id but burst row has parent_artifact_id, and
+    # that redacted fallback parents do not resolve to a URI.
+    with sqlite3.connect(artifact_settings.artifact_db) as canonical:
+        canonical.execute(
+            "UPDATE artifacts SET parent_artifact_id = NULL WHERE artifact_id = ?",
+            (_id("message", "msg-active"),),
+        )
+        canonical.commit()
+    fallback_result = search_artifact_vectors(
+        artifact_settings,
+        "quartz telemetry pipeline calibration",
+        ArtifactScope(entities=("message",)),
+        limit=20,
+        expected_change_counter=pinned_counter,
+    )
+    fallback_hit = next(
+        hit for hit in fallback_result.hits if hit.artifact_id == _id("message", "msg-active")
+    )
+    assert fallback_hit.parent_artifact_uri == _uri("conversation", "conv-active")
+
+    with sqlite3.connect(artifact_settings.artifact_db) as canonical:
+        canonical.execute(
+            "UPDATE artifacts SET redacted_at = '2026-01-03T00:00:00Z' WHERE artifact_id = ?",
+            (_id("conversation", "conv-active"),),
+        )
+        canonical.commit()
+    redacted_fallback_result = search_artifact_vectors(
+        artifact_settings,
+        "quartz telemetry pipeline calibration",
+        ArtifactScope(entities=("message",)),
+        limit=20,
+        expected_change_counter=pinned_counter,
+    )
+    redacted_fallback_hit = next(
+        hit
+        for hit in redacted_fallback_result.hits
+        if hit.artifact_id == _id("message", "msg-active")
+    )
+    assert redacted_fallback_hit.parent_artifact_uri is None
+
+
+def test_pinned_canonical_connection_remains_open_after_search(
+    artifact_settings: Settings,
+) -> None:
+    _populate(artifact_settings)
+    build_result = build_artifact_vector_index(artifact_settings)
+    with schema_module.connect_artifact_db(
+        artifact_settings.artifact_db, read_only=True
+    ) as pinned:
+        assert isinstance(pinned, schema_module.ClosingSQLiteConnection)
+        result = search_artifact_vectors(
+            artifact_settings,
+            "deployment credential rotation procedure",
+            ArtifactScope(entities=("message",)),
+            limit=10,
+            expected_change_counter=build_result.change_counter,
+            canonical_connection=pinned,
+        )
+        assert result.hits
+        # Connection must still be usable after search_artifact_vectors returns.
+        count = pinned.execute("SELECT count(*) FROM artifacts").fetchone()[0]
+        assert count >= 3
+
+
+def test_batched_validation_query_count_and_chunked_backfill(
+    artifact_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[ArtifactEvent] = []
+    for conv_idx in range(16):
+        conv_ext = f"conv-batch-{conv_idx}"
+        events.append(
+            _event(
+                "conversation",
+                conv_ext,
+                f"Batch conversation {conv_idx}",
+                f"2026-01-02T10:{conv_idx:02d}:00Z",
+            )
+        )
+        for msg_idx in range(4):
+            events.append(
+                _event(
+                    "message",
+                    f"msg-{conv_idx}-{msg_idx}",
+                    f"Cobalt telemetry calibration shard {conv_idx} entry {msg_idx} validated.",
+                    f"2026-01-02T11:{conv_idx:02d}:{msg_idx:02d}Z",
+                    parent=("conversation", conv_ext),
+                )
+            )
+    ArtifactStore(artifact_settings).apply_batch(_batch("scale-batch-1", events))
+    build_result = build_artifact_vector_index(artifact_settings)
+    pinned_counter = build_result.change_counter
+
+    def _trace_artifact_selects(conn: sqlite3.Connection) -> list[str]:
+        seen: list[str] = []
+
+        def _callback(statement: str) -> None:
+            normalized = " ".join(statement.split()).lower()
+            if normalized.startswith("select") and "from artifacts" in normalized:
+                seen.append(statement)
+
+        conn.set_trace_callback(_callback)
+        return seen
+
+    # 1) Single-chunk query with expected_change_counter: <= 1 SELECT on artifacts
+    # across 64 messages and 16 distinct parent conversations.
+    with schema_module.connect_artifact_db(
+        artifact_settings.artifact_db, read_only=True
+    ) as conn:
+        queries = _trace_artifact_selects(conn)
+        result = search_artifact_vectors(
+            artifact_settings,
+            "cobalt telemetry calibration validated",
+            ArtifactScope(entities=("message",)),
+            limit=64,
+            expected_change_counter=pinned_counter,
+            canonical_connection=conn,
+        )
+        conn.set_trace_callback(None)
+    assert len(result.hits) == 64
+    assert len(queries) == 1
+    assert all(hit.parent_artifact_uri for hit in result.hits)
+
+    # Without expected_change_counter, change_counter is read via _canonical_change_counter
+    # while the pinned connection still issues only 1 batched SELECT on artifacts.
+    with schema_module.connect_artifact_db(
+        artifact_settings.artifact_db, read_only=True
+    ) as conn:
+        all_selects: list[str] = []
+        conn.set_trace_callback(
+            lambda s: all_selects.append(s)
+            if s.lstrip().lower().startswith("select")
+            else None
+        )
+        result_no_counter = search_artifact_vectors(
+            artifact_settings,
+            "cobalt telemetry calibration validated",
+            ArtifactScope(entities=("message",)),
+            limit=64,
+            canonical_connection=conn,
+        )
+        conn.set_trace_callback(None)
+    assert len(result_no_counter.hits) == 64
+    assert len(all_selects) == 1
+
+    # 2) Multi-chunk backfill: force scored list longer than target_hits by
+    # taking the ANN/un-prescored path and redacting the first chunk's candidates.
+    index_path = current_artifact_index_path(artifact_settings)
+    assert index_path is not None
+    with vector_index_module._connect(index_path, read_only=True) as vec_conn:
+        all_burst_rows = vec_conn.execute(
+            "SELECT * FROM bursts WHERE vector_blob IS NOT NULL"
+        ).fetchall()
+    assert len(all_burst_rows) >= 64
+
+    # First find the top-10 hit IDs so we can redact them and force a backfill chunk.
+    top10_before = search_artifact_vectors(
+        artifact_settings,
+        "cobalt telemetry calibration validated",
+        ArtifactScope(entities=("message",)),
+        limit=10,
+        expected_change_counter=pinned_counter,
+    )
+    # Redact enough top messages so the first 10-candidate chunk cannot yield 10
+    # hits and must issue a second batched query to backfill.
+    redacted_ids = list(dict.fromkeys(hit.artifact_id for hit in top10_before.hits))[:5]
+    assert len(redacted_ids) >= 1
+    with sqlite3.connect(artifact_settings.artifact_db) as canonical:
+        canonical.executemany(
+            "UPDATE artifacts SET redacted_at = '2026-01-03T00:00:00Z' WHERE artifact_id = ?",
+            [(aid,) for aid in redacted_ids],
+        )
+        canonical.commit()
+
+    # Exercise the non-prescored (len(scored) == 64 > target_hits == 10) path via
+    # monkeypatching ANN shortlist + threshold so scored contains all 64 bursts.
+    real_connect = vector_index_module._connect
+
+    class _FakeTotalConnection:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> "_FakeTotalConnection":
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args: object) -> object:
+            return self._inner.__exit__(*args)
+
+        def execute(self, sql: str, params: object = ()) -> Any:
+            if sql.startswith("SELECT count(*) FROM vector_candidates"):
+                return self._inner.execute("SELECT 2001")
+            return self._inner.execute(sql, params)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(
+        vector_index_module,
+        "_connect",
+        lambda path, read_only=False: _FakeTotalConnection(
+            real_connect(path, read_only=read_only)
+        ),
+    )
+    monkeypatch.setattr(vector_index_module, "ANN_BACKEND", "test-ann")
+    real_metadata = vector_index_module._metadata(index_path)
+    monkeypatch.setattr(
+        vector_index_module,
+        "_metadata",
+        lambda _path: {**real_metadata, "ann_backend": "test-ann"},
+    )
+    monkeypatch.setattr(
+        vector_index_module,
+        "quantized_vector",
+        lambda *_args, **_kwargs: b"\x01",
+    )
+    monkeypatch.setattr(
+        vector_index_module,
+        "quantized_shortlist",
+        lambda *_args, **_kwargs: [
+            (float(i), str(row["burst_id"])) for i, row in enumerate(all_burst_rows)
+        ],
+    )
+    monkeypatch.setattr(
+        vector_index_module,
+        "_fetch_ann_candidates",
+        lambda _conn: all_burst_rows,
+    )
+
+    with schema_module.connect_artifact_db(
+        artifact_settings.artifact_db, read_only=True
+    ) as conn:
+        backfill_queries = _trace_artifact_selects(conn)
+        backfill_result = search_artifact_vectors(
+            artifact_settings,
+            "cobalt telemetry calibration validated",
+            ArtifactScope(entities=("message",)),
+            limit=10,
+            expected_change_counter=pinned_counter,
+            canonical_connection=conn,
+        )
+        conn.set_trace_callback(None)
+
+    assert len(backfill_result.hits) == 10
+    assert not ({hit.artifact_id for hit in backfill_result.hits} & set(redacted_ids))
+    assert len(backfill_queries) == 2

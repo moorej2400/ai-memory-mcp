@@ -93,7 +93,7 @@ from .retrieval import (
     mark_newer_message_notes,
     merge_artifact_evidence,
 )
-from .recall_masking import RecallMasker, Sources, note_masker
+from .recall_masking import RecallMasker, Sources, note_masker, payload_sources
 from .slices import active_sections
 from .text import (
     deduplicate_leading_heading,
@@ -767,7 +767,7 @@ class MemoryService:
                     except (OSError, sqlite3.Error, TypeError, ValueError):
                         if not markdown_scope_requested:
                             execution_state.reason_codes.append("semantic_unavailable")
-                excerpt_sources: dict[str, str] = {}
+                excerpt_sources: dict[str, tuple[str, ...]] = {}
                 response, diagnostics = self._recall(
                     query,
                     source_id=source_id,
@@ -792,7 +792,6 @@ class MemoryService:
                     pinned=pinned,
                     execution_state=execution_state,
                     excerpt_sources=excerpt_sources,
-                    include_secrets=include_secrets,
                 )
                 if diagnostics["route"] == "exact":
                     supporting, warnings = self._supporting_artifact_references(response.evidence)
@@ -802,12 +801,17 @@ class MemoryService:
                     response.warnings.extend(warnings)
 
                 def _sources_with_excerpts(ids: list[str]) -> Sources:
-                    base = pinned.sources(ids)
-                    for aid, extra_text in excerpt_sources.items():
-                        if aid in base:
-                            title, uri, orig = base[aid]
-                            base[aid] = (title, uri, f"{orig}\n{extra_text}")
-                    return base
+                    result: dict[str, tuple[str, ...]] = {}
+                    missing: list[str] = []
+                    for item_id in ids:
+                        if item_id in excerpt_sources:
+                            result[item_id] = excerpt_sources[item_id]
+                        else:
+                            missing.append(item_id)
+                    if missing:
+                        for item_id, texts in pinned.sources(missing).items():
+                            result[item_id] = texts
+                    return result
 
                 self._postprocess_recall_response(
                     response,
@@ -907,8 +911,7 @@ class MemoryService:
         limit: int | None = None,
         pinned: RecallGeneration,
         execution_state: RecallExecutionState,
-        excerpt_sources: dict[str, str] | None = None,
-        include_secrets: bool = False,
+        excerpt_sources: dict[str, tuple[str, ...]] | None = None,
     ) -> tuple[RecallResponse, dict[str, Any]]:
         query = query.strip()
         if not query:
@@ -1145,7 +1148,6 @@ class MemoryService:
                     execution_state=execution_state,
                     requested_limit=requested_limit,
                     use_artifacts=use_artifacts and artifact_available,
-                    include_secrets=include_secrets,
                     excerpt_sources=excerpt_sources,
                     artifact_warning=artifact_warning,
                     artifact_latency_ms=artifact_latency_ms,
@@ -1200,6 +1202,11 @@ class MemoryService:
                         ),
                         index_path=pinned.artifact_vector_path,
                         expected_change_counter=pinned.artifact_change_counter,
+                        canonical_connection=(
+                            pinned.artifact_search.connection
+                            if pinned.artifact_search is not None
+                            else None
+                        ),
                     )
                 except ARTIFACT_PROVIDER_ERRORS:
                     execution_state.reason_codes.append("semantic_unavailable")
@@ -1239,7 +1246,6 @@ class MemoryService:
                     hits=artifact_hits,
                     artifact_scope=artifact_scope,
                     query=query,
-                    include_secrets=include_secrets,
                     excerpt_sources=excerpt_sources,
                 )
         elif use_artifacts and not artifact_available:
@@ -1552,7 +1558,8 @@ class MemoryService:
                 for row in connection.execute(
                     "SELECT artifact_id FROM artifacts WHERE artifact_id IN ("
                     + placeholders
-                    + ") AND deleted_at IS NULL AND redacted_at IS NULL AND "
+                    + ") AND deleted_at IS NULL AND redacted_at IS NULL "
+                    "AND last_event_id != '' AND "
                     + active_ancestor_predicate("artifacts"),
                     identities,
                 )
@@ -1611,7 +1618,11 @@ class MemoryService:
         )
         if not include_secrets:
             for record in response.records:
-                mask = note_masker(record.title, record.text)
+                mask = note_masker(
+                    record.title,
+                    record.text,
+                    *payload_sources(record.payload),
+                )
                 for name in ("title", "text", "author_name", "payload"):
                     setattr(record, name, mask(getattr(record, name)))
         return response
@@ -2107,13 +2118,15 @@ class MemoryService:
             with connect_artifact_db(path, read_only=True) as connection:
                 artifacts = int(
                     connection.execute(
-                        "SELECT count(*) FROM artifacts"
+                        "SELECT count(*) FROM artifacts "
+                        "WHERE last_event_id != ''"
                     ).fetchone()[0]
                 )
                 active = int(
                     connection.execute(
                         "SELECT count(*) FROM artifacts "
-                        "WHERE deleted_at IS NULL AND redacted_at IS NULL"
+                        "WHERE deleted_at IS NULL AND redacted_at IS NULL "
+                        "AND last_event_id != ''"
                     ).fetchone()[0]
                 )
                 batches = int(
@@ -2123,8 +2136,10 @@ class MemoryService:
                 )
                 pending = int(
                     connection.execute(
-                        "SELECT count(*) FROM distillation_state "
-                        "WHERE status = 'pending'"
+                        "SELECT count(*) FROM distillation_state AS d "
+                        "JOIN artifacts AS a USING(artifact_id) "
+                        "WHERE d.status = 'pending' "
+                        "AND a.last_event_id != ''"
                     ).fetchone()[0]
                 )
                 fts_available = (
@@ -2193,8 +2208,7 @@ class MemoryService:
         hits: list[Any],
         artifact_scope: ArtifactScope,
         query: str,
-        include_secrets: bool,
-        excerpt_sources: dict[str, str] | None,
+        excerpt_sources: dict[str, tuple[str, ...]] | None,
     ) -> list[Any]:
         """Format artifact excerpts and accumulate raw source rows for masking."""
         excerpts, built_sources = pinned.artifact_search.build_excerpts(
@@ -2202,7 +2216,6 @@ class MemoryService:
             artifact_scope,
             query=query,
             self_echo_authors=self.settings.self_echo_authors,
-            include_secrets=include_secrets,
         )
         if excerpt_sources is not None:
             excerpt_sources.update(built_sources)
@@ -2220,8 +2233,7 @@ class MemoryService:
         execution_state: _RecallExecution,
         requested_limit: int,
         use_artifacts: bool,
-        include_secrets: bool,
-        excerpt_sources: dict[str, str] | None,
+        excerpt_sources: dict[str, tuple[str, ...]] | None,
         artifact_warning: str | None,
         artifact_latency_ms: dict[str, float],
         path_filter: Callable[[str], bool],
@@ -2295,7 +2307,6 @@ class MemoryService:
                         hits=matching[: cap * constants.EXACT_ARTIFACT_SEARCH_MULTIPLIER],
                         artifact_scope=artifact_scope,
                         query=query,
-                        include_secrets=include_secrets,
                         excerpt_sources=excerpt_sources,
                     )
                     extra_response, _ = self._packet_response(
@@ -2450,6 +2461,7 @@ class MemoryService:
             memory_id,
             constants.GRAPH_DEPTH,
             scope,
+            limit=6,
             path_filter=path_filter,
         )
         reasons = (
@@ -2571,6 +2583,7 @@ class MemoryService:
                 hit.memory_id,
                 constants.GRAPH_DEPTH,
                 scope,
+                limit=1,
                 path_filter=path_filter,
             )
             for relationship in self._neighbor_relationships(

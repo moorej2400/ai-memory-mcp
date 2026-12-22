@@ -905,12 +905,13 @@ def test_metadata_only_snapshot_restores_object_links_after_coverage_and_cascade
     assert object_path.read_bytes() == b"restored attachment bytes"
 
 
-def test_object_failure_happens_before_database_state(
+def test_object_hash_mismatch_keeps_metadata_without_storing_mismatched_bytes(
     artifact_settings: Settings,
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "attachment.txt"
     source.write_bytes(b"attachment body")
+    actual_digest = sha256(b"attachment body").hexdigest()
     event = ArtifactEvent.model_validate(
         {
             "schema": "ai-memory/artifact-event@1",
@@ -943,13 +944,265 @@ def test_object_failure_happens_before_database_state(
         input_sha256="b" * 64,
     )
 
-    with pytest.raises(ValueError, match="hash"):
-        ArtifactStore(artifact_settings).apply_batch(batch)
+    receipt = ArtifactStore(artifact_settings).apply_batch(batch)
+    assert receipt.accepted == 1
+    assert receipt.missing_object_artifacts == ["attachment-1"]
     with connect_artifact_db(
         artifact_settings.artifact_db,
         read_only=True,
     ) as connection:
         assert (
             connection.execute("SELECT count(*) FROM artifact_batches").fetchone()[0]
+            == 1
+        )
+        assert (
+            connection.execute("SELECT count(*) FROM artifact_objects").fetchone()[0]
             == 0
         )
+        assert (
+            connection.execute("SELECT count(*) FROM artifact_object_links").fetchone()[0]
+            == 0
+        )
+    assert not (
+        artifact_settings.artifact_objects_dir
+        / "sha256"
+        / actual_digest[:2]
+        / actual_digest
+    ).exists()
+
+
+def test_missing_attachment_file_and_unknown_hash_keep_metadata_and_report_in_receipt(
+    artifact_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    missing_file_event = ArtifactEvent.model_validate(
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "attachment",
+            "operation": "upsert",
+            "external_id": "attachment-missing-file",
+            "payload": ArtifactPayload(
+                title="missing.png",
+                object=ArtifactObjectInput(
+                    local_source_path=tmp_path / "nonexistent.png",
+                    expected_sha256="a" * 64,
+                    media_type="image/png",
+                    original_name="missing.png",
+                ),
+            ),
+        }
+    )
+    unknown_hash_event = ArtifactEvent.model_validate(
+        {
+            "schema": "ai-memory/artifact-event@1",
+            "record": "event",
+            "entity": "attachment",
+            "operation": "upsert",
+            "external_id": "attachment-unknown-hash",
+            "payload": ArtifactPayload(
+                title="unknown.bin",
+                object=ArtifactObjectInput(
+                    expected_sha256="b" * 64,
+                    media_type="application/octet-stream",
+                    original_name="unknown.bin",
+                ),
+            ),
+        }
+    )
+    manifest = ArtifactBatchManifest.model_validate(
+        {
+            "schema": "ai-memory/artifact-batch@1",
+            "record": "batch",
+            "batch_id": "object-missing-batch",
+            "source": "chat-source",
+            "source_instance": "workspace",
+            "observed_at": "2026-01-02T12:00:00Z",
+            "event_count": 2,
+        }
+    )
+    batch = ParsedArtifactBatch(
+        manifest=manifest,
+        events=[missing_file_event, unknown_hash_event],
+        input_sha256="c" * 64,
+    )
+
+    store = ArtifactStore(artifact_settings)
+    receipt = store.apply_batch(batch)
+    assert receipt.accepted == 2
+    assert receipt.missing_object_artifacts == [
+        "attachment-missing-file",
+        "attachment-unknown-hash",
+    ]
+    for external_id, original_name in (
+        ("attachment-missing-file", "missing.png"),
+        ("attachment-unknown-hash", "unknown.bin"),
+    ):
+        stored = store.get_by_external_id(
+            "chat-source", "workspace", "attachment", external_id
+        )
+        payload = json.loads(stored.payload_json)
+        assert payload["object"]["original_name"] == original_name
+        assert payload["object"]["expected_sha256"] is None
+        assert "local_source_path" not in payload["object"]
+
+
+def test_missing_attachment_preserves_existing_link_and_recovers_on_retry_or_conflict(
+    artifact_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    store = ArtifactStore(artifact_settings)
+    data = b"recoverable attachment bytes"
+    digest = sha256(data).hexdigest()
+
+    def _make_batch(
+        batch_id: str,
+        external_id: str,
+        source_path: Path,
+        updated_at: str,
+        input_hash_char: str,
+        *,
+        expected_sha256: str | None = digest,
+    ) -> ParsedArtifactBatch:
+        event = ArtifactEvent.model_validate(
+            {
+                "schema": "ai-memory/artifact-event@1",
+                "record": "event",
+                "entity": "attachment",
+                "operation": "upsert",
+                "external_id": external_id,
+                "source_updated_at": updated_at,
+                "payload": ArtifactPayload(
+                    title="pic.bin",
+                    object=ArtifactObjectInput(
+                        local_source_path=source_path,
+                        expected_sha256=expected_sha256,
+                        original_name="pic.bin",
+                    ),
+                ),
+            }
+        )
+        manifest = ArtifactBatchManifest.model_validate(
+            {
+                "schema": "ai-memory/artifact-batch@1",
+                "record": "batch",
+                "batch_id": batch_id,
+                "source": "chat-source",
+                "source_instance": "workspace",
+                "observed_at": updated_at,
+                "event_count": 1,
+            }
+        )
+        return ParsedArtifactBatch(
+            manifest=manifest,
+            events=[event],
+            input_sha256=input_hash_char * 64,
+        )
+
+    def _link_count(external_id: str) -> int:
+        with connect_artifact_db(
+            artifact_settings.artifact_db,
+            read_only=True,
+        ) as connection:
+            return int(
+                connection.execute(
+                    "SELECT count(*) FROM artifact_object_links AS l "
+                    "JOIN artifacts AS a USING(artifact_id) "
+                    "WHERE a.external_id = ?",
+                    (external_id,),
+                ).fetchone()[0]
+            )
+
+    # 1. Newer version with missing file must keep the existing object link.
+    existing_file = tmp_path / "existing.bin"
+    existing_file.write_bytes(data)
+    r1 = store.apply_batch(
+        _make_batch("keep-b1", "att-keep", existing_file, "2026-01-02T10:00:00Z", "1")
+    )
+    assert r1.accepted == 1
+    assert r1.missing_object_artifacts == []
+    assert _link_count("att-keep") == 1
+
+    existing_file.rename(tmp_path / "existing-moved.bin")
+    r2 = store.apply_batch(
+        _make_batch("keep-b2", "att-keep", existing_file, "2026-01-02T10:05:00Z", "2")
+    )
+    assert r2.accepted == 1
+    assert r2.missing_object_artifacts == []
+    assert _link_count("att-keep") == 1
+    # Replay after file moved keeps link and does not report missing.
+    r1_replay = store.apply_batch(
+        _make_batch("keep-b1", "att-keep", existing_file, "2026-01-02T10:00:00Z", "1")
+    )
+    assert r1_replay.missing_object_artifacts == []
+    assert _link_count("att-keep") == 1
+
+    # 2. First import without file -> replay same batch after restoring file links it.
+    replay_file = tmp_path / "replay.bin"
+    replay_batch = _make_batch(
+        "retry-b1", "att-replay", replay_file, "2026-01-02T11:00:00Z", "3"
+    )
+    r_miss = store.apply_batch(replay_batch)
+    assert r_miss.accepted == 1
+    assert r_miss.missing_object_artifacts == ["att-replay"]
+    assert _link_count("att-replay") == 0
+
+    # Replay while file is still missing continues to report it missing.
+    r_still_miss = store.apply_batch(replay_batch)
+    assert r_still_miss.missing_object_artifacts == ["att-replay"]
+    assert _link_count("att-replay") == 0
+
+    replay_file.write_bytes(data)
+    r_recovered = store.apply_batch(replay_batch)
+    assert r_recovered.missing_object_artifacts == []
+    assert _link_count("att-replay") == 1
+
+    # 3. First import without file -> new batch with same version (conflict) links it.
+    conflict_file = tmp_path / "conflict.bin"
+    r_conf_miss = store.apply_batch(
+        _make_batch(
+            "conf-b1", "att-conflict", conflict_file, "2026-01-02T12:00:00Z", "4"
+        )
+    )
+    assert r_conf_miss.accepted == 1
+    assert r_conf_miss.missing_object_artifacts == ["att-conflict"]
+    assert _link_count("att-conflict") == 0
+
+    conflict_file.write_bytes(data)
+    r_conf_fix = store.apply_batch(
+        _make_batch(
+            "conf-b2", "att-conflict", conflict_file, "2026-01-02T12:00:00Z", "5"
+        )
+    )
+    assert r_conf_fix.conflicts == 1
+    assert r_conf_fix.missing_object_artifacts == []
+    assert _link_count("att-conflict") == 1
+
+    # 4. Directory path and too-long path count as missing files instead of failing.
+    r_dir = store.apply_batch(
+        _make_batch(
+            "bad-dir",
+            "att-dir",
+            tmp_path,
+            "2026-01-02T13:00:00Z",
+            "6",
+            expected_sha256=None,
+        )
+    )
+    assert r_dir.accepted == 1
+    assert r_dir.missing_object_artifacts == ["att-dir"]
+    assert _link_count("att-dir") == 0
+
+    r_long = store.apply_batch(
+        _make_batch(
+            "bad-long",
+            "att-long",
+            Path("/" + "x" * 5000),
+            "2026-01-02T13:05:00Z",
+            "7",
+            expected_sha256=None,
+        )
+    )
+    assert r_long.accepted == 1
+    assert r_long.missing_object_artifacts == ["att-long"]
+    assert _link_count("att-long") == 0

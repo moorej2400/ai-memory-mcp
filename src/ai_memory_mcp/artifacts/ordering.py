@@ -63,7 +63,7 @@ def refresh_source_order(connection: sqlite3.Connection, revision: int | None = 
             when = datetime.fromisoformat(row["occurred_at"].replace("Z", "+00:00")) if row["occurred_at"] else None
             group, value, identity = source_order_key(position, start, when, row["artifact_id"])
             values.append((identity, row["parent_artifact_id"], row["entity"],
-                           int(row["deleted_at"] is None and row["redacted_at"] is None), group, value))
+                           int(row["deleted_at"] is None and row["redacted_at"] is None and row["last_event_id"] != ""), group, value))
         connection.executemany("INSERT OR REPLACE INTO artifact_source_order VALUES (?, ?, ?, ?, ?, ?)", values)
 
 

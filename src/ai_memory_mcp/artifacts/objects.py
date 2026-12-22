@@ -15,6 +15,10 @@ SHA256_PATTERN = re.compile(r"^[a-f0-9]{64}$")
 COPY_CHUNK_BYTES = 1024 * 1024
 
 
+class UnavailableObjectError(ValueError):
+    """Raised when an object source file cannot be used (missing, non-file, or hash mismatch)."""
+
+
 def _private_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
@@ -80,7 +84,7 @@ def store_object(
     """Copy one regular file into the private content-addressed object tree."""
     source = source_path.expanduser().resolve(strict=True)
     if not source.is_file():
-        raise ValueError("The object source must be a regular file.")
+        raise UnavailableObjectError("The object source must be a regular file.")
     object_root = settings.artifact_objects_dir.expanduser().resolve()
     if source.is_relative_to(object_root):
         raise ValueError("The object source cannot be inside the object directory.")
@@ -89,7 +93,9 @@ def store_object(
 
     digest, byte_count = _hash_file(source)
     if expected_sha256 is not None and digest != expected_sha256:
-        raise ValueError("The object source hash does not match the expected hash.")
+        raise UnavailableObjectError(
+            "The object source hash does not match the expected hash."
+        )
     relative = _object_relative_path(digest)
     destination = object_root / relative
     media_type = mimetypes.guess_type(source.name)[0] or ""

@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterator, Literal
 
 from ai_memory_mcp import constants
-from ai_memory_mcp import masking
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.query_log import query_stage
 from ai_memory_mcp.text import fts_expressions, query_identifiers, tokenize
@@ -266,6 +265,10 @@ class ArtifactSearch:
         self._external_connection = connection
         require_current_artifact_schema(settings)
 
+    @property
+    def connection(self) -> sqlite3.Connection | None:
+        return self._external_connection
+
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         if self._external_connection is not None:
@@ -295,6 +298,7 @@ class ArtifactSearch:
             "artifacts_fts MATCH ?",
             "a.deleted_at IS NULL",
             "a.redacted_at IS NULL",
+            "a.last_event_id != ''",
             active_ancestor_predicate("a"),
             *scope_conditions,
         ]
@@ -317,7 +321,8 @@ class ArtifactSearch:
                     f"""
                 SELECT a.*,
                        (SELECT entity FROM artifacts AS direct_parent
-                        WHERE direct_parent.artifact_id = a.parent_artifact_id)
+                        WHERE direct_parent.artifact_id = a.parent_artifact_id
+                          AND direct_parent.last_event_id != '')
                            AS parent_entity,
                        {_meeting_ancestor_expression('a', 'artifact_id')}
                            AS meeting_artifact_id,
@@ -370,8 +375,7 @@ class ArtifactSearch:
         query: str = "",
         self_echo_authors: tuple[str, ...] = constants.SELF_ECHO_AUTHORS,
         max_chars: int = constants.RERANK_DOCUMENT_MAX_CHARS,
-        include_secrets: bool = False,
-    ) -> tuple[list[ArtifactSearchHit], dict[str, str]]:
+    ) -> tuple[list[ArtifactSearchHit], dict[str, tuple[str, ...]]]:
         """Expand ranked message/transcript-cue hits into chronological excerpts."""
         if not hits:
             return [], {}
@@ -381,6 +385,7 @@ class ArtifactSearch:
             [
                 "a.deleted_at IS NULL",
                 "a.redacted_at IS NULL",
+                "a.last_event_id != ''",
                 active_ancestor_predicate("a"),
                 *scope_conditions,
             ]
@@ -395,20 +400,10 @@ class ArtifactSearch:
             )
         )
 
-        masked_row_cache: dict[str, str] = {}
-
         def _row_text(row: sqlite3.Row, slice_span: tuple[int, int] | None = None) -> str:
-            rid = str(row["artifact_id"])
             raw_text = str(row["text_content"] or "")
-            if include_secrets:
-                text = raw_text[slice_span[0] : slice_span[1]] if slice_span is not None else raw_text
-                return _clean_multiline_text(text)
-            if slice_span is not None:
-                piece = raw_text[slice_span[0] : slice_span[1]]
-                return _clean_multiline_text(masking.excerpt_masker(raw_text)(piece))
-            if rid not in masked_row_cache:
-                masked_row_cache[rid] = masking.mask_secrets_in_text(raw_text)[0]
-            return _clean_multiline_text(masked_row_cache[rid])
+            text = raw_text[slice_span[0] : slice_span[1]] if slice_span is not None else raw_text
+            return _clean_multiline_text(text)
 
         def _format_line(
             row: sqlite3.Row,
@@ -559,60 +554,36 @@ class ArtifactSearch:
         emitted_classes: dict[int, set[str]] = {}
         anchor_excerpts: dict[int, list[ArtifactSearchHit]] = {}
         excerpts: list[ArtifactSearchHit] = []
-        excerpt_sources: dict[str, str] = {}
+        excerpt_sources: dict[str, list[str]] = {}
+
+        def _record_sources(aid: str, title: str, uri: str, *bodies: str) -> None:
+            entry = excerpt_sources.get(aid)
+            if entry is None:
+                entry = [title, uri]
+                excerpt_sources[aid] = entry
+            for body in bodies:
+                if body and body not in entry[2:]:
+                    entry.append(body)
 
         for hit in hits:
             aid = hit.artifact_id
             if hit.matched_identity:
-                excerpts.append(
-                    hit
-                    if include_secrets
-                    else hit.model_copy(
-                        update={
-                            "text": masking.mask_secrets_in_text(hit.text)[0],
-                            "title": (
-                                masking.mask_secrets_in_text(hit.title)[0]
-                                if hit.title
-                                else hit.title
-                            ),
-                        }
-                    )
-                )
+                excerpts.append(hit)
                 continue
             if hit.entity not in {"message", "transcript-cue"}:
                 if hit.entity in {"meeting", "transcript", "conversation"} and not hit.text.strip():
                     continue
-                excerpts.append(
-                    hit
-                    if include_secrets
-                    else hit.model_copy(
-                        update={
-                            "text": masking.mask_secrets_in_text(hit.text)[0],
-                            "title": (
-                                masking.mask_secrets_in_text(hit.title)[0]
-                                if hit.title
-                                else hit.title
-                            ),
-                        }
-                    )
-                )
+                excerpts.append(hit)
                 continue
             anchor = anchor_rows.get(aid)
             if anchor is None or _echo(anchor):
                 continue
+            anchor_title = str(anchor["title"] or "")
+            anchor_uri = artifact_uri(str(anchor["entity"]), aid)
+            raw_anchor_text = str(anchor["text_content"] or "")
             if not anchor["parent_artifact_id"]:
-                if include_secrets:
-                    excerpts.append(hit)
-                else:
-                    raw_text = str(anchor["text_content"] or "")
-                    masked_text = masking.excerpt_masker(raw_text)(hit.text)
-                    masked_title = (
-                        masking.mask_secrets_in_text(hit.title)[0] if hit.title else hit.title
-                    )
-                    excerpts.append(
-                        hit.model_copy(update={"text": masked_text, "title": masked_title})
-                    )
-                    excerpt_sources.setdefault(aid, f"{str(anchor['title'] or '')}\n{raw_text}")
+                excerpts.append(hit)
+                _record_sources(aid, anchor_title, anchor_uri, raw_anchor_text)
                 continue
             if hit.evidence_class == "burst" and any(
                 is_self_echo(
@@ -623,8 +594,7 @@ class ArtifactSearch:
                 )
                 for line in hit.text.splitlines()
             ):
-                hit = hit.model_copy(update={"text": str(anchor["text_content"] or "")})
-            raw_anchor_text = str(anchor["text_content"] or "")
+                hit = hit.model_copy(update={"text": raw_anchor_text})
             hit_range = _hit_span(hit, len(raw_anchor_text))
             existing_hit: ArtifactSearchHit | None = None
             for cov_range, cov_hit in covered_ranges.get(aid, ()):
@@ -659,18 +629,9 @@ class ArtifactSearch:
             if _hit_is_subspan(hit, raw_anchor_text):
                 slice_text = _row_text(anchor, slice_span=hit_range)
                 if not slice_text:
-                    slice_text = (
-                        hit.text
-                        if include_secrets
-                        else masking.excerpt_masker(raw_anchor_text)(hit.text)
-                    )
+                    slice_text = hit.text
                 preserved = hit.model_copy(
                     update={
-                        "title": (
-                            hit.title
-                            if include_secrets or not hit.title
-                            else masking.mask_secrets_in_text(hit.title)[0]
-                        ),
                         "text": slice_text,
                         "segment_start": hit_range[0],
                         "segment_end": hit_range[1],
@@ -679,10 +640,7 @@ class ArtifactSearch:
                 covered_ranges.setdefault(aid, []).append((hit_range, preserved))
                 emitted_classes.setdefault(id(preserved), set()).add(hit.evidence_class)
                 anchor_excerpts.setdefault(id(preserved), []).append(preserved)
-                existing_src = excerpt_sources.get(aid, "")
-                excerpt_sources[aid] = (
-                    f"{existing_src}\n{raw_anchor_text}" if existing_src else raw_anchor_text
-                )
+                _record_sources(aid, anchor_title, anchor_uri, raw_anchor_text)
                 excerpts.append(preserved)
                 continue
 
@@ -700,8 +658,6 @@ class ArtifactSearch:
             ]
             chosen: dict[str, sqlite3.Row] = {}
             header = str(hit.title or anchor["title"] or "").strip()
-            if header and not include_secrets:
-                header = masking.mask_secrets_in_text(header)[0]
             used_chars = len(header) + 1 if header else 0
             for row, check_gap in candidates:
                 rid = str(row["artifact_id"])
@@ -726,30 +682,11 @@ class ArtifactSearch:
                 used_chars += needed
 
             if len(chosen) <= 1:
-                single_text = (
-                    hit.text
-                    if include_secrets
-                    else _row_text(anchor, slice_span=hit_range if hit_range != (0, len(raw_anchor_text)) else None)
-                )
-                single_hit = (
-                    hit
-                    if include_secrets
-                    else hit.model_copy(
-                        update={
-                            "text": single_text,
-                            "title": (
-                                masking.mask_secrets_in_text(hit.title)[0]
-                                if hit.title
-                                else hit.title
-                            ),
-                        }
-                    )
-                )
-                covered_ranges.setdefault(aid, []).append((hit_range, single_hit))
-                emitted_classes.setdefault(id(single_hit), set()).add(hit.evidence_class)
-                anchor_excerpts.setdefault(id(single_hit), []).append(single_hit)
-                excerpt_sources.setdefault(aid, f"{str(anchor['title'] or '')}\n{raw_anchor_text}")
-                excerpts.append(single_hit)
+                covered_ranges.setdefault(aid, []).append((hit_range, hit))
+                emitted_classes.setdefault(id(hit), set()).add(hit.evidence_class)
+                anchor_excerpts.setdefault(id(hit), []).append(hit)
+                _record_sources(aid, anchor_title, anchor_uri, raw_anchor_text)
+                excerpts.append(hit)
                 continue
 
             ordered_chosen = sorted(
@@ -778,11 +715,6 @@ class ArtifactSearch:
                     supporting_uris.append(row_uri)
             expanded = hit.model_copy(
                 update={
-                    "title": (
-                        hit.title
-                        if include_secrets or not hit.title
-                        else masking.mask_secrets_in_text(hit.title)[0]
-                    ),
                     "text": excerpt_text,
                     "segment_start": 0,
                     "segment_end": len(excerpt_text),
@@ -797,13 +729,12 @@ class ArtifactSearch:
                 covered_ranges.setdefault(aid, []).append((hit_range, expanded))
             emitted_classes.setdefault(id(expanded), set()).add(hit.evidence_class)
             anchor_excerpts.setdefault(id(expanded), []).append(expanded)
-            raw_sources = "\n".join(
-                f"{str(r['title'] or '')}\n{str(r['text_content'] or '')}" for r in visible_rows
-            )
-            existing_src = excerpt_sources.get(aid, "")
-            excerpt_sources[aid] = f"{existing_src}\n{raw_sources}" if existing_src else raw_sources
+            extra_bodies = [str(r["text_content"] or "") for r in visible_rows]
+            if len(visible_rows) >= 2:
+                extra_bodies.append("\n".join(extra_bodies))
+            _record_sources(aid, anchor_title, anchor_uri, *extra_bodies)
             excerpts.append(expanded)
-        return excerpts, excerpt_sources
+        return excerpts, {aid: tuple(parts) for aid, parts in excerpt_sources.items()}
 
     def find_identity(
         self,
@@ -823,6 +754,7 @@ class ArtifactSearch:
         conditions = [
             "a.deleted_at IS NULL",
             "a.redacted_at IS NULL",
+            "a.last_event_id != ''",
             active_ancestor_predicate("a"),
             *scope_conditions,
         ]
@@ -907,6 +839,7 @@ class ArtifactSearch:
             "entity = ?",
             "deleted_at IS NULL",
             "redacted_at IS NULL",
+            "last_event_id != ''",
             active_ancestor_predicate("artifacts"),
             *scope_conditions,
         ]
@@ -1001,6 +934,7 @@ class ArtifactSearch:
                 SELECT * FROM artifacts
                 WHERE artifact_id = ? AND entity = ?
                   AND deleted_at IS NULL AND redacted_at IS NULL
+                  AND last_event_id != ''
                   AND {active_ancestor_predicate("artifacts")}
                 """,
                 (artifact_value, entity),
@@ -1036,7 +970,7 @@ class ArtifactSearch:
         focus: sqlite3.Row,
     ) -> tuple[str, list[object], bool]:
         entity = str(focus["entity"])
-        active = "a.deleted_at IS NULL AND a.redacted_at IS NULL"
+        active = "a.deleted_at IS NULL AND a.redacted_at IS NULL AND a.last_event_id != ''"
         if entity == "conversation":
             return (
                 CONVERSATION_CONTEXT_SQL,

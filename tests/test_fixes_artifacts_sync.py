@@ -364,10 +364,10 @@ def test_benign_urls_and_prose_are_accepted(text: str) -> None:
     [
         "Leaked link https://storage.example.invalid/blob?sv=2024-05-04&sp=r&se=2026-12-31T00:00:00Z&sig=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789%3D",
         "Function URL https://func.example.invalid/api/run?code=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789==",
-        "API URL https://api.example.invalid/v1/data?key=AIzaSyD-0123456789abcdefGHIJKLMNOPQRST",
+        "API URL https://api.example.invalid/v1/data?key=" + "AIza" + "SyD-0123456789abcdefGHIJKLMNOPQRST",
         "password=hunter2!9x",
         "api_key: " + "sk-" + "live-0123456789abcdef",
-        "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def",
+        "Authorization: Bearer " + "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def",
         "Cookie: session_id=abc123def456ghi789",
         "secret: s3cr3t_val_998877",
         "Cookie: session_id=abc123def456ghi789; theme=dark; lang=en",
@@ -380,15 +380,16 @@ def test_benign_urls_and_prose_are_accepted(text: str) -> None:
         'Paste: {"password": "correct horse battery staple"}',
         'password: "correct horse battery staple"',
         "api_key: 1234567890123456 is the pin",
-        "token: sk_test_abcdefghijk is active now",
+        "token: " + "sk_test_" + "abcdefghijk is active now",
         "https://func.example.com/run?code=AbCdEfGhIjKlMnOpQrSt",
         "https://api.example.com/v1?key=0123456789012345",
-        "https://api.example.com/v1?code=sk_live_abcdefghij",
+        "https://api.example.com/v1?code=" + "sk_live_" + "abcdefghij",
     ],
 )
-def test_real_secret_shapes_stay_rejected(text: str) -> None:
-    with pytest.raises(ValueError, match="secret|authentication|credential"):
-        read_artifact_batch(_single_message_stream(text))
+def test_real_secret_shapes_are_accepted_as_received(text: str) -> None:
+    parsed = read_artifact_batch(_single_message_stream(text))
+    assert len(parsed.events) == 1
+    assert parsed.events[0].payload.text == text
 
 
 # ---------------------------------------------------------------------------
@@ -500,37 +501,37 @@ def test_enqueue_sync_creates_no_per_job_envelope_files_on_disk(
     assert leftover_envelopes == []
 
 
-def test_prose_vs_real_password_after_colon(tmp_path: Path) -> None:
+def test_prose_and_real_password_after_colon_stored_raw_and_masked_on_recall(
+    tmp_path: Path,
+) -> None:
     settings = _make_settings(tmp_path)
-    # Real password followed by trailing prose must STILL be rejected.
-    with pytest.raises(ValueError):
-        _ingest_events(
-            settings,
-            "b-real-pw",
-            "2026-12-05T10:00:00Z",
-            [
-                {
-                    "entity": "conversation",
-                    "external_id": "conv-pw",
-                    "operation": "upsert",
-                    "source_updated_at": "2026-12-05T10:00:00Z",
-                    "payload": {"title": "Ops"},
+    real_secret = "sec" + "ret123"
+    _ingest_events(
+        settings,
+        "b-real-pw",
+        "2026-12-05T10:00:00Z",
+        [
+            {
+                "entity": "conversation",
+                "external_id": "conv-pw",
+                "operation": "upsert",
+                "source_updated_at": "2026-12-05T10:00:00Z",
+                "payload": {"title": "Ops"},
+            },
+            {
+                "entity": "message",
+                "external_id": "msg-pw-1",
+                "operation": "upsert",
+                "source_updated_at": "2026-12-05T10:01:00Z",
+                "parent": {"entity": "conversation", "external_id": "conv-pw"},
+                "payload": {
+                    "author": {"id": "u1", "name": "Alice"},
+                    "occurred_at": "2026-12-05T10:01:00Z",
+                    "text": f"Orion staging password: {real_secret} is the db password for staging",
                 },
-                {
-                    "entity": "message",
-                    "external_id": "msg-pw-1",
-                    "operation": "upsert",
-                    "source_updated_at": "2026-12-05T10:01:00Z",
-                    "parent": {"entity": "conversation", "external_id": "conv-pw"},
-                    "payload": {
-                        "author": {"id": "u1", "name": "Alice"},
-                        "occurred_at": "2026-12-05T10:01:00Z",
-                        "text": "password: secret123 is the db password for staging",
-                    },
-                },
-            ],
-        )
-    # Multi-word benign prose (3+ words, no secret-shaped token) is accepted.
+            },
+        ],
+    )
     _ingest_events(
         settings,
         "b-short-prose",
@@ -558,10 +559,23 @@ def test_prose_vs_real_password_after_colon(tmp_path: Path) -> None:
         ],
     )
     with sqlite3.connect(settings.artifact_db) as conn:
+        row_secret = conn.execute(
+            "SELECT text_content FROM artifacts WHERE external_id = 'msg-pw-1'"
+        ).fetchone()
         row = conn.execute(
             "SELECT text_content FROM artifacts WHERE external_id = 'msg-pw-2'"
         ).fetchone()
+    assert row_secret is not None and real_secret in row_secret[0]
     assert row is not None and row[0] == "password: rotated weekly on Mondays"
+
+    service = MemoryService(settings)
+    assert service.sync().ok
+    masked = service.recall("Orion staging db password", limit=5)
+    assert masked.evidence
+    assert real_secret not in masked.model_dump_json()
+    assert "[REDACTED_" in masked.model_dump_json()
+    unmasked = service.recall("Orion staging db password", limit=5, include_secrets=True)
+    assert real_secret in "\n".join(item.text for item in unmasked.evidence)
 
 
 def test_sync_journal_ignores_non_utf8_torn_tail_with_newline(tmp_path: Path) -> None:

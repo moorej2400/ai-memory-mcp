@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from io import BytesIO
 from urllib.parse import quote
 
 import pytest
 
-from ai_memory_mcp.artifacts.ingest import read_artifact_batch
+from ai_memory_mcp.artifacts.ingest import ingest_artifact_batch, read_artifact_batch
+from ai_memory_mcp.config import Settings
+from ai_memory_mcp.service import MemoryService
 
 
 def _batch_with_source_payload(source_payload: dict[str, object]) -> BytesIO:
@@ -33,6 +36,33 @@ def _batch_with_source_payload(source_payload: dict[str, object]) -> BytesIO:
     }
     raw = "\n".join(json.dumps(value) for value in (manifest, event)) + "\n"
     return BytesIO(raw.encode())
+
+
+def _batch_with_events(
+    batch_id: str,
+    events: list[dict[str, object]],
+) -> BytesIO:
+    manifest = {
+        "schema": "ai-memory/artifact-batch@1",
+        "record": "batch",
+        "batch_id": batch_id,
+        "source": "chat-source",
+        "source_instance": "workspace",
+        "observed_at": "2026-01-02T12:00:00Z",
+        "event_count": len(events),
+    }
+    lines = [json.dumps(manifest)]
+    for event in events:
+        lines.append(
+            json.dumps(
+                {
+                    "schema": "ai-memory/artifact-event@1",
+                    "record": "event",
+                    **event,
+                }
+            )
+        )
+    return BytesIO(("\n".join(lines) + "\n").encode("utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -211,11 +241,12 @@ def _batch_with_source_payload(source_payload: dict[str, object]) -> BytesIO:
         },
     ],
 )
-def test_jsonl_parser_rejects_nested_capability_material(
+def test_jsonl_parser_accepts_nested_capability_material(
     source_payload: dict[str, object],
 ) -> None:
-    with pytest.raises(ValueError, match="secret|authentication|credential"):
-        read_artifact_batch(_batch_with_source_payload(source_payload))
+    parsed = read_artifact_batch(_batch_with_source_payload(source_payload))
+    assert parsed.manifest.batch_id == "security-batch-1"
+    assert parsed.events[0].payload.source_payload == source_payload
 
 
 def test_jsonl_parser_accepts_benign_embedded_urls() -> None:
@@ -235,6 +266,267 @@ def test_jsonl_parser_accepts_benign_embedded_urls() -> None:
 
     assert parsed.manifest.batch_id == "security-batch-1"
     assert parsed.events[0].payload.source_payload["backslash_url"] == backslash_url
+
+
+def _synth_password() -> str:
+    return "trident" + "Pass9988!x"
+
+
+def _synth_api_key() -> str:
+    return "sk-" + "proj-" + "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"
+
+
+def _synth_jwt() -> str:
+    return (
+        "eyJ"
+        + "hbGciOiJSUzI1NiJ9."
+        + "Q7x9LmN2pK4vR8tY6wZ1bC3dF5gH0jM."
+        + "sig9876543210abcdef"
+    )
+
+
+def _synth_conn_password() -> str:
+    return "pgVault" + "7744!z"
+
+
+def _synth_url_password() -> str:
+    return "webVault" + "5533!q"
+
+
+def _synth_sig() -> str:
+    return "AbCdEfGhIjKlMnOpQrStUvWxYz" + "0123456789"
+
+
+def _synth_pem_body() -> str:
+    return "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC"
+
+
+def _synth_private_key() -> str:
+    return (
+        "-----BEGIN "
+        + "PRIVATE KEY-----\n"
+        + _synth_pem_body()
+        + "\n-----END "
+        + "PRIVATE KEY-----"
+    )
+
+
+@pytest.mark.parametrize(
+    "case_id,query,text,source_payload,raw_needle",
+    [
+        (
+            "password-eq",
+            "Kestrel staging password",
+            f"Kestrel staging password={_synth_password()}",
+            {},
+            _synth_password(),
+        ),
+        (
+            "password-colon",
+            "Kestrel ops password",
+            f"Kestrel ops password: {_synth_password()} for deploy",
+            {},
+            _synth_password(),
+        ),
+        (
+            "api-key",
+            "Falcon billing api key",
+            f"Falcon billing api_key={_synth_api_key()}",
+            {"api_key": _synth_api_key()},
+            _synth_api_key(),
+        ),
+        (
+            "bearer-header",
+            "Osprey gateway bearer",
+            f"Osprey gateway Authorization: Bearer {_synth_jwt()}",
+            {},
+            _synth_jwt(),
+        ),
+        (
+            "json-password",
+            "Harrier config password",
+            f'Harrier config {{"service":"billing","password":"{_synth_password()}"}}',
+            {"nested": {"password": _synth_password()}},
+            _synth_password(),
+        ),
+        (
+            "connection-string",
+            "Merlin postgres database",
+            f"Merlin postgres postgresql://svc_user:{_synth_conn_password()}@db.example.invalid:5432/app",
+            {},
+            _synth_conn_password(),
+        ),
+        (
+            "url-user-password",
+            "Peregrine archive download",
+            f"Peregrine archive https://ops_user:{_synth_url_password()}@files.example.invalid/report.pdf",
+            {},
+            _synth_url_password(),
+        ),
+        (
+            "signed-url-sig",
+            "Condor signed blob",
+            f"Condor signed blob https://storage.example.invalid/blob?sv=2024&sig={_synth_sig()}",
+            {"url": f"https://storage.example.invalid/blob?X-Amz-Signature={_synth_sig()}"},
+            _synth_sig(),
+        ),
+        (
+            "signed-url-token",
+            "Albatross signed blob",
+            f"Albatross signed blob https://storage.example.invalid/blob?token={_synth_sig()}",
+            {},
+            _synth_sig(),
+        ),
+        (
+            "private-key",
+            "Goshawk deploy key",
+            f"Goshawk deploy key:\n{_synth_private_key()}",
+            {},
+            _synth_pem_body(),
+        ),
+        (
+            "cookie-header",
+            "Plover session cookie",
+            f"Plover session header Cookie: session={_synth_sig()}",
+            {"cookie": _synth_sig()},
+            _synth_sig(),
+        ),
+        (
+            "token-expired-prose",
+            "Sparrow session status",
+            "Sparrow session status\ntoken: expired",
+            {},
+            "expired",
+        ),
+    ],
+)
+def test_secret_artifacts_store_raw_and_recall_masks_by_default(
+    artifact_settings: Settings,
+    case_id: str,
+    query: str,
+    text: str,
+    source_payload: dict[str, object],
+    raw_needle: str,
+) -> None:
+    batch = read_artifact_batch(
+        _batch_with_events(
+            f"batch-{case_id}",
+            [
+                {
+                    "entity": "conversation",
+                    "external_id": f"conv-{case_id}",
+                    "operation": "upsert",
+                    "source_updated_at": "2026-01-02T10:00:00Z",
+                    "payload": {"title": f"Room {case_id}"},
+                },
+                {
+                    "entity": "message",
+                    "external_id": f"msg-{case_id}",
+                    "operation": "upsert",
+                    "parent": {"entity": "conversation", "external_id": f"conv-{case_id}"},
+                    "source_updated_at": "2026-01-02T10:01:00Z",
+                    "payload": {
+                        "text": text,
+                        "content_format": "plain",
+                        "occurred_at": "2026-01-02T10:01:00Z",
+                        "source_payload": source_payload,
+                    },
+                },
+            ],
+        )
+    )
+    receipt = ingest_artifact_batch(artifact_settings, batch)
+    assert receipt.accepted == 2
+
+    with sqlite3.connect(artifact_settings.artifact_db) as conn:
+        row = conn.execute(
+            "SELECT text_content, payload_json FROM artifacts WHERE external_id = ?",
+            (f"msg-{case_id}",),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == text
+    assert raw_needle in row[0]
+    if source_payload:
+        assert json.loads(row[1])["source_payload"] == source_payload
+
+    service = MemoryService(artifact_settings)
+    assert service.sync().ok
+
+    default_res = service.recall(query, limit=5)
+    assert default_res.evidence
+    assert raw_needle not in default_res.model_dump_json()
+    assert "[REDACTED_" in default_res.model_dump_json()
+    assert any("include_secrets" in warning for warning in default_res.warnings)
+
+    unmasked_res = service.recall(query, limit=5, include_secrets=True)
+    assert raw_needle in "\n".join(item.text for item in unmasked_res.evidence)
+
+
+def test_explicit_redact_and_delete_events_still_remove_stored_secrets(
+    artifact_settings: Settings,
+) -> None:
+    secret_a = "redact" + "Secret1122!"
+    secret_b = "delete" + "Secret3344!"
+    initial = read_artifact_batch(
+        _batch_with_events(
+            "batch-lifecycle-initial",
+            [
+                {
+                    "entity": "conversation",
+                    "external_id": "conv-lifecycle",
+                    "operation": "upsert",
+                    "source_updated_at": "2026-01-02T10:00:00Z",
+                    "payload": {"title": "Lifecycle Room"},
+                },
+                {
+                    "entity": "message",
+                    "external_id": "msg-to-redact",
+                    "operation": "upsert",
+                    "parent": {"entity": "conversation", "external_id": "conv-lifecycle"},
+                    "source_updated_at": "2026-01-02T10:01:00Z",
+                    "payload": {"text": f"Raven redact password={secret_a}"},
+                },
+                {
+                    "entity": "message",
+                    "external_id": "msg-to-delete",
+                    "operation": "upsert",
+                    "parent": {"entity": "conversation", "external_id": "conv-lifecycle"},
+                    "source_updated_at": "2026-01-02T10:02:00Z",
+                    "payload": {"text": f"Crow delete password={secret_b}"},
+                },
+            ],
+        )
+    )
+    assert ingest_artifact_batch(artifact_settings, initial).accepted == 3
+
+    followup = read_artifact_batch(
+        _batch_with_events(
+            "batch-lifecycle-remove",
+            [
+                {
+                    "entity": "message",
+                    "external_id": "msg-to-redact",
+                    "operation": "redact",
+                    "source_updated_at": "2026-01-02T11:00:00Z",
+                    "payload": {"reason": "Source privacy request"},
+                },
+                {
+                    "entity": "message",
+                    "external_id": "msg-to-delete",
+                    "operation": "delete",
+                    "source_updated_at": "2026-01-02T11:01:00Z",
+                },
+            ],
+        )
+    )
+    receipt = ingest_artifact_batch(artifact_settings, followup)
+    assert receipt.redactions == 1
+    assert receipt.tombstones == 1
+
+    service = MemoryService(artifact_settings)
+    assert service.sync().ok
+    assert secret_a not in service.recall("Raven redact", include_secrets=True).model_dump_json()
+    assert secret_b not in service.recall("Crow delete", include_secrets=True).model_dump_json()
 
 
 def test_jsonl_parser_accepts_plain_discussion_of_security_fields() -> None:

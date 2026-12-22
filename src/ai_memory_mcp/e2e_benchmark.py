@@ -52,7 +52,7 @@ from .server import create_server
 from .service import MemoryService
 from .sync_worker import enqueue_sync, sync_job_status
 
-BENCHMARK_VERSION = "3"
+BENCHMARK_VERSION = "4"
 
 SHIPPING_PROVIDER = "model2vec"
 SHIPPING_RERANKER = constants.DEFAULT_RERANKER
@@ -1995,13 +1995,14 @@ def _scenario_11_feedback_mixups(
 
 
 # ---------------------------------------------------------------------------
-# Scenario 12 (Finding 12): Chat ingest accepts normal URLs and prose lines
-# starting with password:/token:, while rejecting real secrets.
+# Scenario 12 (Finding 12): Chat ingest accepts benign URLs, prose, and real
+# secrets as received; recall masks secret-like values by default and reveals
+# them when include_secrets=True.
 # ---------------------------------------------------------------------------
 def _scenario_12_chat_ingest_secret_boundaries(
     settings: Settings, steps: _StepRecorder
 ) -> str:
-    """Chat + meeting ingest: benign URLs and prose pass; real credentials rejected."""
+    """Chat + meeting ingest stores secrets raw; recall masks them by default."""
 
     def ingest_benign_urls_and_prose() -> str:
         events = [
@@ -2030,7 +2031,7 @@ def _scenario_12_chat_ingest_secret_boundaries(
                 author_name="Priya Nair",
                 text=(
                     "password: must be at least fourteen characters with a passphrase hint.\n"
-                    "token: short-lived session identifier rotated every twenty minutes."
+                    "token: expired"
                 ),
                 occurred_at="2026-10-14T13:04:00Z",
             ),
@@ -2055,9 +2056,10 @@ def _scenario_12_chat_ingest_secret_boundaries(
 
     steps.run("ingest_benign_urls_and_prose", ingest_benign_urls_and_prose)
 
-    def reject_real_secrets() -> str:
+    def ingest_and_mask_real_secrets() -> str:
         synthetic_bearer = (
-            "eyJhbGciOiJSUzI1NiJ9."
+            "eyJ"
+            + "hbGciOiJSUzI1NiJ9."
             + "Q7x9LmN2pK4vR8tY6wZ1bC3dF5gH0jM"
             + ".sig9876543210abcdef"
         )
@@ -2066,20 +2068,40 @@ def _scenario_12_chat_ingest_secret_boundaries(
             + "proj-"
             + "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
         )
+        synthetic_password = "vault" + "Pass9988!x"
+        synthetic_sig = "AbCdEfGhIjKlMnOpQrStUvWxYz" + "0123456789"
         secret_samples = [
-            ("bearer-header", f"Authorization: Bearer {synthetic_bearer}", synthetic_bearer),
+            (
+                "bearer-header",
+                "Mercury gateway bearer token",
+                f"Mercury gateway header Authorization: Bearer {synthetic_bearer}",
+                synthetic_bearer,
+            ),
             (
                 "api-key",
-                f"api_key={synthetic_api_key}",
+                "Neptune billing api key",
+                f"Neptune billing api_key={synthetic_api_key}",
                 synthetic_api_key,
             ),
+            (
+                "password",
+                "Saturn staging password",
+                f"Saturn staging password={synthetic_password}",
+                synthetic_password,
+            ),
+            (
+                "signed-url",
+                "Pluto archive signed download link",
+                f"Pluto archive link https://storage.example.invalid/blob?sv=2024&sig={synthetic_sig}",
+                synthetic_sig,
+            ),
         ]
-        for label, body, needle in secret_samples:
+        for label, query, body, needle in secret_samples:
             events = [
                 _artifact_event(
                     entity="conversation",
                     external_id=f"conv-secret-{label}",
-                    title="Secret Rejection Probe",
+                    title=f"Secret Intake Probe {label}",
                     text="Probe conversation",
                     occurred_at="2026-10-14T15:00:00Z",
                 ),
@@ -2087,44 +2109,65 @@ def _scenario_12_chat_ingest_secret_boundaries(
                     entity="message",
                     external_id=f"msg-secret-{label}",
                     parent=("conversation", f"conv-secret-{label}"),
+                    author_name="Priya Nair",
                     text=body,
                     occurred_at="2026-10-14T15:01:00Z",
                 ),
             ]
             raw = _encode_artifact_batch(
-                batch_id=f"secret-reject-{label}", events=events
+                batch_id=f"secret-intake-{label}", events=events
             )
-            rejected = False
-            rejection_exc: BaseException | None = None
-            try:
-                batch = read_artifact_batch(BytesIO(raw))
-                receipt = ingest_artifact_batch(settings, batch)
-                with closing(sqlite3.connect(settings.artifact_db)) as conn:
-                    with conn:
-                        rows = conn.execute(
-                            "SELECT payload_json FROM artifacts WHERE external_id = ?",
-                            (f"msg-secret-{label}",),
-                        ).fetchall()
-                rejected = len(rows) == 0 and receipt.accepted < len(events)
-            except Exception as exc:
-                rejection_exc = exc
-                rejected = _is_validation_error(
-                    exc,
-                    ("secret", "credential", "bearer", "token", "api_key", "authorization", "private key"),
-                )
+            batch = read_artifact_batch(BytesIO(raw))
+            receipt = ingest_artifact_batch(settings, batch)
             _check(
-                rejected,
-                f"real secret sample {label!r} was NOT rejected with a secret validation error (got {rejection_exc!r})",
+                receipt.accepted == len(events),
+                f"secret sample {label!r} was not accepted at ingest: {receipt}",
             )
-            leaked_in_db = verify_sqlite_absent(settings.artifact_db, [body, needle])
+            with closing(sqlite3.connect(settings.artifact_db)) as conn:
+                row = conn.execute(
+                    "SELECT text_content, payload_json FROM artifacts WHERE external_id = ?",
+                    (f"msg-secret-{label}",),
+                ).fetchone()
             _check(
-                not leaked_in_db,
-                f"rejected secret sample {label!r} persisted in SQLite artifact DB: {leaked_in_db}",
+                row is not None and row[0] == body and needle in str(row[1]),
+                f"secret sample {label!r} was not stored raw in SQLite artifacts",
             )
-        return "rejected Authorization Bearer and high-entropy API key"
 
-    steps.run("reject_real_secrets", reject_real_secrets)
-    return "benign URLs and prose ingested cleanly while real secrets were rejected"
+        _check(MemoryService(settings).sync().ok, "sync after secret ingest failed")
+        service = MemoryService(settings)
+
+        for label, query, body, needle in secret_samples:
+            masked = service.recall(query, limit=5)
+            _check_recall_response(masked, settings, label=f"S12 masked recall {label}")
+            _check(
+                bool(masked.evidence),
+                f"default recall did not find ingested secret sample {label!r}",
+            )
+            masked_json = masked.model_dump_json()
+            _check(
+                needle not in masked_json,
+                f"default recall leaked unmasked secret for {label!r}",
+            )
+            _check(
+                "[REDACTED_" in masked_json,
+                f"default recall did not include [REDACTED_ marker for {label!r}",
+            )
+            _check(
+                any("include_secrets" in warning for warning in masked.warnings),
+                f"default recall missing masking warning for {label!r}: {masked.warnings}",
+            )
+
+            unmasked = service.recall(query, limit=5, include_secrets=True)
+            _check_recall_response(unmasked, settings, label=f"S12 unmasked recall {label}")
+            unmasked_blob = "\n".join(item.text for item in unmasked.evidence)
+            _check(
+                needle in unmasked_blob,
+                f"include_secrets=True did not return raw secret for {label!r}",
+            )
+        return "ingested raw secrets, masked default recall, and revealed with include_secrets=True"
+
+    steps.run("ingest_and_mask_real_secrets", ingest_and_mask_real_secrets)
+    return "benign URLs, prose, and secrets stored raw; default recall masks secrets"
 
 
 # ---------------------------------------------------------------------------
@@ -2228,7 +2271,7 @@ SCENARIOS: tuple[tuple[str, str, Callable[[Settings, _StepRecorder], str]], ...]
     ("S09_needs_review_recall", "needs-review notes visible in default recall", _scenario_09_needs_review_default_recall),
     ("S10_mcp_tool_surface", "MCP tool surface compactness, params & error text", _scenario_10_mcp_tool_surface_hygiene),
     ("S11_feedback_mixups", "Feedback disk hash, dream prefix & promotion guard", _scenario_11_feedback_mixups),
-    ("S12_chat_ingest_secrets", "Chat ingest benign URLs/prose vs real secrets", _scenario_12_chat_ingest_secret_boundaries),
+    ("S12_chat_ingest_secrets", "Chat ingest stores secrets raw & recall masks by default", _scenario_12_chat_ingest_secret_boundaries),
     ("S13_sync_journal_resilience", "Sync journal torn-line recovery & zero envelopes", _scenario_13_sync_journal_resilience),
     ("S14_usage_lifecycle_60", "60-fact 3-session agent usage lifecycle & latency", _scenario_14_usage_lifecycle_60),
 )

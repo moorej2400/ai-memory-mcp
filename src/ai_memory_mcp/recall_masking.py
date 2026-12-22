@@ -10,8 +10,9 @@ from all strings of the response.
 from __future__ import annotations
 
 import functools
+import json
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from pydantic import BaseModel
@@ -28,7 +29,7 @@ _FIXED_FIELDS = frozenset(
 )
 _SLICE_COMMENT_LINE_RE = re.compile(r"(?m)^[ \t]*%%[ \t]*slice:.*$")
 # The title, the path, and the complete text of each note or artifact.
-Sources = dict[str, tuple[str, str, str]]
+Sources = Mapping[str, tuple[str, ...]]
 _LABEL = r"\[REDACTED_[A-Z_]+\]"
 # The path, the slug, and the title form of a value differ in the characters
 # between its letters and digits. A slug keeps only ASCII letters and digits.
@@ -100,17 +101,24 @@ def _value_spans(text: str, values: frozenset[str]) -> list[SecretSpan]:
     return spans
 
 
-def mask_text(text: str, values: Iterable[str] = ()) -> str:
+def mask_text(
+    text: str,
+    values: Iterable[str] = (),
+    *,
+    base_spans: list[SecretSpan] | None = None,
+) -> str:
     """Mask ``text`` and remove every spelling of ``values`` from it."""
-    spans = [*masking.secret_spans(text), *_value_spans(text, frozenset(values))]
+    found = masking.secret_spans(text) if base_spans is None else base_spans
+    spans = [*found, *_value_spans(text, frozenset(values))]
     return masking.render(text, masking.merge_spans(spans))[0]
 
 
-def removed_values(text: str) -> set[str]:
+def removed_values(text: str, *, spans: list[SecretSpan] | None = None) -> set[str]:
     """Return the values that masking removes from ``text``, one for each line."""
+    found = masking.secret_spans(text) if spans is None else spans
     return {
         line.strip()
-        for span in masking.secret_spans(text)
+        for span in found
         for line in text[span.start : span.end].splitlines()
         # The base rules can redact a key, as in "secret:\n password: value".
         if not (_KEY_WORDS_RE.fullmatch(line) and line.rstrip().endswith((":", "=")))
@@ -140,6 +148,32 @@ def note_masker(*sources: str) -> Callable[..., Any]:
     return mask
 
 
+def payload_sources(payload: Any) -> list[str]:
+    """Return unescaped text sources from ``payload`` for ``note_masker``."""
+    if payload is None:
+        return []
+    sources: list[str] = [json.dumps(payload, ensure_ascii=False)]
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(value, str):
+                    sources.append(f"{key}: {value}")
+                    if '"' in value or "\\" in value:
+                        sources.append(f"{key}={value}")
+                    sources.append(value)
+                else:
+                    _walk(value)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+        elif isinstance(node, str):
+            sources.append(node)
+
+    _walk(payload)
+    return sources
+
+
 class RecallMasker:
     """Mask one recall response in place.
 
@@ -158,11 +192,19 @@ class RecallMasker:
         self._sources = sources
         self._shared: set[str] = set()
         self._by_note: dict[str, set[str]] = {}
+        self._span_cache: dict[str, list[SecretSpan]] = {}
+
+    def _spans(self, text: str) -> list[SecretSpan]:
+        spans = self._span_cache.get(text)
+        if spans is None:
+            spans = masking.secret_spans(text)
+            self._span_cache[text] = spans
+        return spans
 
     def _learn(self, note: str, *texts: str) -> None:
         values = self._by_note.setdefault(note, set())
         for text in texts:
-            for value in removed_values(text):
+            for value in removed_values(text, spans=self._spans(text)):
                 values.add(value)
                 if not _is_usual(value):
                     self._shared.add(value)
@@ -182,32 +224,71 @@ class RecallMasker:
     def apply(self) -> bool:
         """Mask everything and return True when masking changed the response."""
         response = self.response
-        before = response.model_dump_json(exclude={"query"})
+        self._span_cache.clear()
         sources = self._sources(sorted({item.memory_id for item in response.evidence}))
         for note, texts in sources.items():
             self._learn(note, *texts)
         parts = list(self._parts())
         for item, names, note in parts:
             self._learn(note, *(text for name in names if isinstance(text := getattr(item, name), str)))
+        excerpt_maskers: dict[str, list[Callable[[str], str]]] = {}
+        for note, texts in sources.items():
+            maskers = [
+                masking.excerpt_masker(body, spans=spans)
+                for body in texts[2:]
+                if body and (spans := self._spans(body))
+            ]
+            if maskers:
+                excerpt_maskers[note] = maskers
+        changed = False
+        has_redaction = False
+
+        def _record(original_value: Any, masked_value: str) -> str:
+            nonlocal changed, has_redaction
+            if masked_value != original_value:
+                changed = True
+            if "[REDACTED_" in masked_value:
+                has_redaction = True
+            return masked_value
+
         for item, names, note in parts:
             values = self._values(note)
             for name in names:
-                value = getattr(item, name)
+                original = getattr(item, name)
+                value = original
                 if name == "text":
-                    value = masking.excerpt_masker(sources.get(note, ("",))[-1])(value)
+                    for mask_excerpt in excerpt_maskers.get(note, ()):
+                        value = mask_excerpt(value)
                     # A slice comment repeats the slug of its heading.
                     value = _SLICE_COMMENT_LINE_RE.sub(
                         lambda match: mask_text(match.group(), values), value
                     )
-                    value = mask_text(value, self._shared)
+                    value = _record(
+                        original,
+                        mask_text(value, self._shared, base_spans=self._spans(value)),
+                    )
                 elif isinstance(value, str):
-                    value = mask_text(value, values)
+                    value = _record(
+                        original,
+                        mask_text(value, values, base_spans=self._spans(value)),
+                    )
                 elif isinstance(value, list):
-                    value = [mask_text(str(part), values) for part in value]
+                    value = [
+                        _record(
+                            part,
+                            mask_text(str(part), values, base_spans=self._spans(str(part))),
+                        )
+                        for part in value
+                    ]
                 setattr(item, name, value)
-        response.warnings = [mask_text(warning, self._shared) for warning in response.warnings]
-        after = response.model_dump_json(exclude={"query"})
-        return after != before or "[REDACTED_" in after
+        response.warnings = [
+            _record(
+                warning,
+                mask_text(warning, self._shared, base_spans=self._spans(warning)),
+            )
+            for warning in response.warnings
+        ]
+        return changed or has_redaction
 
 def reject_masked_references(*references: str | None) -> None:
     """Raise ValueError for a masked ID or path, which cannot select one item."""

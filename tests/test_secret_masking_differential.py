@@ -247,6 +247,7 @@ def test_random_texts_stay_hidden() -> None:
         "A_PWD=/", "x://", "x://u:", "1://a:", "a.", "token", "api ", "Bearer ", "-", "_",
         "password: \"a\\", "A_PASSWORD=x ", "**token**", "token: |\n", "token: |\n  a\n", " \n", "\t", "token: | #",
         "token_", "A_PASSWORD: x;", "credentials:\n a", "eyJabcdefghij.",
+        "//u:", "https://a", "%3Fsig%3D",
     ),
 )
 def test_masking_time_is_linear(unit: str) -> None:
@@ -321,6 +322,105 @@ def test_nested_and_compound_keys_hide_the_value(text: str) -> None:
 )
 def test_a_plain_value_of_a_new_key_form_stays_readable(text: str) -> None:
     assert mask_secrets_in_text(text) == (text, False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        f"https://files.example.invalid/item?sig={VALUE}",
+        f"https://files.example.invalid/item?signature={VALUE}",
+        f"https://files.example.invalid/item?X-Amz-Signature={VALUE}",
+        f"https://files.example.invalid/item?X-Amz-Credential={VALUE}",
+        f"https://files.example.invalid/item?X-Amz-Security-Token={VALUE}",
+        f"https://files.example.invalid/item?X-Goog-Signature={VALUE}",
+        f"https://files.example.invalid/item?X-Goog-Credential={VALUE}",
+        f"https://files.example.invalid/item?tempauth={VALUE}",
+        f"https://files.example.invalid/item?skoid={VALUE}",
+        f"https://files.example.invalid/item?jwt={VALUE}",
+        f"https://files.example.invalid/item?cookie={VALUE}",
+        f"https://r.example.invalid/?next=https%3A%2F%2Ff.example.invalid%2Fi%3Fsig%3D{VALUE}",
+        f"https://r.example.invalid/?next=https%3A%2F%2Ff.example.invalid%2Fi%3Ftoken%3D{VALUE}",
+        f"https://r.example.invalid/?next=https%3A%2F%2Ff.example.invalid%2Fi%3Fsig%3D{VALUE}%26foo%3Dbar",
+        "https://" + VALUE + "@" + "host.test/",
+        "//user:" + VALUE + "@" + "host.test/",
+        f"Cookie: {VALUE}",
+        f"Cookie: session={VALUE}",
+        f'{{"cookie": "{VALUE}"}}',
+        f"cookies: {VALUE}",
+        f"jwt: {VALUE}",
+        f"shared_access_signature={VALUE}",
+        f"SharedAccessSignature={VALUE}",
+        f"tempauth: {VALUE}",
+        f"temporaryDownloadUrl=https://f.example.invalid/{VALUE}",
+        f"Authorization: Digest {VALUE}",
+        f"Authorization: Negotiate {VALUE}",
+        f"Authorization: Token {VALUE}",
+        f"Cookie: theme=dark; session={VALUE}",
+        f"Set-Cookie: theme=dark; Path=/; sid={VALUE}",
+        f"Cookie: a=1; session={VALUE}",
+        f"curl -H 'Cookie: lang=en; sid={VALUE}'",
+        f'Authorization: Digest username="nora", nonce="{VALUE}", response="{VALUE}"',
+        f'password: Wal"rus7{VALUE}',
+        f"password: Wal\\rus7{VALUE}",
+        f"password: Schl\u00fcssel7{VALUE}",
+    ),
+)
+def test_extended_signed_url_cookie_auth_and_url_user_rules_hide_value(text: str) -> None:
+    masked, changed = mask_secrets_in_text(text)
+    assert changed
+    assert VALUE not in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "sig=normal",
+        "signature: plain",
+        "https://alice" + "@" + "host.test/",
+        "Cookie: plain",
+        "Authorization: Token expired",
+        "Authorization: Digest plain",
+        "Authorization: Negotiate required",
+        "https://r.example.invalid/?next=https%3A%2F%2Ff.example.invalid%2Fi%3Fsig%3Dnormal",
+        f"code={VALUE}",
+        f"key={VALUE}",
+        f"auth={VALUE}",
+        f"state={VALUE}",
+        "password: " + "Zq7L" + "!",
+        "Authorization: Bearer " + "Zq7L" + "m2Xv",
+        "https://host.example?email=nora" + "@" + "example.com",
+        "https://host.example.com#nora" + "@" + "example.com",
+        "https://nora.nair" + "@" + "bitbucket.example/team/repo.git",
+        "ssh://deploy-bot" + "@" + "github.example/x",
+        "sip://nora.nair" + "@" + "example.com",
+        "cookie: chocolate-chip and oat",
+        "cookies: third-party",
+        "The cookie: SameSite=Lax is the default",
+        "Signature: parse_args(argv, strict)",
+        "signature = inspect.signature(handler)",
+        "Signature: /s/Nora",
+        "signature: 2026-12-01",
+        "jwt: python-jose",
+        "cookies = request.cookies.get(name)",
+    ),
+)
+def test_extended_rules_keep_plain_values_ambiguous_keys_and_short_values_readable(
+    text: str,
+) -> None:
+    assert mask_secrets_in_text(text) == (text, False)
+
+
+def test_cookie_and_digest_headers_mask_full_header_value_without_breaking_quotes() -> None:
+    masked_cookie, changed = mask_secrets_in_text(f"curl -H 'Cookie: lang=en; sid={VALUE}'")
+    assert changed
+    assert masked_cookie == "curl -H 'Cookie: [REDACTED_SECRET]'"
+
+    masked_digest, changed = mask_secrets_in_text(
+        f'{{"Authorization": "Digest username=\\"nora\\", nonce=\\"{VALUE}\\""}}'
+    )
+    assert changed
+    assert VALUE not in masked_digest
+    assert masked_digest.endswith('"}')
 
 
 @pytest.mark.parametrize(
