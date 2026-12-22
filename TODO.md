@@ -20,8 +20,8 @@
 
 - **Growth to 50,000 notes.** Two expert code reviews replace a scale test. Fix the real
   problems that they find. Add an approximate vector index only if it is necessary.
-- **What the two reviews agree on, in order.** (1) Old index copies are never deleted, and
-  each saved note adds one. (2) The chat index merge copies all rows each time and has a
-  limit of 120 s. (3) Context for a chat hit reads the full conversation. (4) Vector
-  search reads all allowed rows from SQLite for each query. (5) Each server scans the
-  vault every 2 s. (6) Briefing, status and dream parse all notes.
+- **What the two reviews agree on, in order.** (1) The chat index merge copies all rows
+  each time and has a limit of 120 s. (2) Context for a chat hit reads the full
+  conversation. (3) Vector search reads all allowed rows from SQLite for each query.
+  (4) Each server scans the vault every 2 s. (5) Briefing, status and dream parse all
+  notes.

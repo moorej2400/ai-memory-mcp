@@ -24,7 +24,7 @@ from .ann import (
 )
 from .artifacts.schema import ClosingSQLiteConnection
 from . import constants
-from .config import Settings
+from .config import Settings, hidden_file_ids, is_path_hidden
 from .embedding import fingerprint, resolve_provider
 from .models import MemoryChunk, MemoryDocument, ScopeFilter
 from .slices import parse_markdown_slices
@@ -64,7 +64,7 @@ IDENTIFIER_ALIAS_PRIORITY = 4
 INELIGIBLE_IDENTIFIER_PRIORITY = 5
 _VECTOR_ITEM = struct.Struct("<He")
 _REPOSITORY_SCOPE_KINDS = frozenset({"repo", "repository"})
-INELIGIBLE_DIRS = frozenset({"restricted", ".trash"})
+INELIGIBLE_DIRS = frozenset({".trash"})
 
 
 def _utc_now() -> str:
@@ -376,7 +376,11 @@ def _scan_error(target: Path, exc: OSError, *, source_id: str | None = None) -> 
 
 
 def _scan_markdown_source(
-    root: Path, *, source_id: str | None = None, strict: bool = True
+    root: Path,
+    *,
+    source_id: str | None = None,
+    strict: bool = True,
+    hidden_paths: tuple[Path, ...] = (),
 ) -> list[tuple[Path, _FileFacts]]:
     """Return eligible notes and file facts for one source (never symlinks)."""
     if not root.is_dir():
@@ -386,6 +390,9 @@ def _scan_markdown_source(
             f"The scanner cannot find {_source_label(root, source_id)}. "
             "Restore the folder. Then run sync again."
         )
+    hidden_ids = hidden_file_ids(hidden_paths) if hidden_paths else frozenset()
+    if hidden_paths and is_path_hidden(root, hidden_paths):
+        return []
     items: list[tuple[Path, _FileFacts]] = []
     stack: list[Path] = [root]
     while stack:
@@ -403,30 +410,45 @@ def _scan_markdown_source(
             name = entry.name
             if name.startswith("."):
                 continue
-            entry_path = Path(entry.path)
             try:
                 if entry.is_symlink():
                     continue
+                st = entry.stat(follow_symlinks=False)
+                if hidden_ids:
+                    if os.name == "nt" or (st.st_dev == 0 and st.st_ino == 0):
+                        st = os.stat(entry.path, follow_symlinks=False)
+                    if (st.st_dev, st.st_ino) in hidden_ids:
+                        continue
                 if entry.is_dir(follow_symlinks=False):
                     if name.casefold() not in INELIGIBLE_DIRS:
-                        stack.append(entry_path)
+                        stack.append(Path(entry.path))
                     continue
                 if not name.casefold().endswith(".md") or not entry.is_file(follow_symlinks=False):
                     continue
-                facts = _facts(entry.stat(follow_symlinks=False))
+                facts = _facts(st)
             except OSError as exc:
                 if strict and not isinstance(exc, FileNotFoundError):
-                    raise _scan_error(entry_path, exc, source_id=source_id) from exc
+                    raise _scan_error(Path(entry.path), exc, source_id=source_id) from exc
                 continue
-            items.append((entry_path, facts))
+            items.append((Path(entry.path), facts))
     items.sort(key=lambda item: item[0].as_posix().casefold())
     return items
 
 
-def _eligible_markdown(root: Path, *, strict: bool = False) -> list[Path]:
+def _eligible_markdown(
+    root: Path,
+    *,
+    strict: bool = False,
+    hidden_paths: tuple[Path, ...] = (),
+) -> list[Path]:
     """Return the notes of one source. A symbolic link is never a note, because
-    its target can be a restricted file or a file outside the source."""
-    return [path for path, _facts in _scan_markdown_source(root, strict=strict)]
+    its target can be a hidden file or a file outside the source."""
+    return [
+        path
+        for path, _facts in _scan_markdown_source(
+            root, strict=strict, hidden_paths=hidden_paths
+        )
+    ]
 
 
 def _row_facts(row: sqlite3.Row) -> _FileFacts:
@@ -762,6 +784,7 @@ def _build_index(
             source.source_id: _scan_markdown_source(
                 source.root,
                 source_id=source.source_id,
+                hidden_paths=settings.hidden_paths,
             )
             for source in sources
         }
@@ -1050,6 +1073,12 @@ def _build_index(
                 "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
                 metadata.items(),
             )
+            if removed or changed:
+                # Merge FTS5 tombstones before VACUUM so deleted notes leave no
+                # residual tokens in chunks_fts_data.
+                connection.execute(
+                    "INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')"
+                )
             connection.commit()
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
@@ -1202,15 +1231,25 @@ class MemoryIndex:
         """Return recorded non-blocking Markdown parse errors from this snapshot."""
         with self.connection() as connection:
             records = _parse_error_records(connection)
-        return [
-            {
-                "source_id": str(item["source_id"]),
-                "path": str(item["path"]),
-                "error": str(item["error"]),
-            }
-            for item in records
-            if "source_id" in item and "path" in item and "error" in item
-        ]
+        source_roots = {source.source_id: source.root for source in self.settings.memory_sources}
+        visible: list[dict[str, str]] = []
+        for item in records:
+            if not ("source_id" in item and "path" in item and "error" in item):
+                continue
+            source_id = str(item["source_id"])
+            rel_path = str(item["path"])
+            if self.settings.hidden_paths:
+                root = source_roots.get(source_id)
+                if root is not None and is_path_hidden(root / rel_path, self.settings.hidden_paths):
+                    continue
+            visible.append(
+                {
+                    "source_id": source_id,
+                    "path": rel_path,
+                    "error": str(item["error"]),
+                }
+            )
+        return visible
 
     def canonical_stale(self) -> bool:
         """Return true when canonical Markdown differs from this snapshot."""
@@ -1218,7 +1257,11 @@ class MemoryIndex:
             current = {
                 f"{source.source_id}/{path.relative_to(source.root).as_posix()}": facts
                 for source in self.settings.memory_sources
-                for path, facts in _scan_markdown_source(source.root, source_id=source.source_id)
+                for path, facts in _scan_markdown_source(
+                    source.root,
+                    source_id=source.source_id,
+                    hidden_paths=self.settings.hidden_paths,
+                )
             }
         except OSError:
             return True

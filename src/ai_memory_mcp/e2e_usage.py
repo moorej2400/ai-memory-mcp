@@ -20,7 +20,7 @@ import re
 import sys
 import time
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import anyio
@@ -36,7 +36,7 @@ from mcp.shared.message import SessionMessage
 
 from .artifacts.identity import artifact_id, artifact_uri
 from .artifacts.ingest import ingest_artifact_batch, read_artifact_batch
-from .config import Settings
+from .config import MemorySource, Settings
 from .evidence_check import (
     RawArtifactRecord,
     find_response_leaks,
@@ -1701,10 +1701,11 @@ def _write_lookalike_notes(settings: Settings) -> int:
     return len(LOOKALIKE_NOTES)
 
 
-def _write_restricted_canary_note(settings: Settings) -> None:
-    """Write one restricted note that must never leak into recall responses."""
-    restricted_dir = settings.memory_root / "Restricted"
-    restricted_dir.mkdir(parents=True, exist_ok=True)
+def _write_restricted_canary_note(settings: Settings) -> Settings:
+    """Write one hidden note in a read-only source that must never leak."""
+    private_root = settings.memory_root.parent / "private-source"
+    hidden_dir = private_root / "VaultSecrets"
+    hidden_dir.mkdir(parents=True, exist_ok=True)
     markdown = (
         "---\n"
         "schema_version: 2\n"
@@ -1728,8 +1729,18 @@ def _write_restricted_canary_note(settings: Settings) -> None:
         f"Harbor Tug Dispatch North Pier bollard pull restricted canary "
         f"{RESTRICTED_MARKER} is strictly confidential and never for recall.\n"
     )
-    (restricted_dir / "Harbor Tug Restricted Audit Vault.md").write_text(
+    (hidden_dir / "Harbor Tug Restricted Audit Vault.md").write_text(
         markdown, encoding="utf-8"
+    )
+    existing_sources = tuple(
+        src for src in settings.retrieval_sources if src.source_id != "private"
+    )
+    private_source = MemorySource(source_id="private", root=private_root)
+    hidden_paths = tuple(dict.fromkeys((*settings.hidden_paths, hidden_dir)))
+    return replace(
+        settings,
+        retrieval_sources=(*existing_sources, private_source),
+        hidden_paths=hidden_paths,
     )
 
 
@@ -2268,6 +2279,8 @@ def _verify_stdio_restart_and_persistence(
                 cold_recall,
                 forbidden_markers=(RESTRICTED_MARKER,),
                 restricted_ids=(RESTRICTED_NOTE_ID,),
+                hidden_paths=("private/VaultSecrets", "VaultSecrets"),
+                check_restricted_paths=False,
             )
             if leaks:
                 raise AssertionError(f"restart A privacy leak: {leaks}")
@@ -2505,12 +2518,13 @@ def run_usage_lifecycle_scenario(
     # client polling until canonical identity + affirmative text appear.
     # ------------------------------------------------------------------
     def session_1_seed_save_and_time_to_findable() -> str:
+        nonlocal settings
         nonlocal ttf_found_5s, ttf_found_30s, ttf_total, ttf_timeouts
         nonlocal filler_written, lookalike_written
 
         filler_written = _write_filler_notes(settings, filler_count)
         lookalike_written = _write_lookalike_notes(settings)
-        _write_restricted_canary_note(settings)
+        settings = _write_restricted_canary_note(settings)
 
         srv1 = create_server(settings)
         # Separate reader client for automatic-publication polling (distinct
@@ -3202,6 +3216,8 @@ def run_usage_lifecycle_scenario(
                 res,
                 forbidden_markers=(RESTRICTED_MARKER,),
                 restricted_ids=(RESTRICTED_NOTE_ID,),
+                hidden_paths=("private/VaultSecrets", "VaultSecrets"),
+                check_restricted_paths=False,
             )
             if leaks:
                 privacy_leak_count += len(leaks)

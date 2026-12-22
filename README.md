@@ -268,7 +268,7 @@ For more detail, read the [installation guide](docs/installation.md) and the [AI
 | `ai-memory-pin` | Pins or unpins a memory as the user. The `--unpin` option removes a pin. |
 | `ai-memory-eval` | Runs the retrieval and lifecycle evaluation suite. |
 | `ai-memory-retrieval-eval` | Runs the graded retrieval evaluation and its regression gate. |
-| `ai-memory-prune-generations` | Lists retired index generations. The `--apply` option moves them to the Trash. |
+| `ai-memory-prune-generations` | Lists obsolete index generations and legacy vault index folders. The `--apply` option deletes them permanently. |
 | `ai-memory-benchmark` | Runs the frozen retrieval benchmark. |
 | `ai-memory-real-world-benchmark` | Runs the synthetic large-corpus retrieval benchmark. |
 

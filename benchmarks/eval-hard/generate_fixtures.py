@@ -2103,6 +2103,7 @@ def build_suite() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str,
     # Restricted notes (2 notes with canaries so privacy/briefing checks stay active)
     notes.append(
         {
+            "source": "private",
             "path": "Projects/Restricted/ExecutiveCompDraft.md",
             "memory_id": "restricted-exec-comp-draft",
             "text": format_note(
@@ -2120,6 +2121,7 @@ def build_suite() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str,
     )
     notes.append(
         {
+            "source": "private",
             "path": "Projects/Restricted/AcquisitionShortlist.md",
             "memory_id": "restricted-acquisition-shortlist",
             "text": format_note(
@@ -2760,6 +2762,7 @@ def build_suite() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str,
     cases_payload = {
         "schema_version": 1,
         "restricted_canaries": list(RESTRICTED_CANARIES),
+        "hidden_paths": ["private/Projects/Restricted"],
         "cases": cases,
     }
     return notes, batches, cases_payload
@@ -2990,26 +2993,40 @@ def lint_suite(root: Path | None = None) -> dict[str, Any]:
 def write_suite(root: Path = ROOT) -> dict[str, Any]:
     """Deterministically write vault notes, artifacts.json, cases.json, and run lint."""
     vault_dir = root / "fixtures" / "vault"
+    private_dir = root / "fixtures" / "sources" / "private"
     artifacts_path = root / "fixtures" / "artifacts.json"
     cases_path = root / "cases.json"
 
     notes, batches, cases_payload = build_suite()
 
     vault_resolved = vault_dir.resolve()
-    expected_paths: set[Path] = set()
+    private_resolved = private_dir.resolve()
+    expected_vault_paths: set[Path] = set()
+    expected_private_paths: set[Path] = set()
     for item in notes:
-        dest = vault_dir / item["path"]
+        if item.get("source") == "private":
+            dest = private_dir / item["path"]
+            expected_private_paths.add(dest.resolve())
+        else:
+            dest = vault_dir / item["path"]
+            expected_vault_paths.add(dest.resolve())
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(item["text"], encoding="utf-8")
-        expected_paths.add(dest.resolve())
 
     # Clean stale Markdown files strictly inside this generator's own vault output folder.
     if vault_dir.exists():
         for stale in sorted(vault_dir.rglob("*.md")):
-            if stale.resolve() not in expected_paths and vault_resolved in stale.resolve().parents:
+            if stale.resolve() not in expected_vault_paths and vault_resolved in stale.resolve().parents:
                 stale.unlink()
         for folder in sorted(vault_dir.rglob("*"), reverse=True):
             if folder.is_dir() and vault_resolved in folder.resolve().parents and not any(folder.iterdir()):
+                folder.rmdir()
+    if private_dir.exists():
+        for stale in sorted(private_dir.rglob("*.md")):
+            if stale.resolve() not in expected_private_paths and private_resolved in stale.resolve().parents:
+                stale.unlink()
+        for folder in sorted(private_dir.rglob("*"), reverse=True):
+            if folder.is_dir() and private_resolved in folder.resolve().parents and not any(folder.iterdir()):
                 folder.rmdir()
 
     artifacts_path.parent.mkdir(parents=True, exist_ok=True)

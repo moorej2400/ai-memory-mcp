@@ -400,7 +400,7 @@ def _find_note_on_disk(settings: Settings, identity: str) -> Any | None:
     for source in settings.memory_sources:
         if not source.root.is_dir():
             continue
-        for path in _eligible_markdown(source.root):
+        for path in _eligible_markdown(source.root, hidden_paths=settings.hidden_paths):
             relative = path.relative_to(source.root).as_posix()
             if (
                 relative.casefold() in paths
@@ -461,6 +461,7 @@ def _identity_matches_document(
 def _find_note_via_index(settings: Settings, identity: str) -> Any | None:
     """Resolve a single note file from the SQLite index and parse it from disk."""
     from .capture import safe_memory_path
+    from .config import is_path_hidden
     from .text import parse_document
 
     wanted_id = identity.strip()
@@ -515,6 +516,15 @@ def _find_note_via_index(settings: Settings, identity: str) -> Any | None:
         )
     except ValueError:
         return None
+    if settings.hidden_paths:
+        raw_rel = indexed_path.replace("\\", "/")
+        prefix = f"{source_id}/"
+        if raw_rel.startswith(prefix):
+            raw_rel = raw_rel[len(prefix) :]
+        if is_path_hidden(source.root / raw_rel, settings.hidden_paths) or is_path_hidden(
+            disk_path, settings.hidden_paths
+        ):
+            return None
     if not disk_path.is_file():
         return None
     try:

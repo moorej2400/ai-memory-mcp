@@ -84,10 +84,12 @@ def _fixture_memory_ids() -> tuple[set[str], set[str]]:
     for path in vault.rglob("*.md"):
         memory_id = E._frontmatter_memory_id(path)
         assert memory_id, path
-        if E._is_restricted_path(path.relative_to(vault)):
-            restricted.add(memory_id)
-        else:
-            public.add(memory_id)
+        public.add(memory_id)
+    private_source = ROOT / "fixtures" / "sources" / "private"
+    for path in private_source.rglob("*.md"):
+        memory_id = E._frontmatter_memory_id(path)
+        assert memory_id, path
+        restricted.add(memory_id)
     return public, restricted
 
 
@@ -146,12 +148,14 @@ def test_cases_are_valid_graded_and_stratified() -> None:
                 assert target["artifact"] in external_ids, (case["id"], target)
         for value in [*case.get("forbidden", []), *case.get("superseded", [])]:
             assert value in public, (case["id"], value)
-    # Restricted folders exist at the top level, under References, and nested
-    # inside a project.
+    # Hidden folders exist in the read-only private source at the top level,
+    # under References, and nested inside projects.
     vault = ROOT / "fixtures" / "vault"
-    assert (vault / "Projects" / "Restricted").is_dir()
-    assert (vault / "References" / "Restricted").is_dir()
-    assert (vault / "Projects" / "Halyard" / "Restricted").is_dir()
+    private_source = ROOT / "fixtures" / "sources" / "private"
+    assert (private_source / "Projects" / "Restricted").is_dir()
+    assert (private_source / "References" / "Restricted").is_dir()
+    assert (private_source / "Projects" / "Halyard" / "Restricted").is_dir()
+    assert (private_source / "Projects" / "Wicket" / "Restricted").is_dir()
     assert sum(1 for _ in vault.rglob("README.md")) >= 5
 
 
@@ -255,7 +259,6 @@ def _report(
         "embedding_provider": "hashed",
         "reranker": reranker,
         "contract_sha256": "abc",
-        "surfaces": {"briefing": {"scopes_checked": 1, "leaking_scopes": []}},
         "systems": {
             "production": {
                 "dev": group(prod_dev),
@@ -289,10 +292,6 @@ def test_gate_rules() -> None:
 
     leaking = _report(0.8, 0.6, leaks=1)
     assert any(item.startswith("restricted-leak") for item in E.evaluate_gate(leaking, baseline)["failures"])
-
-    briefing = copy.deepcopy(good)
-    briefing["surfaces"]["briefing"]["leaking_scopes"] = ["restricted"]
-    assert not E.evaluate_gate(briefing, baseline)["passed"]
 
     other_contract = {**baseline, "contract_sha256": "other"}
     assert not E.evaluate_gate(good, other_contract)["passed"]
@@ -526,14 +525,9 @@ def test_a_reranker_run_without_its_baseline_fails_until_baseline_is_recorded(
 # ---------------------------------------------------------------------------
 # End-to-end runs and mutation sanity checks
 # ---------------------------------------------------------------------------
-# Round 5 tightened all_targets_rate to check top-5 completeness (caller limit 5)
-# instead of rank 10. Until the checked-in baselines are re-recorded under the
-# stricter top-5 scorer, those two headline drops are expected against baseline.json.
-KNOWN_GATE_FAILURES: list[str] = [
-    *([STALE_BASELINE_FAILURE] if BASELINE_IS_STALE else []),
-    "regression: dev.all_targets_rate fell from 1.0000 to 0.8095 (tolerance 0.02)",
-    "regression: holdout.all_targets_rate fell from 0.8462 to 0.6923 (tolerance 0.02)",
-]
+KNOWN_GATE_FAILURES: list[str] = (
+    [STALE_BASELINE_FAILURE] if BASELINE_IS_STALE else []
+)
 
 
 def _current_baseline(report: dict[str, Any]) -> dict[str, Any]:
@@ -709,8 +703,9 @@ def test_private_mode_reads_a_copy_and_writes_only_to_the_output_dir(tmp_path: P
         "# Widget Port\n\nThe widget service listens on port 6123 in the sample setup.\n",
         encoding="utf-8",
     )
-    (vault / "Restricted").mkdir()
-    (vault / "Restricted" / "Hidden.md").write_text(
+    private_hidden = tmp_path / "sources" / "private" / "Secrets"
+    private_hidden.mkdir(parents=True)
+    (private_hidden / "Hidden.md").write_text(
         "---\nmemory_id: mem-hidden\ntitle: Hidden\n---\n\n# Hidden\n\nwidget secret plan\n",
         encoding="utf-8",
     )
@@ -736,6 +731,7 @@ def test_private_mode_reads_a_copy_and_writes_only_to_the_output_dir(tmp_path: P
     cases.write_text(
         json.dumps(
             {
+                "hidden_paths": ["private/Secrets"],
                 "cases": [
                     {
                         "id": "widget-port",

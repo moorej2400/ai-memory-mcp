@@ -3,14 +3,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from .artifacts.schema import ClosingSQLiteConnection, connect_artifact_db
 from .audit import append_event, file_lock
@@ -25,6 +27,50 @@ POINTER_REPLACE_RETRY_SECONDS = 2.0
 POINTER_REPLACE_RETRY_INTERVAL_SECONDS = 0.05
 RETIRED_GENERATIONS_DIR = "retired-generations"
 RETIREMENT_LEDGER = "retirement-ledger.jsonl"
+SECONDS_PER_DAY = 86_400.0
+# Window rules: (min_age_days, max_age_days, pick).
+# Each bounded window keeps its oldest valid copy so it hands a copy to the
+# next window; the unbounded >=30 day window keeps the newest valid copy.
+RETENTION_WINDOWS: tuple[tuple[float, float, str], ...] = (
+    (0.0, 1.0, "oldest"),
+    (1.0, 7.0, "oldest"),
+    (7.0, 30.0, "oldest"),
+    (30.0, float("inf"), "newest"),
+)
+# Strict patterns for derived files that this product creates.
+_DERIVED_STATE_FILE_RE = re.compile(
+    r"^(?:"
+    r"(?:generation|graph)-\d{8}T\d{12}Z-\d+(?:\.retired-\d+)?\.json"
+    r"|(?:index|artifact-index|artifact-segment)-\d{8}T\d{12}Z-\d+(?:\.retired-\d+)?\.sqlite(?:-wal|-shm|-journal)?"
+    r"|artifact-segment-compact-\d+(?:\.retired-\d+)?\.sqlite(?:-wal|-shm|-journal)?"
+    r")$"
+)
+_KNOWN_STATE_NON_DERIVED_FILES = {
+    "current-generation.json",
+    "generation-health.json",
+    "current-index.json",
+    "current-artifact-index.json",
+    "artifact-compaction.json",
+    "artifact-compaction-health.json",
+    "markdown-freshness.json",
+    "segment-bindings.json",
+    "sync-jobs.jsonl",
+    "feedback.sqlite3",
+    "feedback.sqlite3-wal",
+    "feedback.sqlite3-shm",
+    "feedback.sqlite3-journal",
+    "feedback.jsonl",
+    "dream-transcript-watermarks.json",
+    "dream-runs",
+    "model-host",
+    "leases",
+    "retired-generation-leases",
+}
+_KNOWN_RETIRED_METADATA_FILES = {
+    RETIREMENT_LEDGER,
+    "retirement-ledger.json",
+    "segment-bindings.json",
+}
 # These SQLite messages describe a busy or unreadable file, not bad content.
 _TRANSIENT_SQLITE_MESSAGES = (
     "locked",
@@ -39,18 +85,111 @@ class GenerationValidationError(RuntimeError):
     """A generation could not be checked. Its validity is unknown."""
 
 
+@dataclass(frozen=True, slots=True)
+class RetentionCandidate:
+    """One valid generation eligible for retention selection."""
+
+    generation_id: str
+    published_at: float
+    manifest_path: Path | None = None
+
+
+def select_retained_generations(
+    candidates: Sequence[RetentionCandidate],
+    now: float,
+    *,
+    latest_count: int = constants.GENERATION_RETENTION_COUNT,
+) -> list[RetentionCandidate]:
+    """Select which valid generations to keep under the tiered retention rule.
+
+    Keeps the newest ``latest_count`` valid generations (default 2), plus:
+    - the oldest valid generation in ``[0, 1)`` days,
+    - the oldest valid generation in ``[1, 7)`` days,
+    - the oldest valid generation in ``[7, 30)`` days,
+    - the newest valid generation in ``[30, inf)`` days.
+
+    A future-dated generation (``published_at > now``) cannot push a real
+    generation (``published_at <= now``) out of the latest slots.
+    """
+    if not candidates:
+        return []
+    real = sorted(
+        (item for item in candidates if item.published_at <= now),
+        key=lambda item: (item.published_at, item.generation_id),
+        reverse=True,
+    )
+    future = sorted(
+        (item for item in candidates if item.published_at > now),
+        key=lambda item: (item.published_at, item.generation_id),
+        reverse=True,
+    )
+    ordered = [*real, *future]
+    selected: dict[tuple[str, Path | None], RetentionCandidate] = {}
+
+    def _key(item: RetentionCandidate) -> tuple[str, Path | None]:
+        return (item.generation_id, item.manifest_path)
+
+    for item in ordered[: max(0, latest_count)]:
+        selected[_key(item)] = item
+    for low_days, high_days, pick in RETENTION_WINDOWS:
+        in_window = [
+            item
+            for item in ordered
+            if low_days <= max(0.0, (now - item.published_at) / SECONDS_PER_DAY) < high_days
+        ]
+        if not in_window:
+            continue
+        if pick == "oldest":
+            chosen = min(in_window, key=lambda item: (item.published_at, item.generation_id))
+        else:
+            chosen = max(in_window, key=lambda item: (item.published_at, item.generation_id))
+        selected[_key(chosen)] = chosen
+    return sorted(
+        selected.values(),
+        key=lambda item: (item.published_at, item.generation_id),
+        reverse=True,
+    )
+
+
+def _manifest_published_timestamp(manifest: dict[str, Any], path: Path) -> float:
+    raw = manifest.get("published_at")
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        except ValueError:
+            pass
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _is_known_non_derived_state_entry(entry: Path) -> bool:
+    name = entry.name
+    return (
+        name in _KNOWN_STATE_NON_DERIVED_FILES
+        or name == RETIRED_GENERATIONS_DIR
+        or name.endswith((".lock", ".tmp"))
+        or name.startswith(".generation-lease-")
+        or (name.startswith(".generation-") and name.endswith(".partial"))
+        or (name.startswith("sync-job-") and name.endswith(".json"))
+    )
+
+
 def _directory_storage_bytes(root: Path) -> int:
     total = 0
     try:
-        candidates = list(root.rglob("*"))
+        for path in root.rglob("*"):
+            try:
+                if path.is_file():
+                    total += path.stat().st_size
+            except FileNotFoundError:
+                continue
     except FileNotFoundError:
-        return total
-    for path in candidates:
-        try:
-            if path.is_file():
-                total += path.stat().st_size
-        except FileNotFoundError:
-            continue
+        pass
     return total
 
 
@@ -86,16 +225,22 @@ def _read_json_checked(path: Path) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _state_child(settings: Settings, name: object) -> Path | None:
+def _child_in_directory(directory: Path, name: object) -> Path | None:
     if not isinstance(name, str) or not name or Path(name).name != name:
         return None
-    candidate = settings.state_dir / name
+    candidate = directory / name
+    if candidate.is_symlink():
+        return None
     try:
-        if candidate.resolve().parent != settings.state_dir.resolve():
+        if candidate.resolve().parent != directory.resolve():
             return None
     except OSError:
         return None
     return candidate
+
+
+def _state_child(settings: Settings, name: object) -> Path | None:
+    return _child_in_directory(settings.state_dir, name)
 
 
 def load_current_generation(settings: Settings) -> dict[str, Any] | None:
@@ -343,17 +488,57 @@ def _sqlite_metrics(path: Path, count_sql: str) -> dict[str, Any]:
     }
 
 
-def _artifact_metrics(path: Path) -> dict[str, Any]:
-    from .artifacts.vector_index import artifact_segment_paths
+def _artifact_metrics(
+    path: Path,
+    search_dirs: Sequence[Path] | None = None,
+) -> dict[str, Any]:
+    """Verify an artifact snapshot and its referenced segments."""
+    from .artifacts.vector_index import (
+        MAX_SEGMENT_FANOUT,
+        _manifest_segment_bindings,
+        _verify_segment,
+    )
 
-    segments = artifact_segment_paths(path)
-    if not segments:
-        return _sqlite_metrics(path, "SELECT count(*) FROM bursts")
+    dirs = list(search_dirs) if search_dirs is not None else [path.parent]
+    with sqlite3.connect(
+        f"file:{path.resolve().as_posix()}?mode=ro",
+        uri=True,
+        factory=ClosingSQLiteConnection,
+    ) as connection:
+        has_segments = bool(
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'vector_segments'"
+            ).fetchone()
+        )
+        if not has_segments:
+            return _sqlite_metrics(path, "SELECT count(*) FROM bursts")
+        names = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT path FROM vector_segments ORDER BY ordinal"
+            )
+        ]
+        bindings = _manifest_segment_bindings(connection)
+    if len(names) > MAX_SEGMENT_FANOUT or any(
+        Path(name).name != name or not name.startswith("artifact-segment-")
+        for name in names
+    ):
+        raise ValueError("The vector segment references are not valid.")
+    by_name: dict[str, Path] = {}
+    for name in names:
+        found = _find_in_dirs(dirs, name)
+        if found is None:
+            raise FileNotFoundError(name)
+        by_name[name] = found
+    for binding in bindings:
+        seg_path = by_name.get(binding.name) or _find_in_dirs(dirs, binding.name)
+        if seg_path is None or not _verify_segment(seg_path, binding):
+            raise ValueError("The vector segment integrity check failed.")
     # Segment contents were checked when built. Rechecking the entire immutable
     # corpus here would make every delta publication proportional to corpus size.
     metrics = _sqlite_metrics(path, "SELECT value FROM metadata WHERE key = 'bursts'")
-    metrics["bytes"] += sum(segment.stat().st_size for segment in segments)
-    metrics["segment_fanout"] = len(segments)
+    metrics["bytes"] += sum(segment.stat().st_size for segment in by_name.values())
+    metrics["segment_fanout"] = len(names)
     return metrics
 
 
@@ -449,9 +634,44 @@ def _transient_validation_error(exc: BaseException) -> bool:
     return False
 
 
+def _component_search_dirs(
+    settings: Settings,
+    *,
+    manifest_dir: Path | None = None,
+) -> list[Path]:
+    dirs: list[Path] = []
+    for directory in (manifest_dir, settings.state_dir, retired_generations_dir(settings)):
+        if directory is not None and directory not in dirs and directory.is_dir() and not directory.is_symlink():
+            dirs.append(directory)
+    return dirs
+
+
+def _find_in_dirs(search_dirs: Sequence[Path], name: object) -> Path | None:
+    for directory in search_dirs:
+        candidate = _child_in_directory(directory, name)
+        if candidate is not None and candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_manifest_component(
+    settings: Settings,
+    name: object,
+    *,
+    manifest_dir: Path | None = None,
+) -> Path | None:
+    """Resolve a component file across manifest_dir, state_dir, and retired-generations."""
+    return _find_in_dirs(
+        _component_search_dirs(settings, manifest_dir=manifest_dir),
+        name,
+    )
+
+
 def _valid_generation_components(
     settings: Settings,
     manifest: dict[str, Any],
+    *,
+    manifest_dir: Path | None = None,
 ) -> bool:
     """Return whether every component of one manifest is present and intact.
 
@@ -459,16 +679,26 @@ def _valid_generation_components(
     raises GenerationValidationError, so a caller never retires or prunes a
     possibly good rollback generation because of a transient lock.
     """
-    markdown = _state_child(settings, manifest.get("markdown_snapshot"))
-    artifact = _state_child(settings, manifest.get("artifact_snapshot"))
-    graph = _state_child(settings, manifest.get("graph_snapshot"))
+    markdown = _resolve_manifest_component(
+        settings, manifest.get("markdown_snapshot"), manifest_dir=manifest_dir
+    )
+    artifact = _resolve_manifest_component(
+        settings, manifest.get("artifact_snapshot"), manifest_dir=manifest_dir
+    )
+    graph = _resolve_manifest_component(
+        settings, manifest.get("graph_snapshot"), manifest_dir=manifest_dir
+    )
     if not markdown or not artifact or not graph:
         return False
     try:
         if not markdown.is_file() or not artifact.is_file() or not graph.is_file():
             return False
         _sqlite_metrics(markdown, "SELECT count(*) FROM chunks")
-        _artifact_metrics(artifact)
+        search_dirs = _component_search_dirs(
+            settings,
+            manifest_dir=manifest_dir or artifact.parent,
+        )
+        _artifact_metrics(artifact, search_dirs)
         graph_metrics = _graph_metrics(graph, markdown.name)
         expected_graph = graph_layer(manifest.get("layers"))
         if not isinstance(expected_graph, dict):
@@ -517,6 +747,8 @@ def _generation_manifests(directory: Path) -> list[tuple[str, Path, dict[str, An
     """
     manifests: list[tuple[str, Path, dict[str, Any]]] = []
     for path in directory.glob("generation-*.json"):
+        if path.is_symlink() or path.name == "generation-health.json":
+            continue
         try:
             payload = _read_json_checked(path)
         except OSError as exc:
@@ -541,8 +773,131 @@ def _latest_redaction_revision(settings: Settings) -> int:
                 "WHERE operation = 'redact'"
             ).fetchone()
             return int(row[0]) if row is not None and row[0] is not None else 0
-    except (OSError, sqlite3.DatabaseError, TypeError, ValueError):
-        return 0
+    except (OSError, sqlite3.DatabaseError, TypeError, ValueError) as exc:
+        raise GenerationValidationError(
+            f"The artifact redaction revision could not be read: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _select_valid_retained_paths(
+    settings: Settings,
+    eligible: list[RetentionCandidate],
+    manifest_by_path: dict[Path, tuple[str, Path, dict[str, Any]]],
+    current_resolved: Path,
+    moment: float,
+) -> set[Path]:
+    """Select retained generations by date first and validate only chosen copies."""
+    validated: dict[Path, bool] = {current_resolved: True}
+    pool = list(eligible)
+    while pool:
+        chosen = select_retained_generations(pool, moment, latest_count=settings.generation_retention_count)
+        invalid: set[Path] = set()
+        for item in chosen:
+            path = item.manifest_path
+            if path is None or path in validated:
+                continue
+            _, manifest_path, manifest = manifest_by_path[path]
+            validated[path] = _valid_generation_components(settings, manifest, manifest_dir=manifest_path.parent)
+            if not validated[path]:
+                invalid.add(path)
+        if not invalid:
+            return {current_resolved, *(item.manifest_path for item in chosen if item.manifest_path is not None)}
+        pool = [item for item in pool if item.manifest_path not in invalid]
+    return {current_resolved}
+
+
+def _manifest_component_paths(
+    settings: Settings,
+    manifest_path: Path,
+    manifest: dict[str, Any],
+) -> set[Path]:
+    paths = {manifest_path.resolve()}
+    for key in ("markdown_snapshot", "artifact_snapshot", "graph_snapshot"):
+        component = _resolve_manifest_component(settings, manifest.get(key), manifest_dir=manifest_path.parent)
+        if component is not None:
+            paths.add(component.resolve())
+    return paths
+
+
+def _protected_paths_for_manifests(
+    settings: Settings,
+    manifests: Sequence[tuple[str, Path, dict[str, Any]]],
+) -> set[Path]:
+    from .artifacts.vector_index import artifact_segment_names
+
+    keep: set[Path] = set()
+    for _, manifest_path, manifest in manifests:
+        keep.update(_manifest_component_paths(settings, manifest_path, manifest))
+    for component in list(keep):
+        if component.name.startswith("artifact-index-"):
+            try:
+                names = artifact_segment_names(component)
+            except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+                # Without the segment list, no segment is safe to delete.
+                raise GenerationValidationError(
+                    f"The segment list of {component.name} could not be read: {type(exc).__name__}"
+                ) from exc
+            for name in names:
+                seg = _resolve_manifest_component(settings, name, manifest_dir=component.parent)
+                keep.add((seg or settings.state_dir / name).resolve())
+    return keep
+
+
+def _all_generation_manifests(settings: Settings) -> list[tuple[str, Path, dict[str, Any]]]:
+    """Return manifests from state_dir and retired-generations, deduplicated by id."""
+    manifests = _generation_manifests(settings.state_dir)
+    seen_ids = {str(item[2].get("generation_id")) for item in manifests}
+    archive = retired_generations_dir(settings)
+    if archive.is_dir() and not archive.is_symlink():
+        for item in _generation_manifests(archive):
+            gid = str(item[2].get("generation_id"))
+            if gid not in seen_ids:
+                manifests.append(item)
+                seen_ids.add(gid)
+    return manifests
+
+
+def _retention_snapshot(
+    settings: Settings,
+    *,
+    remove_stale_leases: bool,
+) -> tuple[dict[str, Any] | None, set[str], dict[str, Any] | None]:
+    """Read pointer, active leases, and compaction record under generation-retention.lock."""
+    with file_lock(
+        settings.state_dir / "generation-retention.lock",
+        settings.index_lock_timeout_seconds,
+    ):
+        return (
+            load_current_generation(settings),
+            _active_generation_leases(settings, remove_stale=remove_stale_leases),
+            _read_json(settings.state_dir / "artifact-compaction.json"),
+        )
+
+
+def _protected_compaction_segment(
+    settings: Settings,
+    current_manifest: dict[str, Any] | None,
+    compacted: dict[str, Any] | None,
+) -> Path | None:
+    """Protect a compacted segment only if its source_segments belong to current."""
+    if not compacted or current_manifest is None:
+        return None
+    source_segments = compacted.get("source_segments")
+    if not isinstance(source_segments, list) or not source_segments:
+        return None
+    artifact = _resolve_manifest_component(settings, current_manifest.get("artifact_snapshot"), manifest_dir=settings.state_dir)
+    if artifact is None:
+        return None
+    from .artifacts.vector_index import artifact_segment_names
+
+    try:
+        current_segments = set(artifact_segment_names(artifact))
+    except (OSError, sqlite3.DatabaseError, ValueError):
+        return None
+    if not all(isinstance(name, str) and name in current_segments for name in source_segments):
+        return None
+    return _state_child(settings, compacted.get("compacted_segment"))
 
 
 def _protected_state_files(
@@ -550,90 +905,57 @@ def _protected_state_files(
     *,
     legacy_keep: set[Path],
     remove_stale_leases: bool = True,
+    now: float | None = None,
 ) -> tuple[set[Path], dict[str, Any]]:
-    """Return the state files that retention and pruning must keep.
-
-    The set holds the current generation, the verified last-good generations,
-    leased generations, and all vector segments that they reference.
-    """
-    current = load_current_generation(settings)
+    """Return the state files that retention and pruning must keep."""
+    current, leased_ids, compacted = _retention_snapshot(settings, remove_stale_leases=remove_stale_leases)
     if current is None:
         raise RuntimeError("Retention requires a valid current generation.")
-    manifests = _generation_manifests(settings.state_dir)
+    moment = time.time() if now is None else float(now)
+    all_manifests = _all_generation_manifests(settings)
     current_id = str(current["generation_id"])
     current_entry = next(
-        (
-            item
-            for item in manifests
-            if str(item[2].get("generation_id")) == current_id
-        ),
+        (item for item in all_manifests if item[1].parent == settings.state_dir and str(item[2].get("generation_id")) == current_id),
         None,
     )
-    if current_entry is None or not _valid_generation_components(
-        settings,
-        current_entry[2],
-    ):
+    if current_entry is None or not _valid_generation_components(settings, current_entry[2], manifest_dir=settings.state_dir):
         raise RuntimeError("The active generation failed retention validation.")
-    retained = [current_entry]
+
     redaction_floor = _latest_redaction_revision(settings)
-    for item in manifests:
+    current_resolved = current_entry[1].resolve()
+    manifest_by_path: dict[Path, tuple[str, Path, dict[str, Any]]] = {current_resolved: current_entry}
+    eligible = [RetentionCandidate(current_id, _manifest_published_timestamp(current_entry[2], current_entry[1]), current_resolved)]
+    for item in all_manifests:
         if item[1] == current_entry[1]:
             continue
-        # Never keep a pre-redaction generation active in state_dir: its
-        # immutable artifact segments may still contain redacted text.
+        # Never keep a pre-redaction generation at any age: its immutable
+        # artifact segments may still contain redacted text.
         if redaction_floor > 0:
-            raw_counter = item[2].get("artifact_change_counter")
-            item_counter = int(raw_counter) if raw_counter is not None else -1
+            try:
+                item_counter = int(item[2].get("artifact_change_counter"))  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                item_counter = -1
             if item_counter < redaction_floor:
                 continue
-        if _valid_generation_components(settings, item[2]):
-            retained.append(item)
-        if len(retained) >= settings.generation_retention_count:
-            break
-    last_good_available = len(retained) >= min(
-        settings.generation_retention_count,
-        2,
-    )
-    retained_paths = {path.resolve() for _, path, _ in retained}
-    leased_generation_ids = _active_generation_leases(
-        settings,
-        remove_stale=remove_stale_leases,
-    )
-    keep = {path.resolve() for path in legacy_keep if path.is_file()}
-    for _, manifest_path, manifest in manifests:
-        if (
-            manifest_path.resolve() not in retained_paths
-            and str(manifest.get("generation_id")) not in leased_generation_ids
-        ):
-            continue
-        keep.add(manifest_path.resolve())
-        for key in ("markdown_snapshot", "artifact_snapshot", "graph_snapshot"):
-            component = _state_child(settings, manifest.get(key))
-            if component is not None and component.is_file():
-                keep.add(component.resolve())
+        resolved = item[1].resolve()
+        manifest_by_path[resolved] = item
+        eligible.append(RetentionCandidate(str(item[2].get("generation_id") or item[1].name), _manifest_published_timestamp(item[2], item[1]), resolved))
 
-    from .artifacts.vector_index import artifact_segment_names
-
-    for component in list(keep):
-        if component.name.startswith("artifact-index-"):
-            try:
-                names = artifact_segment_names(component)
-            except (OSError, sqlite3.DatabaseError, ValueError) as exc:
-                # Without the segment list, no segment is safe to move.
-                raise GenerationValidationError(
-                    f"The segment list of {component.name} could not be read: "
-                    f"{type(exc).__name__}"
-                ) from exc
-            keep.update((settings.state_dir / name).resolve() for name in names)
-    compacted = _read_json(settings.state_dir / "artifact-compaction.json")
-    if compacted:
-        path = _state_child(settings, compacted.get("compacted_segment"))
-        if path is not None:
-            keep.add(path.resolve())
+    retained_paths = _select_valid_retained_paths(settings, eligible, manifest_by_path, current_resolved, moment)
+    keep = {path.resolve() for path in legacy_keep if path.is_file() and not path.is_symlink()}
+    kept_manifests: list[tuple[str, Path, dict[str, Any]]] = []
+    for item in all_manifests:
+        if item[1].resolve() in retained_paths or str(item[2].get("generation_id")) in leased_ids:
+            kept_manifests.append(item)
+    keep.update(_protected_paths_for_manifests(settings, kept_manifests))
+    compacted_path = _protected_compaction_segment(settings, current_entry[2], compacted)
+    if compacted_path is not None:
+        keep.add(compacted_path.resolve())
     return keep, {
-        "manifests": manifests,
-        "verified_generations": len(retained),
-        "last_good_available": last_good_available,
+        "manifests": all_manifests,
+        "retained_manifest_paths": retained_paths,
+        "verified_generations": len(retained_paths),
+        "last_good_available": len(retained_paths) >= min(settings.generation_retention_count, 2),
     }
 
 
@@ -641,48 +963,134 @@ def retired_generations_dir(settings: Settings) -> Path:
     return settings.state_dir / RETIRED_GENERATIONS_DIR
 
 
-def _record_retirement(archive: Path, destination: Path, source_name: str) -> None:
-    # The ledger gives the prune command the real retirement time. A moved
-    # file keeps its original modification time.
-    with (archive / RETIREMENT_LEDGER).open("a", encoding="utf-8", newline="\n") as stream:
-        stream.write(
-            json.dumps(
-                {
-                    "name": destination.name,
-                    "source_name": source_name,
-                    "retired_at": time.time(),
-                },
-                sort_keys=True,
-            )
-            + "\n"
-        )
-        stream.flush()
-
-
-def _retire_file(archive: Path, path: Path) -> Path:
-    archive.mkdir(exist_ok=True)
-    destination = archive / path.name
-    if destination.exists():
-        # Never replace an earlier retired file. A replacement deletes it.
-        destination = archive / f"{path.stem}.retired-{time.time_ns()}{path.suffix}"
-    path.replace(destination)
+def _is_safe_derived_target(path: Path, allowed_parent: Path) -> bool:
+    """Verify path is a regular non-symlink file strictly inside allowed_parent."""
+    if path.is_symlink():
+        return False
     try:
-        _record_retirement(archive, destination, path.name)
+        return path.is_file() and path.resolve().parent == allowed_parent.resolve()
     except OSError:
-        # The move succeeded. Without a ledger entry, the prune command uses
-        # the file status change time as the retirement time.
+        return False
+
+
+def plan_generation_retention(
+    settings: Settings,
+    *,
+    legacy_keep: set[Path],
+    remove_stale_leases: bool = True,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Compute the retention plan without changing any file.
+
+    Returns the files to delete permanently, protected files, and the count of
+    unknown or symlinked entries that retention will leave untouched.
+    """
+    # List the files first. A compaction that publishes later is not in the list, and
+    # one that published earlier has its record in the snapshot below.
+    archive = retired_generations_dir(settings)
+    listed = {
+        root: sorted(root.iterdir(), key=lambda item: item.name)
+        for root in (settings.state_dir, archive)
+        if root.is_dir() and not root.is_symlink()
+    }
+    keep, summary = _protected_state_files(
+        settings,
+        legacy_keep=legacy_keep,
+        remove_stale_leases=remove_stale_leases,
+        now=now,
+    )
+    candidates: dict[Path, str] = {}
+    unknown_files = 0
+    state_root = settings.state_dir
+
+    # Scan state_dir for obsolete derived files and count unknown/symlink entries.
+    if state_root.is_dir():
+        for entry in listed.get(state_root, ()):
+            if entry.is_symlink():
+                unknown_files += 1
+                continue
+            if _DERIVED_STATE_FILE_RE.match(entry.name):
+                if _is_safe_derived_target(entry, state_root):
+                    if entry.resolve() not in keep:
+                        candidates[entry] = "derived"
+                else:
+                    unknown_files += 1
+            elif not _is_known_non_derived_state_entry(entry):
+                unknown_files += 1
+
+    # Scan retired-generations/ from older versions through the same rule.
+    if archive.is_symlink():
+        unknown_files += 1
+    elif archive.is_dir():
+        for entry in listed.get(archive, ()):
+            if entry.is_symlink():
+                unknown_files += 1
+                continue
+            if entry.name in _KNOWN_RETIRED_METADATA_FILES:
+                continue
+            if _is_safe_derived_target(entry, archive):
+                resolved = entry.resolve()
+                if _DERIVED_STATE_FILE_RE.match(entry.name):
+                    if resolved not in keep:
+                        candidates[entry] = "retired"
+                elif resolved not in keep:
+                    unknown_files += 1
+            else:
+                unknown_files += 1
+
+    # Delete obsolete manifests first so a crash mid-deletion leaves remaining
+    # unreferenced snapshots cleanly removable on the next pass.
+    ordered = sorted(
+        candidates.items(),
+        key=lambda item: (
+            0 if item[0].name.startswith("generation-") else 1,
+            str(item[0]),
+        ),
+    )
+    return {
+        "keep": keep,
+        "candidates": ordered,
+        "unknown_files": unknown_files,
+        "verified_generations": summary["verified_generations"],
+        "last_good_available": summary["last_good_available"],
+        "retained_manifest_paths": summary["retained_manifest_paths"],
+    }
+
+
+def _cleanup_empty_retired_dir(archive: Path) -> None:
+    """Remove retirement metadata and retired-generations dir when no retired files remain."""
+    if not archive.is_dir() or archive.is_symlink():
+        return
+    try:
+        entries = list(archive.iterdir())
+    except OSError:
+        return
+    if any(entry.name not in _KNOWN_RETIRED_METADATA_FILES for entry in entries):
+        return
+    for entry in entries:
+        if not entry.is_symlink() and entry.is_file():
+            try:
+                entry.unlink()
+            except OSError:
+                return
+    try:
+        archive.rmdir()
+    except OSError:
         pass
-    return destination
 
 
 def _directory_file_totals(directory: Path) -> tuple[int, int]:
     files = 0
     total = 0
-    if not directory.is_dir():
+    if not directory.is_dir() or directory.is_symlink():
         return files, total
     for item in directory.iterdir():
         try:
-            if item.is_file() and item.name != RETIREMENT_LEDGER:
+            if (
+                not item.is_symlink()
+                and item.is_file()
+                and item.name not in _KNOWN_RETIRED_METADATA_FILES
+            ):
                 files += 1
                 total += item.stat().st_size
         except FileNotFoundError:
@@ -690,55 +1098,46 @@ def _directory_file_totals(directory: Path) -> tuple[int, int]:
     return files, total
 
 
-def _retire_old_generations(
-    settings: Settings,
+def _deferred_retention_record(
+    archive: Path,
+    reason: str,
     *,
-    legacy_keep: set[Path],
-    legacy_candidates: set[Path] | None = None,
+    removal_errors: int = 0,
+    unknown_files: int = 0,
+    verified_generations: int = 0,
+    last_good_available: bool = False,
 ) -> dict[str, Any]:
-    """Move superseded derived files to retired-generations.
+    retired_files, retired_bytes = _directory_file_totals(archive)
+    return {
+        "removed_files": 0,
+        "removed_bytes": 0,
+        "removal_errors": removal_errors,
+        "unknown_files": unknown_files,
+        "deferred": True,
+        "deferred_reason": reason,
+        "verified_generations": verified_generations,
+        "last_good_available": last_good_available,
+        "retired_files": retired_files,
+        "retired_bytes": retired_bytes,
+    }
 
-    Automatic retention never deletes a file. The user-invoked
-    ``ai-memory-prune-generations`` command reclaims retired files.
-    """
+
+def _execute_retention_plan(
+    settings: Settings,
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    """Permanently delete obsolete derived files listed in a retention plan."""
     archive = retired_generations_dir(settings)
-    try:
-        keep, summary = _protected_state_files(settings, legacy_keep=legacy_keep)
-    except GenerationValidationError as exc:
-        # A transient read error can hide a good rollback generation. Keep
-        # every file for this pass and try again at the next publication.
-        retired_files, retired_bytes = _directory_file_totals(archive)
-        return {
-            "removed_files": 0,
-            "removed_bytes": 0,
-            "removal_errors": 0,
-            "deferred": True,
-            "deferred_reason": str(exc),
-            "verified_generations": 0,
-            "last_good_available": False,
-            "retired_files": retired_files,
-            "retired_bytes": retired_bytes,
-        }
-
     removed = 0
     removed_bytes = 0
     removal_errors = 0
-    candidates: list[Path] = []
-    for _, manifest_path, manifest in summary["manifests"]:
-        candidates.append(manifest_path)
-        for key in ("markdown_snapshot", "artifact_snapshot", "graph_snapshot"):
-            component = _state_child(settings, manifest.get(key))
-            if component is not None:
-                candidates.append(component)
-    candidates.extend(legacy_candidates or set())
-    for path in sorted(set(candidates), key=lambda item: item.name):
-        if not path.is_file() or path.resolve() in keep:
+    for path, _kind in plan["candidates"]:
+        allowed_parent = archive if path.parent == archive else settings.state_dir
+        if not _is_safe_derived_target(path, allowed_parent):
             continue
         try:
             byte_count = path.stat().st_size
-            # Cleanup is best-effort after generation validation. A transient lock
-            # must not roll back to a generation whose files may already be moved.
-            _retire_file(archive, path)
+            path.unlink()
         except FileNotFoundError:
             continue
         except OSError:
@@ -746,17 +1145,56 @@ def _retire_old_generations(
             continue
         removed_bytes += byte_count
         removed += 1
+    _cleanup_empty_retired_dir(archive)
     retired_files, retired_bytes = _directory_file_totals(archive)
     return {
         "removed_files": removed,
         "removed_bytes": removed_bytes,
         "removal_errors": removal_errors,
+        "unknown_files": int(plan["unknown_files"]),
         "deferred": False,
-        "verified_generations": summary["verified_generations"],
-        "last_good_available": summary["last_good_available"],
+        "verified_generations": plan["verified_generations"],
+        "last_good_available": plan["last_good_available"],
         "retired_files": retired_files,
         "retired_bytes": retired_bytes,
     }
+
+
+def _retire_old_generations(
+    settings: Settings,
+    *,
+    legacy_keep: set[Path],
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Permanently delete obsolete derived index files under the retention rule.
+
+    Never touches canonical notes, raw artifact databases, attachments, logs,
+    leases, metadata, symlinks, or unknown files.
+    """
+    archive = retired_generations_dir(settings)
+    try:
+        plan = plan_generation_retention(
+            settings,
+            legacy_keep=legacy_keep,
+            now=now,
+        )
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        # A transient read error can hide a good rollback generation. Keep
+        # every file for this pass and try again at the next publication.
+        return _deferred_retention_record(archive, str(exc))
+    try:
+        return _execute_retention_plan(settings, plan)
+    except OSError as exc:
+        return _deferred_retention_record(
+            archive,
+            str(exc),
+            removal_errors=1,
+            unknown_files=int(plan["unknown_files"]),
+            verified_generations=plan["verified_generations"],
+            last_good_available=plan["last_good_available"],
+        )
 
 
 def _cleanup_failed_generation(
@@ -791,6 +1229,7 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
     health = generation_health(settings)
     layer = "artifact-schema"
     published = False
+    publication_final = False
     owned_paths: set[Path] = set()
     with file_lock(
         settings.state_dir / "generation.lock",
@@ -802,20 +1241,13 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
         # Otherwise a concurrent refresh can publish between the read and this lock.
         pointer_before = _read_json(settings.generation_pointer_path)
 
-        legacy_candidates = {
-            path
-            for pattern in (
-                "index-*.sqlite",
-                "artifact-index-*.sqlite",
-                "artifact-segment-*.sqlite",
-                "graph-*.json",
-            )
-            for path in settings.state_dir.glob(pattern)
-            if path.is_file()
-        }
         prior_artifact = current_artifact_index_path(settings)
-        if prior_artifact is not None and _latest_redaction_revision(settings) > 0:
-            prior_artifact = None
+        if prior_artifact is not None:
+            try:
+                if _latest_redaction_revision(settings) > 0:
+                    prior_artifact = None
+            except GenerationValidationError:
+                prior_artifact = None
         legacy_keep = {
             path
             for path in (
@@ -950,11 +1382,14 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
                     settings,
                     artifact.change_counter,
                 )
-                retention = _retire_old_generations(
-                    settings,
-                    legacy_keep=legacy_keep,
-                    legacy_candidates=legacy_candidates,
-                )
+            # Publication is now final: never roll back the pointer or delete
+            # the newly published files if retention or health logging fails.
+            publication_final = True
+            owned_paths.clear()
+            retention = _retire_old_generations(
+                settings,
+                legacy_keep=legacy_keep,
+            )
             completed = {
                 "generation_id": generation_id,
                 "at": manifest["published_at"],
@@ -1014,7 +1449,7 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
                 "_artifact_result": artifact,
             }
         except BaseException as exc:
-            if published:
+            if published and not publication_final:
                 if pointer_before is None:
                     try:
                         settings.generation_pointer_path.unlink()
@@ -1023,12 +1458,16 @@ def refresh_generation(settings: Settings) -> dict[str, Any]:
                 else:
                     _publish_json(settings.generation_pointer_path, pointer_before)
                 published = False
-            _cleanup_failed_generation(owned_paths)
-            _record_failure(
-                settings,
-                health,
-                layer=layer,
-                started_at=started_at,
-                exc=exc,
-            )
+            if not publication_final:
+                _cleanup_failed_generation(owned_paths)
+            try:
+                _record_failure(
+                    settings,
+                    health,
+                    layer=layer,
+                    started_at=started_at,
+                    exc=exc,
+                )
+            except OSError:
+                pass
             raise

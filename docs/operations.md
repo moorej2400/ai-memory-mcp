@@ -47,7 +47,7 @@ The command does not change the Markdown files.
 The command skips publication when no Markdown file changed.
 If a note has a read error, a parse error, or a duplicate `memory_id`, the command publishes nothing and exits with status 1.
 The error names a maximum of five of these files. Correct or move each file, then sync again.
-The indexer skips a symbolic link to a file, because its target can be a restricted file or a file outside the vault.
+The indexer skips a symbolic link to a file, because its target can be a hidden file or a file outside the vault.
 To add notes from a different folder, use `AI_MEMORY_RETRIEVAL_SOURCES`.
 
 This maintenance command does not publish a coordinated generation.
@@ -448,36 +448,72 @@ Restart each configured client after the command finishes.
 
 Use `memory_sync` after canonical Markdown or artifact data changes.
 The tool publishes one generation for Markdown, artifact vectors, and the note graph.
-The system keeps the active generation and one verified previous generation.
-An active recall lease prevents the move of its pinned generation.
+The system keeps the latest 2 valid generations and up to 4 older valid copies across age windows.
+An active recall lease prevents the deletion of its pinned generation.
 Retention never removes raw artifacts, revisions, tombstones, or required attachment objects.
+Retention never touches notes, backups, logs, metadata, symlinks, or unknown files.
 
-Sync never deletes a file.
-Sync moves superseded derived snapshots to the `retired-generations` directory in the index directory.
-The `retirement-ledger.jsonl` file in that directory records the time of each move.
+Sync keeps these valid generations after each publication:
+
+- The latest 2 valid generations (configured by `GENERATION_RETENTION_COUNT`).
+- The oldest valid generation in `[0, 1)` days.
+- The oldest valid generation in `[1, 7)` days.
+- The oldest valid generation in `[7, 30)` days.
+- The newest valid generation at 30 days or older.
+
+When a copy ages out of a window, the `[1, 7)` day window can be empty for up to 0.9 days.
+The `[7, 30)` day window can be empty for up to 4.6 days.
+In both cases, the next younger kept copy is close to that age.
+
+A generation from before a redaction never survives in any retention slot.
+If a recall lease pins a pre-redaction generation during a redaction sync, that copy stays until the lease ends.
+After the lease ends, the next sync or `ai-memory-prune-generations --apply` removes that copy.
+
+After each successful publication, sync permanently deletes other unreferenced derived index files.
+Sync deletes derived files in the index directory and in any legacy `retired-generations` directory.
+Sync runs validation and deletion outside the retention lock so recall queries do not wait.
+A file deletion error does not fail sync or roll back the published generation.
 
 A read error can occur when sync checks a previous generation.
-In that condition, sync moves no file and tries again at the next publication.
+In that condition, sync deletes no file and tries again at the next publication.
 The `retention` record in `generation-health.json` then contains `deferred` with the value `true`.
 
-### Reclaim disk space from retired generations
+### Restore a kept index copy
 
-The `ai-memory-prune-generations` command finds two types of candidates:
+To switch recall to a kept generation in the index directory or in `retired-generations/`, do these steps:
 
-- Items in `retired-generations` that are older than the retention age.
-- A legacy `.ai-memory/indexes` directory in the vault when the index directory is at a different location.
+1. Stop all processes that run `ai-memory-mcp` or `ai-memory-sync`.
+2. Find the target manifest file `generation-<id>.json` in the index directory or in `retired-generations/`.
+3. If the target manifest is in `retired-generations/`, copy the manifest and its referenced snapshot files into the index directory.
+   The manifest lists `markdown_snapshot`, `artifact_snapshot`, and `graph_snapshot`.
+   If `artifact_snapshot` references `artifact-segment-*.sqlite` files in `retired-generations/`, copy those segments into the index directory too.
+4. Write `current-generation.json` in the index directory with these fields:
 
-The command never selects the active generation or the last good generation.
+   ```json
+   {
+     "schema": "ai-memory/generation-pointer@1",
+     "generation_id": "<id>",
+     "manifest": "generation-<id>.json"
+   }
+   ```
+
+5. Start `ai-memory-mcp` and run one recall query to verify the restored copy.
+
+The next `memory_sync` or `ai-memory-sync` builds a new generation from the canonical notes and artifact database.
+
+### Reclaim disk space on demand
+
+The `ai-memory-prune-generations` command runs the same retention plan on demand.
+The command finds obsolete derived index files in the index directory and in `retired-generations`.
+
+The command never selects a generation kept by the retention rule.
 The command also never selects a generation that an active recall lease pins.
-The command does not select a legacy directory that has a change in the retention age.
-
-The default retention age is `GENERATION_RETENTION_DAYS` (7 days) in `src/ai_memory_mcp/constants.py`.
-Use `--min-age-days` on the command line to override it for one run.
+The command leaves unknown files and symlinks untouched.
 
 The command makes no change by default.
-The command shows each candidate with its size and age, and the total size.
+The command shows each candidate with its size and kind, and the total size.
 
-To reclaim disk space, do these steps:
+To reclaim disk space on demand, do these steps:
 
 1. Show the candidates:
 
@@ -486,32 +522,15 @@ To reclaim disk space, do these steps:
    ```
 
 2. Examine the list of candidates.
-3. Move the candidates to the Trash:
+3. Delete the candidates permanently:
 
    ```bash
    ai-memory-prune-generations --apply
    ```
 
-4. Empty the Trash when you do not need the files.
-
-With `--apply`, the command waits for a sync that runs.
-Sync cannot move files while the command works.
-
-On macOS, the command moves each candidate to `~/.Trash`.
-On Linux, the command uses the XDG Trash and writes a `.trashinfo` record for each candidate.
-A file manager can then restore the candidate to its initial location.
-
-On Windows, the command has no supported Trash location.
-On Windows, `--apply` stops with an error unless you also add `--permanent`.
-
-The `--permanent` flag deletes each candidate.
 You cannot recover a candidate after a permanent deletion.
-
-```bash
-ai-memory-prune-generations --apply --permanent
-```
-
-Use `--min-age-days` to set a different retention age for one run.
+With `--apply`, the command waits for a sync that runs.
+Sync cannot publish while the command deletes candidates.
 Use `--json` to show the result as JSON.
 
 The command stops before it changes a file when a generation check fails.

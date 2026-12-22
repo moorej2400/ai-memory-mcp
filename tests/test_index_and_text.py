@@ -144,19 +144,31 @@ def test_index_excludes_internal_data_markdown(tmp_path: Path) -> None:
 def test_markdown_discovery_prunes_excluded_directories(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     allowed = vault / "Projects" / "Allowed.md"
+    restricted_named = vault / "Restricted" / "Visible.md"
     excluded = [
         vault / ".hidden" / "Hidden.md",
-        vault / "Restricted" / "Restricted.md",
         vault / ".trash" / "Trash.md",
         vault / "Projects" / ".Hidden.md",
     ]
     allowed.parent.mkdir(parents=True)
     allowed.write_text("# Allowed\n", encoding="utf-8")
+    restricted_named.parent.mkdir(parents=True)
+    restricted_named.write_text("# Visible\n", encoding="utf-8")
     for path in excluded:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# Excluded\n", encoding="utf-8")
 
-    assert _eligible_markdown(vault) == [allowed]
+    assert _eligible_markdown(vault) == [allowed, restricted_named]
+
+    hidden_dir = vault / "Private"
+    hidden_file = vault / "Projects" / "Draft.md"
+    hidden_dir.mkdir(parents=True)
+    (hidden_dir / "Secret.md").write_text("# Secret\n", encoding="utf-8")
+    hidden_file.write_text("# Draft\n", encoding="utf-8")
+    assert _eligible_markdown(vault, hidden_paths=(hidden_dir, hidden_file)) == [
+        allowed,
+        restricted_named,
+    ]
 
 
 def test_semantic_vector_is_deterministic() -> None:

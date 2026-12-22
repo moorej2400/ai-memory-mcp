@@ -157,6 +157,7 @@ def _serialize_settings(settings: Settings) -> dict[str, Any]:
         }
         for source in settings.retrieval_sources
     ]
+    payload["hidden_paths"] = [str(path) for path in settings.hidden_paths]
     return payload
 
 
@@ -172,6 +173,9 @@ def _deserialize_settings(payload: dict[str, Any]) -> Settings:
             writable=bool(source.get("writable", False)),
         )
         for source in values.get("retrieval_sources", [])
+    )
+    values["hidden_paths"] = tuple(
+        Path(str(item)) for item in values.get("hidden_paths") or ()
     )
     values["archive_source_ids"] = tuple(
         str(item) for item in values.get("archive_source_ids") or ()

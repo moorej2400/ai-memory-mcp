@@ -6,9 +6,12 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterable
 
 from . import constants
 from .platform_paths import path_key
+
+_GLOB_CHARS = frozenset("*?[]")
 
 
 def project_root() -> Path:
@@ -115,8 +118,107 @@ def _retrieval_sources() -> tuple[MemorySource, ...]:
     return tuple(sorted(sources, key=lambda source: source.source_id))
 
 
+def hidden_file_ids(hidden_paths: Iterable[Path]) -> frozenset[tuple[int, int]]:
+    """Return ``(st_dev, st_ino)`` identities for existing hidden paths."""
+    ids: set[tuple[int, int]] = set()
+    for position, entry in enumerate(hidden_paths, start=1):
+        try:
+            st = entry.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise OSError(
+                exc.errno,
+                f"Cannot verify hidden path entry #{position}: {exc.strerror or type(exc).__name__}",
+            ) from None
+        ids.add((st.st_dev, st.st_ino))
+    return frozenset(ids)
+
+
+class HiddenPathMatcher:
+    """Precomputed matcher for hidden paths using path_key identity."""
+
+    __slots__ = ("_keys",)
+
+    def __init__(self, hidden_paths: Iterable[Path]) -> None:
+        self._keys = frozenset(path_key(entry) for entry in hidden_paths)
+
+    def matches(self, path: Path) -> bool:
+        cur = path.resolve()
+        return bool(self._keys) and any(path_key(p) in self._keys for p in (cur, *cur.parents))
+
+
+def is_path_hidden(path: Path, hidden_paths: Iterable[Path]) -> bool:
+    """Return True when path, any ancestor, or a symlink target is hidden."""
+    return HiddenPathMatcher(hidden_paths).matches(path)
+
+
+def is_within_root(child: Path, parent: Path) -> bool:
+    """Return True when child is equal to or inside parent."""
+    return is_path_hidden(child, (parent,))
+
+
+def _parse_hidden_paths() -> tuple[Path, ...]:
+    raw = os.getenv("AI_MEMORY_HIDDEN_PATHS", "").strip()
+    if not raw:
+        return ()
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("AI_MEMORY_HIDDEN_PATHS must be a JSON array of absolute paths.") from exc
+    if not isinstance(payload, list):
+        raise ValueError("AI_MEMORY_HIDDEN_PATHS must be a JSON array of absolute paths.")
+    parsed: list[Path] = []
+    for item in payload:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("Each entry in AI_MEMORY_HIDDEN_PATHS must be a non-empty path string.")
+        cleaned = item.strip()
+        expanded = Path(os.path.expandvars(cleaned)).expanduser()
+        if not expanded.is_absolute():
+            raise ValueError(f"AI_MEMORY_HIDDEN_PATHS entry must be an absolute path: {cleaned!r}.")
+        normalized = Path(os.path.abspath(expanded))
+        if any(ch in cleaned for ch in _GLOB_CHARS) and not normalized.exists():
+            raise ValueError(
+                f"AI_MEMORY_HIDDEN_PATHS does not accept wildcard patterns: {cleaned!r}. "
+                "Use exact folder or file paths."
+            )
+        parsed.append(normalized)
+    return tuple(parsed)
+
+
+def validate_hidden_paths(
+    hidden_paths: tuple[Path, ...],
+    *,
+    memory_root: Path,
+    retrieval_sources: tuple[MemorySource, ...],
+    warn_missing: bool = False,
+) -> None:
+    """Require each hidden path to stay inside a read-only retrieval source."""
+    if not hidden_paths:
+        return
+    read_only_roots = tuple(source.root for source in retrieval_sources)
+    for index, hidden in enumerate(hidden_paths, start=1):
+        if is_within_root(hidden, memory_root):
+            raise ValueError(
+                f"AI_MEMORY_HIDDEN_PATHS entry ({hidden}) is inside the writable vault ({memory_root}). "
+                "Hidden paths apply only to read-only AI_MEMORY_RETRIEVAL_SOURCES."
+            )
+        if any(is_within_root(hidden, root) for root in read_only_roots):
+            if warn_missing and not hidden.exists():
+                print(
+                    f"warning: AI_MEMORY_HIDDEN_PATHS entry #{index} does not exist on disk.",
+                    file=sys.stderr,
+                )
+            continue
+        raise ValueError(
+            f"AI_MEMORY_HIDDEN_PATHS entry ({hidden}) is not inside any configured "
+            "read-only AI_MEMORY_RETRIEVAL_SOURCES directory."
+        )
+
+
 _KNOWN_SETTINGS = frozenset({
     "AI_MEMORY_WORK_DIR", "AI_MEMORY_RETRIEVAL_SOURCES", "AI_MEMORY_DATA_DIR",
+    "AI_MEMORY_HIDDEN_PATHS",
     "AI_MEMORY_PRIVATE_REPOSITORY_TERMS", "AI_MEMORY_RETRIEVAL_EVAL_CASES",
     "AI_MEMORY_ARTIFACT_COMMAND", "AI_MEMORY_ARTIFACT_TIMEOUT_MS",
 })
@@ -214,6 +316,7 @@ class Settings:
     graph_path: Path
     primary_source_id: str = constants.PRIMARY_SOURCE_ID
     retrieval_sources: tuple[MemorySource, ...] = ()
+    hidden_paths: tuple[Path, ...] = ()
     host: str = constants.MCP_HOST
     port: int = constants.MCP_PORT
     semantic_dimensions: int = constants.HASHED_SEMANTIC_DIMENSIONS
@@ -249,6 +352,14 @@ class Settings:
     model_host_idle_seconds: float = constants.MODEL_HOST_IDLE_SECONDS
     model_host_timeout_seconds: float = constants.MODEL_HOST_TIMEOUT_SECONDS
 
+    def __post_init__(self) -> None:
+        validate_hidden_paths(
+            self.hidden_paths,
+            memory_root=self.memory_root,
+            retrieval_sources=self.retrieval_sources,
+            warn_missing=False,
+        )
+
     @classmethod
     def from_env(cls) -> "Settings":
         _load_dotenv(project_root() / ".env")
@@ -256,6 +367,13 @@ class Settings:
         root = _configured_path("AI_MEMORY_WORK_DIR", home / "AI-Memory")
         data_root = _configured_path("AI_MEMORY_DATA_DIR", root / ".ai-memory")
         retrieval_sources = _retrieval_sources()
+        hidden_paths = _parse_hidden_paths()
+        validate_hidden_paths(
+            hidden_paths,
+            memory_root=root,
+            retrieval_sources=retrieval_sources,
+            warn_missing=True,
+        )
         _validate_data_root(
             data_root, (root, *(source.root for source in retrieval_sources))
         )
@@ -281,6 +399,7 @@ class Settings:
             state_dir=state,
             graph_path=graph,
             retrieval_sources=retrieval_sources,
+            hidden_paths=hidden_paths,
             log_dir=data_root / "logs",
             data_dir=data_root,
             artifact_db=data_root / "raw" / "artifacts.sqlite3",

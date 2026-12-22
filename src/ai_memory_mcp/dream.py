@@ -51,7 +51,6 @@ from .artifacts.schema import connect_artifact_db
 from .briefing import (
     generate_global_memory_index,
     generate_scoped_briefing,
-    is_restricted_path,
     scope_slug,
 )
 from .config import Settings
@@ -767,7 +766,6 @@ def run_dream(
                 or rel.startswith("Archive/")
                 or rel.startswith("Briefings/")
                 or rel == "MEMORY.md"
-                or is_restricted_path(rel)
             ):
                 continue
             try:

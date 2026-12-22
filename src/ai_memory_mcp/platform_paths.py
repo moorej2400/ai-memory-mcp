@@ -7,14 +7,10 @@ being rediscovered at each call site.
 
 from __future__ import annotations
 
-import errno
 import os
-import shutil
 import sys
-import time
 from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import quote
 
 WINDOWS = os.name == "nt"
 MACOS = sys.platform == "darwin"
@@ -196,90 +192,3 @@ def pid_is_running(pid: int) -> bool:
     except OSError:
         return False
     return True
-
-
-def trash_directory() -> Path | None:
-    """Return the per-user trash directory, or None when none is safe to use.
-
-    Windows has no Recycle Bin path that this project can use without a new
-    dependency, so callers must ask for a permanent deletion there.
-    """
-    if WINDOWS:
-        return None
-    home = Path.home()
-    if MACOS:
-        return home / ".Trash"
-    configured = os.environ.get("XDG_DATA_HOME")
-    return (Path(configured) if configured else home / ".local" / "share") / "Trash"
-
-
-def _unique_child(directory: Path, name: str) -> Path:
-    candidate = directory / name
-    if not candidate.exists() and not candidate.is_symlink():
-        return candidate
-    stem, dot, suffix = name.partition(".")
-    stamp = time.strftime("%Y%m%dT%H%M%S")
-    for number in range(1, 10_000):
-        label = f"{stem} {stamp}-{number}"
-        candidate = directory / (f"{label}.{suffix}" if dot else label)
-        if not candidate.exists() and not candidate.is_symlink():
-            return candidate
-    raise FileExistsError(f"No free trash name for {name}.")
-
-
-def _move(source: Path, destination: Path) -> None:
-    try:
-        os.rename(source, destination)
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-        # A different volume needs a copy. shutil.move removes the source
-        # only after the copy completes.
-        shutil.move(str(source), str(destination))
-
-
-def move_to_trash(path: Path, *, trash_root: Path | None = None) -> Path:
-    """Move one file or directory to the user trash and return its new path.
-
-    macOS uses ``~/.Trash`` with a unique name. Other POSIX systems use the
-    XDG trash layout with a ``.trashinfo`` record, so a file manager can
-    restore the item to its original location.
-    """
-    root = trash_root if trash_root is not None else trash_directory()
-    if root is None:
-        raise OSError("This platform has no supported trash directory.")
-    source = path.absolute()
-    if MACOS:
-        root.mkdir(parents=True, exist_ok=True)
-        destination = _unique_child(root, source.name)
-        _move(source, destination)
-        return destination
-    files = root / "files"
-    info = root / "info"
-    files.mkdir(parents=True, exist_ok=True)
-    info.mkdir(parents=True, exist_ok=True)
-    for _attempt in range(100):
-        destination = _unique_child(files, source.name)
-        info_path = info / f"{destination.name}.trashinfo"
-        try:
-            # The specification reserves a trash name with the info file.
-            descriptor = os.open(
-                info_path,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600,
-            )
-        except FileExistsError:
-            continue
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(
-                "[Trash Info]\n"
-                f"Path={quote(str(source))}\n"
-                f"DeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n"
-            )
-        try:
-            _move(source, destination)
-        except BaseException:
-            info_path.unlink(missing_ok=True)
-            raise
-        return destination
-    raise FileExistsError(f"No free trash name for {source.name}.")

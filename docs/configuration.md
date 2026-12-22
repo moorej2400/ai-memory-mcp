@@ -12,6 +12,7 @@ Run setup, set the notes folder, and start your client.
 |---|---|---|
 | `AI_MEMORY_WORK_DIR` | `~/AI-Memory` | Sets the only writable Markdown notes folder. |
 | `AI_MEMORY_RETRIEVAL_SOURCES` | `{}` | Maps optional extra read-only Markdown source IDs to folders as JSON. |
+| `AI_MEMORY_HIDDEN_PATHS` | `[]` | Lists exact folders or files inside read-only sources that the server hides as JSON. |
 | `AI_MEMORY_DATA_DIR` | `<AI_MEMORY_WORK_DIR>/.ai-memory` | Sets the folder for derived indexes, logs, raw artifacts, and backups. |
 
 Use a JSON object for `AI_MEMORY_RETRIEVAL_SOURCES`:
@@ -26,6 +27,23 @@ Use only lowercase letters, numbers, and hyphens.
 The server writes no Markdown files outside `AI_MEMORY_WORK_DIR`.
 The indexer reads all configured sources without changing them.
 The indexer excludes the hidden `.ai-memory` folder.
+
+### Hidden paths in read-only sources
+
+Use a JSON array of absolute folder or file paths for `AI_MEMORY_HIDDEN_PATHS`:
+
+```dotenv
+AI_MEMORY_HIDDEN_PATHS='["~/Reference/Private", "~/Reference/notes-draft.md"]'
+```
+
+Wildcard patterns are not allowed.
+Each path must be inside a directory listed in `AI_MEMORY_RETRIEVAL_SOURCES`.
+If a hidden path is outside all read-only sources or inside `AI_MEMORY_WORK_DIR`, startup stops with an error.
+If a hidden path does not exist on disk at startup, the server writes its list position to `stderr` and continues.
+The server hides matching folders, matching files, and symbolic links that point to them from indexing, recall, note reads, briefings, graphs, warnings, and logs.
+Older kept index copies can hold the text of a note that you hid after those copies were built, until tiered retention removes them (up to one month or longer for the oldest kept copy).
+No tool returns hidden text from any index copy.
+To delete older kept index copies immediately, stop the server, delete the older `generation-*.json`, `index-*.sqlite`, and `graph-*.json` files in `AI_MEMORY_DATA_DIR/indexes/` that `current-generation.json` does not name, and start the server again.
 
 ## Data folder layout
 
@@ -44,9 +62,9 @@ If you do not set `AI_MEMORY_DATA_DIR`, the server uses `<AI_MEMORY_WORK_DIR>/.a
 
 Small vault-scoped coordination files (capture locks, pending note IDs, history lock, and vault migration state) stay in `<AI_MEMORY_WORK_DIR>/.ai-memory/` so they remain with the notes folder.
 
-The system retains the active derived generation and one verified previous generation.
-Sync moves superseded derived files to `retired-generations` and never deletes a file.
-The [prune procedure](operations.md#reclaim-disk-space-from-retired-generations) reclaims retired files.
+The system retains the latest 2 valid derived generations plus up to 4 older copies across day, week, and month windows.
+After each publication, sync deletes other obsolete derived index files permanently and never touches canonical notes, raw artifacts, backups, or logs.
+The [prune procedure](operations.md#reclaim-disk-space-on-demand) runs the same retention plan on demand.
 
 ## Models and defaults
 

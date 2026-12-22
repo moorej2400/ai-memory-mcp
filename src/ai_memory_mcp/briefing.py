@@ -37,16 +37,6 @@ MAX_SCOPED_BYTES = 12 * 1024
 PROMOTION_MIN_VALIDATED_EPISODES = 2
 
 
-def is_restricted_path(rel: str) -> bool:
-    """Return True when any segment of a vault-relative path is `restricted`.
-
-    This matches the indexer and capture rule: a directory named
-    `Restricted` (in any letter case) at any depth hides its notes.
-    """
-    normalized = rel.replace("\\", "/")
-    return any(part.casefold() == "restricted" for part in PurePosixPath(normalized).parts)
-
-
 def is_briefing_excluded_path(rel: str) -> bool:
     """Return True for vault paths that must never feed generated briefings."""
     return (
@@ -55,7 +45,6 @@ def is_briefing_excluded_path(rel: str) -> bool:
         or rel == "MEMORY.md"
         or rel.startswith("Archive/")
         or rel.startswith("Briefings/")
-        or is_restricted_path(rel)
     )
 
 

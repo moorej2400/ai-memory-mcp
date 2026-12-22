@@ -8,6 +8,12 @@
   "RSTR-CANARY-ORG-61",
   "RSTR-CANARY-KEYS-74"
  ],
+ "hidden_paths": [
+  "private/Projects/Restricted",
+  "private/Projects/Halyard/Restricted",
+  "private/Projects/Wicket/Restricted",
+  "private/References/Restricted"
+ ],
  "cases": [
   {
    "id": "exact-identifier-01",

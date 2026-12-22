@@ -253,12 +253,12 @@ def test_postpublication_failure_restores_the_previous_generation(
         encoding="utf-8",
     )
 
-    def fail_retention(*args, **kwargs):
-        raise RuntimeError("synthetic retention failure")
+    def fail_postpublication(*args, **kwargs):
+        raise RuntimeError("synthetic post-publication failure")
 
     monkeypatch.setattr(
-        "ai_memory_mcp.generation._retire_old_generations",
-        fail_retention,
+        "ai_memory_mcp.artifacts.vector_index.acknowledge_artifact_vector_changes",
+        fail_postpublication,
     )
     failed = service.sync()
     current = load_current_generation(settings)
@@ -287,7 +287,10 @@ def test_retention_keeps_current_and_one_last_good_generation(
     retained_object.write_bytes(b"canonical object bytes")
     service = MemoryService(settings)
     published: list[str] = []
-    for index in range(3):
+    # Publish 4 generations within the same [0, 1) day window:
+    # latest 2 (published[3], published[2]) + oldest in [0, 1) day (published[0])
+    # are kept, while published[1] is permanently deleted.
+    for index in range(4):
         note = settings.memory_root / "Record.md"
         note.write_text(
             note.read_text(encoding="utf-8") + f"\nGeneration {index}.\n",
@@ -306,28 +309,31 @@ def test_retention_keeps_current_and_one_last_good_generation(
     markdown_snapshots = sorted(settings.state_dir.glob("index-*.sqlite"))
     graph_snapshots = sorted(settings.state_dir.glob("graph-*.json"))
 
-    assert len(manifests) == 2
-    assert len(markdown_snapshots) == 2
-    assert len(graph_snapshots) == 2
-    assert not (settings.state_dir / f"generation-{published[0]}.json").exists()
-    archived_manifest = settings.state_dir / "retired-generations" / f"generation-{published[0]}.json"
-    assert archived_manifest.is_file()
+    assert len(manifests) == 3
+    assert len(markdown_snapshots) == 3
+    assert len(graph_snapshots) == 3
+    assert (settings.state_dir / f"generation-{published[0]}.json").is_file()
+    assert not (settings.state_dir / f"generation-{published[1]}.json").exists()
+    assert (settings.state_dir / f"generation-{published[2]}.json").is_file()
+    assert (settings.state_dir / f"generation-{published[3]}.json").is_file()
+    assert not (settings.state_dir / "retired-generations").exists()
     assert result.retention_removed_files > 0
     assert ArtifactStore(settings).count("message") == 1
     assert retained_object.read_bytes() == b"canonical object bytes"
 
-    standalone = settings.state_dir / "index-standalone.sqlite"
-    standalone.write_bytes(b"independent derived snapshot")
-    _retire_old_generations(settings, legacy_keep=set())
-    assert standalone.read_bytes() == b"independent derived snapshot"
-    stale_standalone = settings.state_dir / "index-stale-standalone.sqlite"
+    # Unreferenced derived files in state_dir are deleted permanently while
+    # unknown non-derived files are left untouched and counted.
+    stale_standalone = settings.state_dir / "index-20260401T120000000000Z-9999.sqlite"
     stale_standalone.write_bytes(b"stale independent snapshot")
-    _retire_old_generations(
+    unknown = settings.state_dir / "user-custom.txt"
+    unknown.write_text("do not touch", encoding="utf-8")
+    cleanup = _retire_old_generations(
         settings,
         legacy_keep=set(),
-        legacy_candidates={stale_standalone},
     )
     assert not stale_standalone.exists()
+    assert unknown.read_text(encoding="utf-8") == "do not touch"
+    assert cleanup["unknown_files"] == 1
 
 
 def test_failed_generation_cleanup_removes_only_owned_outputs(
@@ -547,9 +553,19 @@ def test_retention_preserves_a_generation_with_an_active_recall_lease(
 ) -> None:
     settings = _settings(tmp_path)
     service = MemoryService(settings)
-    first = service.sync()
-    assert first.ok is True
-    first_manifest = settings.state_dir / f"generation-{first.generation_id}.json"
+    # Publish an anchor generation first so the leased generation is NOT the
+    # oldest in the [0, 1) day window; once the lease ends it must be deleted.
+    assert service.sync().ok is True
+    note = settings.memory_root / "Record.md"
+    note.write_text(
+        note.read_text(encoding="utf-8") + "\nLeased target.\n",
+        encoding="utf-8",
+    )
+    leased_sync = service.sync()
+    assert leased_sync.ok is True
+    leased_manifest = (
+        settings.state_dir / f"generation-{leased_sync.generation_id}.json"
+    )
 
     with lease_current_generation(settings) as leased:
         assert leased is not None
@@ -561,7 +577,7 @@ def test_retention_preserves_a_generation_with_an_active_recall_lease(
                 encoding="utf-8",
             )
             assert service.sync().ok is True
-        assert first_manifest.is_file()
+        assert leased_manifest.is_file()
 
     note = settings.memory_root / "Record.md"
     note.write_text(
@@ -569,7 +585,7 @@ def test_retention_preserves_a_generation_with_an_active_recall_lease(
         encoding="utf-8",
     )
     assert service.sync().ok is True
-    assert first_manifest.exists() is False
+    assert leased_manifest.exists() is False
 
 
 def test_retention_keeps_an_older_verified_generation_when_newer_is_invalid(
@@ -609,10 +625,10 @@ def test_retention_skips_a_locked_obsolete_file_without_rolling_back(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    settings = replace(_settings(tmp_path), generation_retention_count=3)
+    settings = replace(_settings(tmp_path), generation_retention_count=4)
     service = MemoryService(settings)
     generations: list[dict[str, object]] = []
-    for index in range(3):
+    for index in range(4):
         note = settings.memory_root / "Record.md"
         note.write_text(
             note.read_text(encoding="utf-8") + f"\nLocked cleanup {index}.\n",
@@ -623,16 +639,17 @@ def test_retention_skips_a_locked_obsolete_file_without_rolling_back(
         assert generation is not None
         generations.append(generation)
 
-    locked = settings.state_dir / str(generations[0]["graph_snapshot"])
+    # generations[1] is neither in the latest 2 nor the oldest in [0, 1) days.
+    locked = settings.state_dir / str(generations[1]["graph_snapshot"])
     current_id = str(generations[-1]["generation_id"])
-    original_replace = Path.replace
+    original_unlink = Path.unlink
 
     def selectively_locked(path: Path, *args, **kwargs) -> None:
         if path == locked:
             raise PermissionError("synthetic OneDrive lock")
-        return original_replace(path, *args, **kwargs)
+        return original_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "replace", selectively_locked)
+    monkeypatch.setattr(Path, "unlink", selectively_locked)
     result = _retire_old_generations(
         replace(settings, generation_retention_count=2),
         legacy_keep=set(),

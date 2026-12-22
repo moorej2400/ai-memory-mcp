@@ -450,9 +450,9 @@ def _find_unindexed_memory_id(
     """Find a note that the derived index does not contain yet.
 
     First check the capture write record, then scan the vault with the same
-    eligibility rules as the indexer (no dot-directories, no `Restricted`,
-    no `.trash`). The scan reads only the file head and stops after a fixed
-    number of files.
+    eligibility rules as the indexer (no dot-directories, no `.trash`, and
+    no configured hidden paths). The scan reads only the file head and stops
+    after a fixed number of files.
     """
     from .capture import recent_capture_path
     from .frontmatter import split_frontmatter
@@ -465,7 +465,7 @@ def _find_unindexed_memory_id(
     needle = memory_id.encode("utf-8")
     scanned = 0
     for source in settings.memory_sources:
-        for path in _eligible_markdown(source.root):
+        for path in _eligible_markdown(source.root, hidden_paths=settings.hidden_paths):
             scanned += 1
             if scanned > _FALLBACK_SCAN_MAX_FILES:
                 return None
@@ -600,6 +600,7 @@ def read_memory_note(
     slice_id: str | None = None,
 ) -> dict[str, Any]:
     """Read full unmasked Markdown note or one slice, returning sha256 digests."""
+    from .config import is_path_hidden
     from .index import current_index_path
     from .text import parse_document
 
@@ -699,9 +700,9 @@ def read_memory_note(
                             primary_source_id=source_id,
                         )
                         # After the last sync, another note can take this path.
-                        if cand.is_file() and memory_id in (
-                            None,
-                            parse_document(cand, base.resolve(), source_id=source_id).memory_id,
+                        if cand.is_file() and (
+                            (settings.hidden_paths and is_path_hidden(cand, settings.hidden_paths))
+                            or memory_id in (None, parse_document(cand, base.resolve(), source_id=source_id).memory_id)
                         ):
                             resolved_path = cand
                             rel_path = cand.relative_to(base.resolve()).as_posix()
@@ -712,7 +713,11 @@ def read_memory_note(
             source_id, base, resolved_path = found
             rel_path = resolved_path.relative_to(base.resolve()).as_posix()
 
-    if resolved_path is None or not resolved_path.is_file():
+    if (
+        resolved_path is None
+        or not resolved_path.is_file()
+        or (settings.hidden_paths and is_path_hidden(resolved_path, settings.hidden_paths))
+    ):
         raise FileNotFoundError(
             f"Memory note not found for memory_id={memory_id!r}, path={path!r}."
         )

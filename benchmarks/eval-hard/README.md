@@ -15,8 +15,10 @@ Every case in this public suite belongs to the `dev` split.
 
 The generator produces 178 total cases across 60 distinct project-window groups.
 The suite contains 158 answerable cases and 20 no-answer cases.
-The synthetic corpus contains 289 Markdown notes and 82 text chat artifacts.
-Two restricted Markdown notes with canary markers test privacy isolation and briefing safety.
+The synthetic corpus contains 287 visible Markdown notes, 2 hidden Markdown notes in `fixtures/sources/private/`, and 82 text chat artifacts.
+The two hidden Markdown notes carry canary markers and test `AI_MEMORY_HIDDEN_PATHS` isolation in recall.
+The hidden-path check does not check briefings.
+Briefings read only the writable vault, and `AI_MEMORY_HIDDEN_PATHS` applies only to read-only sources.
 
 The 158 answerable cases divide evenly across six categories:
 

@@ -390,7 +390,7 @@ An entry that is not pinned promotes only after validation in two distinct episo
 The feedback rollups and the `MEMORY.md` promotion use the same episode rule.
 A signal starts a new episode only when its session id is new.
 The signal must also be at least 24 hours after the last counted episode.
-Generated briefings never include a note that has a path segment named `Restricted` in any letter case.
+Generated briefings never include a note inside a path listed in `AI_MEMORY_HIDDEN_PATHS`.
 
 ### Offline maintenance and evaluation
 
@@ -422,7 +422,7 @@ The `rollback` subcommand returns a nonzero exit code when it reports a conflict
 
 The `ai-memory-eval` command runs the offline retrieval and lifecycle evaluation suite.
 The `ai-memory-retrieval-eval` command runs the graded retrieval evaluation and its regression gate.
-The `ai-memory-prune-generations` command lists retired index generations. With `--apply`, it moves them to the Trash.
+The `ai-memory-prune-generations` command lists obsolete index generations. With `--apply`, it deletes them permanently.
 It validates recall precision, scope isolation, secret masking, feedback reinforcement, and briefing bounds against synthetic fixtures.
 
 ## Query procedure
@@ -515,7 +515,7 @@ Only the independent Graphify Codebase skill uses that runtime.
 - Report health and freshness for every required layer.
 - Record privacy-safe latency, corpus, storage, growth, and failure metrics.
 - Return source paths for evidence.
-- Archive old derived snapshots in `retired-generations` through the retention process.
+- Delete obsolete derived snapshots automatically after publication while keeping recent, day, week, and month copies.
 - Preserve canonical Markdown, raw artifacts, and stored objects during retention.
 - Stop and reap a recall worker when its deadline expires.
 
@@ -712,6 +712,6 @@ The [configuration guide](configuration.md#models-and-defaults) describes the mo
 
 ### Retention counters
 
-`retention_removed_files` and `retention_removed_bytes` count old derived files moved to `retired-generations`.
+`retention_removed_files` and `retention_removed_bytes` count obsolete derived index files deleted automatically after publication.
 The field names remain unchanged for compatibility.
 These counters do not indicate deletion of canonical memory.

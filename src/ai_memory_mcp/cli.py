@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 
+from .audit import file_lock
 from .config import Settings
 from .index import build_index
 
@@ -12,7 +13,13 @@ def index_main() -> None:
     parser = argparse.ArgumentParser(description="Build the derived AI-memory index")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
-    result = build_index(Settings.from_env(), force=args.force)
+    settings = Settings.from_env()
+    settings.state_dir.mkdir(parents=True, exist_ok=True)
+    with file_lock(
+        settings.state_dir / "generation.lock",
+        settings.index_lock_timeout_seconds,
+    ):
+        result = build_index(settings, force=args.force)
     print(json.dumps(result, indent=2))
     if result["parse_errors"]:
         raise SystemExit(1)
@@ -90,29 +97,18 @@ def _format_bytes(count: int) -> str:
 
 
 def prune_generations_main(argv: list[str] | None = None) -> None:
-    """Report or reclaim retired derived generations."""
+    """Report or delete obsolete derived index copies."""
     parser = argparse.ArgumentParser(
         prog="ai-memory-prune-generations",
         description=(
-            "Find retired derived generations and the legacy index folder in the "
-            "vault. By default, the command only reports the candidates."
+            "Find obsolete derived index copies in the index directory. "
+            "By default, the command only reports the candidates."
         ),
     )
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Move each candidate to the Trash. Without this flag, no file changes.",
-    )
-    parser.add_argument(
-        "--permanent",
-        action="store_true",
-        help="With --apply, delete each candidate permanently instead of moving it to the Trash.",
-    )
-    parser.add_argument(
-        "--min-age-days",
-        type=float,
-        default=None,
-        help="Keep retired items newer than this age. The default is 7 days.",
+        help="Delete each candidate permanently. Without this flag, no file changes.",
     )
     parser.add_argument(
         "--json",
@@ -126,8 +122,6 @@ def prune_generations_main(argv: list[str] | None = None) -> None:
         report = prune_generations(
             Settings.from_env(),
             apply=args.apply,
-            permanent=args.permanent,
-            min_age_days=args.min_age_days,
         )
     except (PruneAborted, TimeoutError) as exc:
         print(f"Prune stopped: {exc}", file=sys.stderr)
@@ -137,16 +131,14 @@ def prune_generations_main(argv: list[str] | None = None) -> None:
     else:
         actions = {
             "dry-run": "Dry run. No file was changed.",
-            "trash": "The command moved the candidates to the Trash.",
-            "permanent": "The command deleted the candidates permanently.",
+            "apply": "The command deleted the candidates permanently.",
         }
         print(actions[report["mode"]])
-        print(f"Minimum age: {report['min_age_days']} days.")
         for item in report["candidates"]:
             action = item.get("action", "candidate")
             print(
                 f"{action}\t{_format_bytes(int(item['bytes']))}\t"
-                f"{item['age_days']} days\t{item['kind']}\t{item['path']}"
+                f"{item['kind']}\t{item['path']}"
             )
             if item.get("error"):
                 print(f"\terror: {item['error']}")
@@ -155,11 +147,12 @@ def prune_generations_main(argv: list[str] | None = None) -> None:
             f"{_format_bytes(int(report['total_bytes']))} ({report['total_bytes']} bytes)."
         )
         print(
-            f"Kept: {len(report['kept_recent'])} recent items, "
-            f"{len(report['kept_protected'])} protected items."
+            f"Kept: {report['verified_generations']} verified generations "
+            f"({len(report['kept_protected'])} protected files), "
+            f"{report['unknown_files']} unknown entries untouched."
         )
         if report["mode"] == "dry-run" and report["candidate_count"]:
-            print("To move the candidates to the Trash, run the command again with --apply.")
+            print("To delete the candidates permanently, run the command again with --apply.")
     if report["failed"]:
         sys.exit(1)
 

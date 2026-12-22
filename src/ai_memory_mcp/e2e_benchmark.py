@@ -52,7 +52,7 @@ from .server import create_server
 from .service import MemoryService
 from .sync_worker import enqueue_sync, sync_job_status
 
-BENCHMARK_VERSION = "4"
+BENCHMARK_VERSION = "5"
 
 SHIPPING_PROVIDER = "model2vec"
 SHIPPING_RERANKER = constants.DEFAULT_RERANKER

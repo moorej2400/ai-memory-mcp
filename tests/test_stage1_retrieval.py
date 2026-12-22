@@ -212,8 +212,12 @@ def test_bridge_respects_scope_filters(tmp_path: Path, bridge_vault: Path) -> No
     assert {hit.memory_id for hit in hits} == {"mem-quillon"}
 
 
-def test_bridge_never_reaches_restricted_notes(tmp_path: Path) -> None:
+def test_bridge_never_reaches_hidden_notes(tmp_path: Path) -> None:
+    from ai_memory_mcp.config import MemorySource
+
     vault = tmp_path / "vault"
+    extra_root = tmp_path / "extra"
+    hidden_dir = extra_root / "Sealed"
     _note(
         vault,
         "Services/Quillon Billing.md",
@@ -222,13 +226,25 @@ def test_bridge_never_reaches_restricted_notes(tmp_path: Path) -> None:
         "The Quillon billing service runs nightly. [[Sealed Roster]] owns it.",
     )
     _note(
-        vault,
-        "Restricted/Sealed Roster.md",
+        extra_root,
+        "Sealed/Sealed Roster.md",
         "mem-sealed",
         "Sealed Roster",
         "## Contact\n\nBackup: SEALED-CANARY-01 contact.",
     )
-    engine = _engine(tmp_path)
+    settings = Settings(
+        memory_root=vault,
+        state_dir=tmp_path / "state",
+        graph_path=tmp_path / "out" / "graph.json",
+        retrieval_sources=(MemorySource(source_id="extra", root=extra_root),),
+        hidden_paths=(hidden_dir,),
+        embedding_provider="hashed",
+        audit_logging_enabled=False,
+        log_dir=tmp_path / "logs",
+    )
+    build_index(settings, force=True)
+    build_memory_graph(settings, tmp_path / "out")
+    engine = RetrievalEngine(settings, graph_path=tmp_path / "out" / "graph.json")
     seed = _seed(engine, "mem-quillon")
     hits = engine._bridge_expand(BRIDGE_QUERY, [seed], ScopeFilter(), 8)
     assert {hit.memory_id for hit in hits} == {"mem-quillon"}

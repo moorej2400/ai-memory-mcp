@@ -215,27 +215,49 @@ def test_a_direct_artifact_reference_returns_only_that_artifact(settings: Settin
     assert [item.artifact_uri for item in service.recall(uri).evidence] == [uri]
 
 
-# A symbolic link does not open a restricted file or a file outside the vault.
+# A symbolic link does not open a hidden file or a file outside the vault.
 
 
-def test_links_do_not_open_restricted_or_outside_files(settings: Settings, tmp_path: Path) -> None:
+def test_links_do_not_open_hidden_or_outside_files(settings: Settings, tmp_path: Path) -> None:
+    from dataclasses import replace
+    from ai_memory_mcp.config import MemorySource
+    from ai_memory_mcp.slices import read_memory_note
+
+    private_root = tmp_path / "private-source"
+    hidden_dir = private_root / "Journal"
+    hidden_dir.mkdir(parents=True)
+    secret_file = hidden_dir / "Secret.md"
+    secret_file.write_text(
+        "---\nmemory_id: mem-secret\ntitle: Harbor secret\nstatus: active\n---\n\n"
+        "# Harbor secret\n\nHIDDEN_CANARY_99\n",
+        encoding="utf-8",
+    )
+    settings = replace(
+        settings,
+        retrieval_sources=(MemorySource(source_id="private", root=private_root),),
+        hidden_paths=(hidden_dir,),
+    )
     note(settings, "Notes/Plain.md", "mem-plain", "Plain", "Harbor CANARY text.")
-    note(settings, "Restricted/Secret.md", "mem-secret", "Harbor secret", "RESTRICTED_CANARY_99")
     outside = tmp_path / "outside.md"
     outside.write_text(
-        (settings.memory_root / "Restricted/Secret.md").read_text()
-        .replace("mem-secret", "mem-outside").replace("RESTRICTED", "OUTSIDE")
+        secret_file.read_text(encoding="utf-8")
+        .replace("mem-secret", "mem-outside")
+        .replace("HIDDEN", "OUTSIDE"),
+        encoding="utf-8",
     )
     notes = settings.memory_root / "Notes"
-    (notes / "in.md").symlink_to("../Restricted/Secret.md")
+    (notes / "in.md").symlink_to(secret_file)
     (notes / "out.md").symlink_to(outside)
+    (private_root / "VisibleLink.md").symlink_to(secret_file)
     service = MemoryService(settings)
     assert service.sync().ok
     shown = "".join(
         service.recall(query).model_dump_json(exclude={"query"})
-        for query in ("RESTRICTED_CANARY_99", "OUTSIDE_CANARY_99", "harbor secret")
+        for query in ("HIDDEN_CANARY_99", "OUTSIDE_CANARY_99", "harbor secret")
     ) + read_briefing(settings, scope="Harbor")["content"] + read_briefing(settings)["content"]
     assert "CANARY_99" not in shown
     for path in ("Notes/in.md", "Notes/out.md"):
         with pytest.raises(ValueError):
             safe_memory_path(settings.memory_root, path)
+    with pytest.raises(FileNotFoundError):
+        read_memory_note(settings, path="private/VisibleLink.md")

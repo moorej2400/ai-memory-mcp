@@ -296,7 +296,7 @@ class SyncResponse(StrictOutput):
     artifact_index: ArtifactIndexResult | None = None
     retention_removed_files: int = Field(
         default=0, ge=0,
-        description="Derived files moved to retired-generations, not deleted memory.",
+        description="Obsolete derived index files deleted by retention, never canonical memory.",
     )
     retention_removed_bytes: int = Field(default=0, ge=0)
     warnings: list[str] = Field(default_factory=list)

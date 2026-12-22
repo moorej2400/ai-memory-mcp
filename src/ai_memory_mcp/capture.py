@@ -35,14 +35,9 @@ def safe_memory_path(
         raise ValueError("The memory path contains a hidden or unsafe segment.")
     if normalized.suffix.casefold() != ".md":
         raise ValueError("The memory path must end with .md.")
-    if any(part.casefold() == "restricted" for part in normalized.parts):
-        raise ValueError("The memory path cannot use the Restricted directory.")
     target = root.joinpath(*normalized.parts).resolve()
     if not target.is_relative_to(root.resolve()):
         raise ValueError("The memory path escapes the writable vault.")
-    if _is_restricted(target.relative_to(root.resolve()).as_posix()):
-        # A symbolic link can point into the Restricted directory.
-        raise ValueError("The memory path cannot use the Restricted directory.")
     return target
 
 
@@ -173,12 +168,6 @@ def recent_capture_path(root: Path, memory_id: str) -> Path | None:
     return None
 
 
-def _is_restricted(rel: str) -> bool:
-    from .briefing import is_restricted_path
-
-    return is_restricted_path(rel)
-
-
 def _existing_identity_paths(
     root: Path,
     memory_id: str,
@@ -186,7 +175,8 @@ def _existing_identity_paths(
     *,
     state_dir: Path | None = None,
     primary_source_id: str = "core",
-) -> list[str]:
+) -> list[tuple[str, bool]]:
+    """Return ``(path, is_primary)`` entries for notes already using ``memory_id``."""
     from .config import Settings
     from .index import _eligible_markdown, current_index_path
 
@@ -202,7 +192,7 @@ def _existing_identity_paths(
         index_path = current_index_path(probe_settings, any_schema=True)
 
     if index_path is not None and index_path.is_file():
-        collisions: list[str] = []
+        collisions: list[tuple[str, bool]] = []
         prefix = f"{primary_source_id}/"
         try:
             with sqlite3.connect(
@@ -223,16 +213,16 @@ def _existing_identity_paths(
                         continue
                     if not candidate.is_file():
                         continue
-                    collisions.append(rel_local)
+                    collisions.append((rel_local, True))
                 else:
-                    collisions.append(rel)
+                    collisions.append((rel, False))
             # The index lags behind capture writes until the next sync. Check
             # the recent-write record so two fast writes cannot share an id.
             recent = recent_capture_path(root, memory_id)
             if recent is not None and not _same_file(recent, target):
                 recent_rel = recent.relative_to(root).as_posix()
-                if recent_rel not in collisions:
-                    collisions.append(recent_rel)
+                if (recent_rel, True) not in collisions:
+                    collisions.append((recent_rel, True))
             return collisions
         except sqlite3.DatabaseError:
             pass
@@ -249,7 +239,7 @@ def _existing_identity_paths(
             continue
         metadata, _, error = parse_markdown(raw)
         if error is None and str(metadata.get("memory_id") or "") == memory_id:
-            collisions.append(path.relative_to(root).as_posix())
+            collisions.append((path.relative_to(root).as_posix(), True))
     return collisions
 
 
@@ -336,12 +326,15 @@ def upsert_memory_locked(
         primary_source_id=primary_source_id,
     )
     if collisions:
-        visible = [path for path in collisions if not _is_restricted(path)]
-        if not visible:
-            raise ValueError(f"The memory_id {memory_id!r} already exists.")
+        primary_paths = [path for path, is_primary in collisions if is_primary]
+        if primary_paths:
+            raise ValueError(
+                f"The memory_id {memory_id!r} already exists at {primary_paths[0]}. "
+                "Write to that note with memory_upsert, or use a different topic or memory_id."
+            )
         raise ValueError(
-            f"The memory_id {memory_id!r} already exists at {visible[0]}. "
-            "Write to that note with memory_upsert, or use a different topic or memory_id."
+            f"The memory_id {memory_id!r} already exists in another source. "
+            "Use a different topic or memory_id."
         )
 
     existing = (
