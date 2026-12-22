@@ -3,6 +3,8 @@ from __future__ import annotations
 import inspect
 import json
 import re
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 import pytest
@@ -49,14 +51,18 @@ def test_real_world_fixture_is_deterministic_and_neutral(tmp_path: Path) -> None
 
 
 def test_real_world_smoke_profile_uses_memory_recall(tmp_path: Path) -> None:
-    report = run_benchmark(
-        tmp_path / "run",
-        profile_name="smoke",
-        embedding_provider="hashed",
-        reranker="none",
-        model_host="off",
-        repeats=1,
-    )
+    # The benchmark limits the memory of its process. A new process does not
+    # hold memory from the tests that ran before this one.
+    with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool:
+        report = pool.submit(
+            run_benchmark,
+            tmp_path / "run",
+            profile_name="smoke",
+            embedding_provider="hashed",
+            reranker="none",
+            model_host="off",
+            repeats=1,
+        ).result()
     metrics = report["metrics"]
 
     assert report["quality_failures"] == []

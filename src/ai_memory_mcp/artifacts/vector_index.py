@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import heapq
 import json
 import math
 import os
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -17,11 +17,8 @@ from typing import Any, Iterable, Iterator
 
 from ai_memory_mcp.audit import file_lock
 from ai_memory_mcp.ann import (
-    ANN_BACKEND,
-    _numpy,
-    available as ann_available,
-    quantized_shortlist,
-    quantized_vector,
+    ANN_BACKEND, _numpy, available as ann_available,
+    quantized_score_blocks, quantized_vector, row_blocks,
 )
 from ai_memory_mcp import constants
 from ai_memory_mcp.config import Settings
@@ -35,19 +32,9 @@ from .bursts import REPRESENTATION_VERSION, build_representations
 from .ordering import position_signals as _position_signals
 from .context import active_ancestor_predicate
 from .identity import artifact_uri, parse_artifact_uri
-from .models import (
-    ArtifactBurst,
-    ArtifactBurstRecord,
-    ArtifactScope,
-    ArtifactSearchHit,
-    ArtifactVectorSearchResult,
-)
-from .schema import (
-    ClosingSQLiteConnection,
-    connect_artifact_db,
-    require_local_database_path,
-)
-from .search import _bounded_search_span
+from .models import ArtifactBurst, ArtifactBurstRecord, ArtifactScope, ArtifactSearchHit, ArtifactVectorSearchResult
+from .schema import ClosingSQLiteConnection, connect_artifact_db, require_local_database_path
+from .search import MAX_EXACT_REPEAT_COPIES, MAX_EXACT_REPEAT_SCAN, _bounded_search_span, repeat_dedup_key
 
 ARTIFACT_VECTOR_SCHEMA_VERSION = 7
 MAX_SEGMENT_FANOUT = 8
@@ -62,6 +49,250 @@ _ANN_SCAN_COLUMNS = (
     "source", "source_instance", "entity", "parent_artifact_id", "started_at", "ended_at",
     "meeting_artifact_uri", "meeting_occurred_at", "anchor_artifact_uri", "burst_id", "ann_vector",
 )
+
+# Hard per-process memory budgets for cached immutable segment matrices and
+# allowed-row masks. Manifests above the matrix cap use the covering-index scan.
+ANN_SEGMENT_CACHE_MAX_BYTES = 256 * 1024 * 1024
+ANN_MASK_CACHE_MAX_BYTES = 16 * 1024 * 1024
+ANN_MASK_CACHE_MAX_ENTRIES = 64
+_META_COLS = (
+    "burst_id, parent_artifact_id, entity, parent_title, author_id, author_name, "
+    "representation_kind, text_content, started_at, anchor_artifact_uri"
+)
+
+class _ByteLRU:
+    def __init__(self, max_entries: int | None = None) -> None:
+        self._lock = threading.Lock()
+        self._max_entries, self.entries, self.nbytes = max_entries, OrderedDict(), 0
+
+    def get(self, key: Any) -> Any | None:
+        with self._lock:
+            if (item := self.entries.get(key)) is None:
+                return None
+            self.entries.move_to_end(key)
+            return item[1]
+
+    def put(self, key: Any, value: Any, nbytes: int, max_bytes: int) -> bool:
+        if nbytes > max_bytes:
+            return False
+        with self._lock:
+            if (old := self.entries.pop(key, None)) is not None:
+                self.nbytes -= old[0]
+            while self.entries and (
+                self.nbytes + nbytes > max_bytes
+                or (self._max_entries and len(self.entries) >= self._max_entries)
+            ):
+                self.nbytes -= self.entries.popitem(last=False)[1][0]
+            self.entries[key] = (nbytes, value)
+            self.nbytes += nbytes
+            return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self.entries.clear()
+            self.nbytes = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedSegment:
+    matrix: Any
+    rowids: Any
+    nbytes: int
+
+
+_SEGMENT_CACHE = _ByteLRU()
+_MASK_CACHE = _ByteLRU(max_entries=ANN_MASK_CACHE_MAX_ENTRIES)
+_SEGMENT_COUNTS: dict[tuple[Any, ...], int] = {}
+_SEGMENT_LOAD_LOCK = threading.Lock()
+
+
+def _clear_ann_caches() -> None:
+    for store in (_SEGMENT_CACHE, _MASK_CACHE, _SEGMENT_COUNTS):
+        store.clear()
+
+
+def _load_segment_matrix(
+    key: tuple[Any, ...], connection: sqlite3.Connection, alias: str, ann_rows: int,
+) -> _CachedSegment | None:
+    if (cached := _SEGMENT_CACHE.get(key)) is not None:
+        return cached
+    numpy, dims = _numpy(), int(key[4])
+    if numpy is None or dims <= 0:
+        return None
+    prefix = f"{alias}." if alias else ""
+    with _SEGMENT_LOAD_LOCK:
+        if (cached := _SEGMENT_CACHE.get(key)) is not None:
+            return cached
+        matrix = numpy.empty((ann_rows, dims), dtype=numpy.int8)
+        rowids, pos = numpy.empty(ann_rows, dtype=numpy.int64), 0
+        cursor = connection.execute(
+            f"SELECT rowid, ann_vector FROM {prefix}bursts "
+            "WHERE vector_blob IS NOT NULL AND ann_vector IS NOT NULL ORDER BY rowid"
+        )
+        while batch := cursor.fetchmany(8192):
+            if not (valid := [r for r in batch if r[1]]):
+                continue
+            n, payload = len(valid), b"".join(bytes(r[1]) for r in valid)
+            if len(payload) != n * dims:
+                raise ValueError("Stored ANN vector has an invalid byte length.")
+            if pos + n > ann_rows:
+                return None
+            matrix[pos : pos + n] = numpy.frombuffer(payload, dtype=numpy.int8).reshape(n, dims)
+            rowids[pos : pos + n] = numpy.fromiter((int(r[0]) for r in valid), dtype=numpy.int64, count=n)
+            pos += n
+        if pos != ann_rows:
+            matrix, rowids = numpy.ascontiguousarray(matrix[:pos]), numpy.ascontiguousarray(rowids[:pos])
+        nbytes = int(matrix.nbytes + rowids.nbytes)
+        entry = _CachedSegment(matrix, rowids, nbytes)
+        return entry if _SEGMENT_CACHE.put(key, entry, nbytes, ANN_SEGMENT_CACHE_MAX_BYTES) else None
+
+
+def _manifest_cache_context(
+    current: Path, connection: sqlite3.Connection, canonical_counter: int, dimensions: int,
+) -> tuple[tuple[Any, ...], list[tuple[str, tuple[Any, ...]]]] | None:
+    try:
+        resolved = current.resolve()
+        st = resolved.stat()
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'vector_segments'").fetchone():
+            specs = []
+            for i, b in enumerate(_manifest_segment_bindings(connection)):
+                sp = (resolved.parent / b.name).resolve()
+                sst = sp.stat()
+                specs.append((f"s{i}", (sp, sst.st_size, sst.st_mtime_ns, b.sha256, dimensions)))
+        elif connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'bursts'").fetchone():
+            specs = [("", (resolved, st.st_size, st.st_mtime_ns, "", dimensions))]
+        else:
+            return None
+    except OSError:
+        return None
+    return (resolved, st.st_size, st.st_mtime_ns, canonical_counter, tuple(k for _, k in specs)), specs
+
+
+def _build_allowed_mask(
+    connection: sqlite3.Connection, segment_specs: list[tuple[str, tuple[Any, ...]]],
+    segments: list[_CachedSegment], seg_conditions: list[str], parameters: list[Any],
+) -> tuple[int, tuple[Any | None, ...], int]:
+    numpy, seg_count, masks, total_eligible = _numpy(), len(segments), [], 0
+    for idx, ((alias, _), seg) in enumerate(zip(segment_specs, segments)):
+        prefix = f"{alias}." if alias else ""
+        conds = [
+            "b.vector_blob IS NOT NULL",
+            *seg_conditions,
+            *(
+                f"NOT EXISTS (SELECT 1 FROM s{later}.updated_anchors u WHERE u.artifact_uri = b.anchor_artifact_uri)"
+                for later in range(idx + 1, seg_count)
+            ),
+        ]
+        matched = connection.execute(
+            f"SELECT b.rowid FROM {prefix}bursts b WHERE " + " AND ".join(conds), parameters,
+        ).fetchall()
+        total_eligible, n = total_eligible + len(matched), len(seg.rowids)
+        if n == 0 or not matched:
+            masks.append(None if n == 0 else numpy.zeros(n, dtype=numpy.bool_))
+            continue
+        ids = numpy.fromiter((int(r[0]) for r in matched), dtype=numpy.int64, count=len(matched))
+        pos = numpy.searchsorted(seg.rowids, ids)
+        mask = numpy.zeros(n, dtype=numpy.bool_)
+        mask[pos[(pos < n) & (seg.rowids[numpy.minimum(pos, n - 1)] == ids)]] = True
+        masks.append(None if mask.all() else mask)
+    return total_eligible, tuple(masks), sum(int(m.nbytes) for m in masks if m is not None)
+
+
+def _row_repeat_key(row: sqlite3.Row) -> tuple[str, ...]:
+    return repeat_dedup_key(
+        row["parent_artifact_id"], row["entity"], row["parent_title"],
+        row["author_id"], row["author_name"], row["text_content"],
+        representation_kind=str(row["representation_kind"] or ""), unique_id=row["anchor_artifact_uri"],
+    )
+
+
+def _collapse_scored_ann(
+    scores: Any, ids: Any, candidate_limit: int, fetch_rows: Any,
+) -> list[sqlite3.Row]:
+    """Walk int8 candidates by descending score, keeping at most 5 newest copies per repeat key."""
+    if not len(scores) or candidate_limit <= 0:
+        return []
+    total_n = min(len(scores), MAX_EXACT_REPEAT_SCAN)
+    k_step = min(total_n, max(candidate_limit, 1024))
+    scanned, key_counts, winners, pos = 0, {}, [], 0
+    while len(winners) < candidate_limit and scanned < MAX_EXACT_REPEAT_SCAN and pos < total_n:
+        cap = MAX_EXACT_REPEAT_SCAN - scanned
+        end = min(total_n, pos + min(k_step, cap))
+        while end < total_n and end - pos < cap and scores[end] == scores[end - 1]:
+            end += 1
+        band_ids, band_scores, pos = [ids[i] for i in range(pos, end)], [float(scores[i]) for i in range(pos, end)], end
+        scanned += len(band_ids)
+        fetched, i, n = fetch_rows(band_ids), 0, len(band_ids)
+        while i < n and len(winners) < candidate_limit:
+            j = i + 1
+            while j < n and band_scores[j] == band_scores[i]:
+                j += 1
+            group = [fetched[band_ids[p]] for p in range(i, j) if band_ids[p] in fetched]
+            if len(group) > 1:
+                group.sort(key=lambda r: (str(r["started_at"] or ""), str(r["burst_id"])), reverse=True)
+            for row in group:
+                if (cnt := key_counts.get(rkey := _row_repeat_key(row), 0)) < MAX_EXACT_REPEAT_COPIES:
+                    key_counts[rkey] = cnt + 1
+                    winners.append(row)
+                    if len(winners) >= candidate_limit:
+                        break
+            i = j
+    return winners
+
+
+def _fetch_segment_rows(
+    connection: sqlite3.Connection, segment_specs: list[tuple[str, tuple[Any, ...]]],
+    encoded_ids: list[Any], columns: str,
+) -> dict[int, sqlite3.Row]:
+    by_seg: dict[int, list[tuple[int, int]]] = {}
+    for enc in encoded_ids:
+        key = int(enc)
+        by_seg.setdefault(key >> 40, []).append((key & ((1 << 40) - 1), key))
+    out: dict[int, sqlite3.Row] = {}
+    for si, pairs in by_seg.items():
+        prefix, rid_to_enc = (f"{segment_specs[si][0]}." if segment_specs[si][0] else ""), dict(pairs)
+        rids = list(rid_to_enc)
+        for start in range(0, len(rids), 500):
+            batch = rids[start : start + 500]
+            ph = ", ".join("?" for _ in batch)
+            for r in connection.execute(f"SELECT rowid, {columns} FROM {prefix}bursts WHERE rowid IN ({ph})", batch):
+                out[rid_to_enc[int(r[0])]] = r
+    return out
+
+
+def _scope_conditions(scope: ArtifactScope) -> tuple[list[str], list[str], list[Any], tuple[Any, ...]]:
+    view_conds, seg_conds, params = ["1 = 1"], [], []
+    def _add(cond: str, *vals: Any) -> None:
+        view_conds.append(cond)
+        seg_conds.append(cond)
+        params.extend(vals)
+    if scope.source is not None:
+        _add("b.source = ?", scope.source)
+    if scope.source_instance is not None:
+        _add("b.source_instance = ?", scope.source_instance)
+    if (author_name := getattr(scope, "author_name", None)) is not None:
+        view_conds.append("b.burst_id IN (SELECT burst_id FROM bursts WHERE author_name = ? COLLATE NOCASE)")
+        seg_conds.append("b.author_name = ? COLLATE NOCASE")
+        params.append(author_name)
+    meeting_scope = scope.entities == ("meeting",)
+    if scope.entities:
+        _add("b.meeting_artifact_uri IS NOT NULL") if meeting_scope else _add(
+            f"b.entity IN ({', '.join('?' for _ in scope.entities)})", *scope.entities
+        )
+    if (parent := scope.parent) is not None:
+        parent = parse_artifact_uri(parent)[1] if parent.startswith("artifact://") else parent
+        _add("b.parent_artifact_id = ?", parent)
+    date_from = _utc_iso(scope.date_from) if scope.date_from is not None else None
+    if date_from is not None:
+        _add("b.meeting_occurred_at >= ?" if meeting_scope else "b.started_at >= ?", date_from)
+    date_to = _utc_iso(scope.date_to) if scope.date_to is not None else None
+    if date_to is not None:
+        _add("b.meeting_occurred_at <= ?" if meeting_scope else "b.ended_at <= ?", date_to)
+    key = (
+        scope.source, scope.source_instance, author_name if isinstance(author_name, str) else None,
+        tuple(scope.entities), parent, date_from, date_to,
+    )
+    return view_conds, seg_conds, params, key
 
 
 @lru_cache(maxsize=16)
@@ -1735,14 +1966,15 @@ def build_artifact_vector_index(
 
 
 @query_stage("candidate_fetch")
-def _fetch_ann_candidates(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    # IN pushes the selected IDs into each immutable segment's primary-key
-    # lookup. A join can scan or materialize the complete UNION view instead.
-    # Approximate order is unnecessary because full-vector scoring sorts next.
-    return connection.execute(
-        "SELECT b.* FROM bursts b WHERE b.burst_id IN "
-        "(SELECT burst_id FROM query_ann_candidates)"
-    ).fetchall()
+def _fetch_bursts_by_ids(
+    connection: sqlite3.Connection, burst_ids: list[Any], columns: str = "b.*"
+) -> list[sqlite3.Row]:
+    rows: list[sqlite3.Row] = []
+    for start in range(0, len(burst_ids), 500):
+        batch = [str(cid) for cid in burst_ids[start : start + 500]]
+        ph = ", ".join("?" for _ in batch)
+        rows.extend(connection.execute(f"SELECT {columns} FROM bursts b WHERE b.burst_id IN ({ph})", batch))
+    return rows
 
 
 @query_stage("artifact_semantic")
@@ -1780,47 +2012,7 @@ def search_artifact_vectors(
     ):
         return ArtifactVectorSearchResult(available=True, stale=True)
 
-    conditions = ["1 = 1"]
-    parameters: list[Any] = []
-    if scope.source is not None:
-        conditions.append("b.source = ?")
-        parameters.append(scope.source)
-    if scope.source_instance is not None:
-        conditions.append("b.source_instance = ?")
-        parameters.append(scope.source_instance)
-    # A worker started before the sender filter can retain the older scope model.
-    author_name = getattr(scope, "author_name", None)
-    if author_name is not None:
-        conditions.append("b.burst_id IN (SELECT burst_id FROM bursts WHERE author_name = ? COLLATE NOCASE)")
-        parameters.append(author_name)
-    meeting_scope = scope.entities == ("meeting",)
-    if scope.entities:
-        if meeting_scope:
-            conditions.append("b.meeting_artifact_uri IS NOT NULL")
-        else:
-            placeholders = ", ".join("?" for _ in scope.entities)
-            conditions.append(f"b.entity IN ({placeholders})")
-            parameters.extend(scope.entities)
-    if scope.parent is not None:
-        parent = (
-            parse_artifact_uri(scope.parent)[1]
-            if scope.parent.startswith("artifact://")
-            else scope.parent
-        )
-        conditions.append("b.parent_artifact_id = ?")
-        parameters.append(parent)
-    if scope.date_from is not None:
-        conditions.append(
-            "b.meeting_occurred_at >= ?" if meeting_scope else "b.started_at >= ?"
-        )
-        parameters.append(_utc_iso(scope.date_from))
-    if scope.date_to is not None:
-        # A burst is indivisible evidence. Require all of its records to fit
-        # inside the requested time range before returning its combined text.
-        conditions.append(
-            "b.meeting_occurred_at <= ?" if meeting_scope else "b.ended_at <= ?"
-        )
-        parameters.append(_utc_iso(scope.date_to))
+    conditions, seg_conditions, parameters, scope_key = _scope_conditions(scope)
     query_vector = provider.embed(query)
     query_dense = _dense_query_vector(query_vector, provider.dimensions)
     backend = "exact"
@@ -1829,74 +2021,114 @@ def search_artifact_vectors(
     budget_exhausted = False
     prescored: list[tuple[float, sqlite3.Row]] | None = None
     with _connect(current, read_only=True) as connection:
-        total = int(
-            connection.execute(
-                "SELECT count(*) FROM vector_candidates b WHERE "
-                + " AND ".join(conditions),
-                parameters,
-            ).fetchone()[0]
-        )
         rows: list[sqlite3.Row] = []
         ann_query = quantized_vector(
             query_vector,
             int(metadata.get("embedding_dimensions", "0")),
         )
-        if (
+        use_ann_candidate = (
             not force_exact
             and metadata.get("ann_backend") == ANN_BACKEND
-            and total > 2_000
-            and ann_query
-        ):
-            candidate_limit = min(
-                total,
-                constants.ANN_CANDIDATE_LIMIT,
-                max(2_000, math.ceil(math.sqrt(total)) * 40),
-            )
-            ann_cursor = connection.execute(
-                "SELECT b.burst_id, b.ann_vector FROM vector_candidates b WHERE "
-                + " AND ".join(conditions)
-                + " AND b.ann_vector IS NOT NULL",
-                parameters,
-            )
-            shortlist = quantized_shortlist(
-                ann_cursor,
-                ann_query,
-                provider.dimensions,
-                candidate_limit,
-                block_size=max(8192, constants.VECTOR_BLOCK_SIZE),
-            )
+            and bool(ann_query)
+        )
+        cached_mask: tuple[int, tuple[Any | None, ...], int] | None = None
+        cached_segments: list[_CachedSegment] | None = None
+        segment_specs: list[tuple[str, tuple[Any, ...]]] = []
+        if use_ann_candidate and int(metadata.get("embedded_bursts", "0")) > 2_000 and (
+            manifest_ctx := _manifest_cache_context(current, connection, canonical_counter, provider.dimensions)
+        ) is not None:
+            manifest_key, segment_specs = manifest_ctx
+            total_bytes, plan = 0, []
+            for al, sk in segment_specs:
+                if (hit := _SEGMENT_CACHE.get(sk)) is not None:
+                    total_bytes += hit.nbytes
+                    plan.append((al, sk, hit, None))
+                else:
+                    if (cnt := _SEGMENT_COUNTS.get(sk)) is None:
+                        pfx = f"{al}." if al else ""
+                        cnt = _SEGMENT_COUNTS.setdefault(sk, int(connection.execute(
+                            f"SELECT count(*) FROM {pfx}bursts "
+                            "WHERE vector_blob IS NOT NULL AND ann_vector IS NOT NULL AND length(ann_vector) > 0"
+                        ).fetchone()[0]))
+                    total_bytes += cnt * (provider.dimensions + 8)
+                    plan.append((al, sk, None, cnt))
+            if total_bytes <= ANN_SEGMENT_CACHE_MAX_BYTES:
+                loaded = [
+                    s for al, sk, hit, cnt in plan
+                    if (s := hit or _load_segment_matrix(sk, connection, al, cnt)) is not None
+                ]
+                if loaded and len(loaded) == len(plan):
+                    cached_segments, mask_key = loaded, (manifest_key, scope_key)
+                    if (cached_mask := _MASK_CACHE.get(mask_key)) is None:
+                        cached_mask = _build_allowed_mask(connection, segment_specs, loaded, seg_conditions, parameters)
+                        _MASK_CACHE.put(mask_key, cached_mask, cached_mask[2], ANN_MASK_CACHE_MAX_BYTES)
+        total = cached_mask[0] if cached_mask is not None else int(
             connection.execute(
-                "CREATE TEMP TABLE query_ann_candidates("
-                "burst_id TEXT PRIMARY KEY, distance REAL NOT NULL) WITHOUT ROWID"
-            )
-            connection.executemany(
-                "INSERT INTO query_ann_candidates VALUES (?, ?)",
-                ((identity, distance) for distance, identity in shortlist),
-            )
-            rows = _fetch_ann_candidates(connection)
-            if len(rows) >= min(total, 20):
+                "SELECT count(*) FROM vector_candidates b WHERE " + " AND ".join(conditions),
+                parameters,
+            ).fetchone()[0]
+        )
+        if use_ann_candidate and total > 2_000:
+            candidate_limit = min(total, constants.ANN_CANDIDATE_LIMIT, max(2_000, math.ceil(math.sqrt(total)) * 40))
+            block_size = max(8192, constants.VECTOR_BLOCK_SIZE)
+            if cached_segments is not None and cached_mask is not None:
+                blocks = [
+                    (seg.matrix, seg.rowids | (si << 40), mask)
+                    for si, (seg, mask) in enumerate(zip(cached_segments, cached_mask[1]))
+                ]
+                scores, encoded_ids = quantized_score_blocks(
+                    blocks, ann_query, provider.dimensions,
+                    limit=min(total, MAX_EXACT_REPEAT_SCAN), block_size=block_size,
+                )
+                rows = _collapse_scored_ann(
+                    scores, encoded_ids, candidate_limit,
+                    lambda cids: _fetch_segment_rows(connection, segment_specs, cids, "*"),
+                )
+            else:
+                # Covering-index scan of 01aa814 when manifest exceeds the matrix cap.
+                ann_cursor = connection.execute(
+                    "SELECT b.burst_id, b.ann_vector FROM vector_candidates b WHERE "
+                    + " AND ".join(conditions) + " AND b.ann_vector IS NOT NULL",
+                    parameters,
+                )
+                scores, burst_ids = quantized_score_blocks(
+                    row_blocks(ann_cursor, provider.dimensions, block_size), ann_query, provider.dimensions,
+                    limit=min(total, MAX_EXACT_REPEAT_SCAN), block_size=block_size,
+                )
+                rows = _collapse_scored_ann(
+                    scores, burst_ids, candidate_limit,
+                    lambda cids: {str(r["burst_id"]): r for r in _fetch_bursts_by_ids(connection, cids)},
+                )
+            if rows:
                 backend = ANN_BACKEND
         if backend != ANN_BACKEND:
-            cursor = connection.execute(
-                "SELECT b.* FROM bursts b WHERE b.vector_blob IS NOT NULL AND "
-                + " AND ".join(conditions),
-                parameters,
-            )
-            top: list[tuple[float, str, sqlite3.Row]] = []
-            started = time.monotonic()
-            top_size = max(1, min(limit, 100))
-            while True:
-                block = cursor.fetchmany(constants.VECTOR_BLOCK_SIZE)
-                if not block:
-                    break
-                blocks_read += 1
-                scores = _vector_block_scores(
-                    query_vector,
-                    query_dense,
-                    block,
-                    provider.dimensions,
+            if cached_segments is not None and cached_mask is not None and total > 0:
+                matched_ids = [
+                    int(rid) | (si << 40)
+                    for si, (seg, mask) in enumerate(zip(cached_segments, cached_mask[1]))
+                    for rid in (seg.rowids if mask is None else seg.rowids[mask])
+                ]
+                block_iter: Iterator[list[sqlite3.Row]] = (
+                    list(_fetch_segment_rows(
+                        connection, segment_specs,
+                        matched_ids[s : s + constants.VECTOR_BLOCK_SIZE], f"{_META_COLS}, vector_blob",
+                    ).values())
+                    for s in range(0, len(matched_ids), constants.VECTOR_BLOCK_SIZE)
                 )
-                for row, score in zip(block, scores):
+            else:
+                cursor = connection.execute(
+                    f"SELECT {_META_COLS}, b.vector_blob FROM bursts b WHERE b.vector_blob IS NOT NULL AND "
+                    + " AND ".join(conditions),
+                    parameters,
+                )
+                block_iter = iter(lambda: cursor.fetchmany(constants.VECTOR_BLOCK_SIZE), [])
+            by_repeat: dict[tuple[str, ...], list[tuple[float, str, str]]] = {}
+            started, top_size = time.monotonic(), max(1, min(limit, 100))
+            prune_at = max(top_size * 8, 1024)
+            for block in block_iter:
+                blocks_read += 1
+                scores_b = _vector_block_scores(query_vector, query_dense, block, provider.dimensions)
+                for row, score in zip(block, scores_b):
                     if (
                         vectors_scored >= settings.vector_max_vectors
                         or time.monotonic() - started >= settings.vector_max_seconds
@@ -1904,33 +2136,29 @@ def search_artifact_vectors(
                         budget_exhausted = True
                         break
                     vectors_scored += 1
-                    item = (score, str(row["burst_id"]), row)
-                    if len(top) < top_size:
-                        heapq.heappush(top, item)
-                    elif item[:2] > top[0][:2]:
-                        heapq.heapreplace(top, item)
+                    bid, started_at, rkey = str(row["burst_id"]), str(row["started_at"] or ""), _row_repeat_key(row)
+                    bucket = by_repeat.setdefault(rkey, [])
+                    bucket.append((score, started_at, bid))
+                    if len(bucket) > MAX_EXACT_REPEAT_COPIES:
+                        bucket.sort(reverse=True)
+                        del bucket[MAX_EXACT_REPEAT_COPIES:]
+                    if len(by_repeat) > prune_at:
+                        keep_keys = set(
+                            sorted(by_repeat, key=lambda k: max(by_repeat[k]), reverse=True)[:top_size]
+                        )
+                        by_repeat = {k: by_repeat[k] for k in keep_keys}
                 if budget_exhausted:
                     break
-            prescored = [
-                (score, row)
-                for score, _identity, row in sorted(top, reverse=True)
-            ]
-            backend = (
-                "exact-small-corpus"
-                if total <= 2_000
-                else "exact-budgeted"
-            )
+            top_pairs = sorted(
+                ((sc, bid) for bucket in by_repeat.values() for sc, _st, bid in bucket[:MAX_EXACT_REPEAT_COPIES]),
+                reverse=True,
+            )[:top_size]
+            fetched = {str(r["burst_id"]): r for r in _fetch_bursts_by_ids(connection, [bid for _, bid in top_pairs])}
+            prescored = [(sc, fetched[bid]) for sc, bid in top_pairs if bid in fetched]
+            backend = "exact-small-corpus" if total <= 2_000 else "exact-budgeted"
     if prescored is None:
         scored = sorted(
-            zip(
-                _vector_block_scores(
-                    query_vector,
-                    query_dense,
-                    rows,
-                    provider.dimensions,
-                ),
-                rows,
-            ),
+            zip(_vector_block_scores(query_vector, query_dense, rows, provider.dimensions), rows),
             key=lambda item: (item[0], str(item[1]["burst_id"])),
             reverse=True,
         )
@@ -1944,15 +2172,10 @@ def search_artifact_vectors(
     parent_entity_cache: dict[str, str | None] = {}
     active_rows_sql = (
         "SELECT a.artifact_id, a.last_event_id, a.text_content, a.author_name, "
-        "a.occurred_at, a.parent_artifact_id, p.entity AS parent_entity "
-        "FROM artifacts AS a "
-        "LEFT JOIN artifacts AS p ON p.artifact_id = a.parent_artifact_id "
-        "AND p.last_event_id != '' "
-        "WHERE a.artifact_id IN ({ids}) "
-        "AND a.deleted_at IS NULL "
-        "AND a.redacted_at IS NULL "
-        "AND a.last_event_id != '' AND "
-        + active_ancestor_predicate("a")
+        "a.occurred_at, a.parent_artifact_id, p.entity AS parent_entity FROM artifacts AS a "
+        "LEFT JOIN artifacts AS p ON p.artifact_id = a.parent_artifact_id AND p.last_event_id != '' "
+        "WHERE a.artifact_id IN ({ids}) AND a.deleted_at IS NULL AND a.redacted_at IS NULL "
+        "AND a.last_event_id != '' AND " + active_ancestor_predicate("a")
     )
     canonical_context = (
         contextlib.nullcontext(canonical_connection)
@@ -1960,14 +2183,9 @@ def search_artifact_vectors(
         else connect_artifact_db(settings.artifact_db, read_only=True)
     )
     with canonical_context as canonical:
-        offset = 0
-        scored_len = len(scored)
+        offset, scored_len = 0, len(scored)
         while offset < scored_len and len(hits) < target_hits:
-            chunk_size = (
-                target_hits
-                if offset == 0
-                else max(target_hits - len(hits), 16)
-            )
+            chunk_size = target_hits if offset == 0 else max(target_hits - len(hits), 16)
             chunk: list[tuple[float, sqlite3.Row, list[str]]] = []
             needed_ids: set[str] = set()
             stop_scoring = False
@@ -1976,10 +2194,7 @@ def search_artifact_vectors(
                 if score <= 0:
                     stop_scoring = True
                     break
-                dependency_uris = tuple(json.loads(str(row["dependencies_json"])))
-                dependency_ids = [
-                    parse_artifact_uri(value)[1] for value in dependency_uris
-                ]
+                dependency_ids = [parse_artifact_uri(value)[1] for value in json.loads(str(row["dependencies_json"]))]
                 chunk.append((score, row, dependency_ids))
                 for dep_id in dependency_ids:
                     if dep_id not in row_cache:
@@ -1988,13 +2203,9 @@ def search_artifact_vectors(
             if needed_ids:
                 for dep_id in needed_ids:
                     row_cache[dep_id] = None
-                for current_row in _rows_for_ids(
-                    canonical, active_rows_sql, needed_ids
-                ):
+                for current_row in _rows_for_ids(canonical, active_rows_sql, needed_ids):
                     row_cache[str(current_row["artifact_id"])] = current_row
-            validated: list[
-                tuple[float, sqlite3.Row, sqlite3.Row, str, str, str]
-            ] = []
+            validated: list[tuple[float, sqlite3.Row, sqlite3.Row, str, str, str]] = []
             fallback_parent_ids: set[str] = set()
             remaining = target_hits - len(hits)
             for score, row, dependency_ids in chunk:
@@ -2017,12 +2228,9 @@ def search_artifact_vectors(
                 entity, artifact_id = parse_artifact_uri(anchor_uri)
                 if artifact_id not in dependency_ids:
                     continue
-                anchor = row_cache.get(artifact_id)
-                if anchor is None:
+                if (anchor := row_cache.get(artifact_id)) is None:
                     continue
-                validated.append(
-                    (score, row, anchor, anchor_uri, entity, artifact_id)
-                )
+                validated.append((score, row, anchor, anchor_uri, entity, artifact_id))
                 if not anchor["parent_artifact_id"] and row["parent_artifact_id"]:
                     fallback_parent_id = str(row["parent_artifact_id"])
                     if fallback_parent_id not in parent_entity_cache:
@@ -2033,14 +2241,10 @@ def search_artifact_vectors(
                 for parent_row in _rows_for_ids(
                     canonical,
                     "SELECT artifact_id, entity FROM artifacts "
-                    "WHERE artifact_id IN ({ids}) "
-                    "AND deleted_at IS NULL AND redacted_at IS NULL "
-                    "AND last_event_id != ''",
+                    "WHERE artifact_id IN ({ids}) AND deleted_at IS NULL AND redacted_at IS NULL AND last_event_id != ''",
                     fallback_parent_ids,
                 ):
-                    parent_entity_cache[str(parent_row["artifact_id"])] = str(
-                        parent_row["entity"]
-                    )
+                    parent_entity_cache[str(parent_row["artifact_id"])] = str(parent_row["entity"])
             for score, row, anchor, anchor_uri, entity, artifact_id in validated:
                 source_text = str(anchor["text_content"])
                 if str(row["representation_kind"]) in {"base", "context"}:
@@ -2048,61 +2252,32 @@ def search_artifact_vectors(
                     segment_end = min(int(row["segment_end"]), len(source_text))
                     excerpt = source_text[segment_start:segment_end]
                 else:
-                    excerpt, segment_start, segment_end = _bounded_search_span(
-                        source_text, query
-                    )
+                    excerpt, segment_start, segment_end = _bounded_search_span(source_text, query)
                 anchor_parent_id = str(anchor["parent_artifact_id"] or "")
                 parent_uri: str | None = None
                 if anchor_parent_id:
-                    parent_entity = anchor["parent_entity"]
-                    if parent_entity:
-                        parent_uri = artifact_uri(
-                            str(parent_entity), anchor_parent_id
-                        )
+                    if parent_entity := anchor["parent_entity"]:
+                        parent_uri = artifact_uri(str(parent_entity), anchor_parent_id)
                 elif row["parent_artifact_id"]:
                     fallback_parent_id = str(row["parent_artifact_id"])
-                    parent_entity = parent_entity_cache.get(fallback_parent_id)
-                    if parent_entity:
-                        parent_uri = artifact_uri(
-                            parent_entity, fallback_parent_id
-                        )
+                    if parent_entity := parent_entity_cache.get(fallback_parent_id):
+                        parent_uri = artifact_uri(parent_entity, fallback_parent_id)
                 hits.append(
                     ArtifactSearchHit(
-                        artifact_id=artifact_id,
-                        artifact_uri=anchor_uri,
-                        entity=entity,
-                        source=str(row["source"]),
-                        source_instance=str(row["source_instance"]),
-                        title=str(row["parent_title"]),
-                        text=excerpt,
-                        author_name=str(anchor["author_name"]),
-                        occurred_at=anchor["occurred_at"],
-                        score=score,
-                        evidence_class="burst",
-                        segment_id=str(row["burst_id"]),
-                        segment_start=segment_start,
-                        segment_end=segment_end,
-                        anchor_artifact_uri=anchor_uri,
-                        parent_artifact_uri=parent_uri,
-                        meeting_artifact_uri=(
-                            str(row["meeting_artifact_uri"])
-                            if row["meeting_artifact_uri"]
-                            else None
-                        ),
-                        continuation=bool(
-                            segment_start > 0 or segment_end < len(source_text)
-                        ),
+                        artifact_id=artifact_id, artifact_uri=anchor_uri, entity=entity,
+                        source=str(row["source"]), source_instance=str(row["source_instance"]),
+                        title=str(row["parent_title"]), text=excerpt, author_name=str(anchor["author_name"]),
+                        occurred_at=anchor["occurred_at"], score=score, evidence_class="burst",
+                        segment_id=str(row["burst_id"]), segment_start=segment_start, segment_end=segment_end,
+                        anchor_artifact_uri=anchor_uri, parent_artifact_uri=parent_uri,
+                        meeting_artifact_uri=(str(row["meeting_artifact_uri"]) if row["meeting_artifact_uri"] else None),
+                        continuation=bool(segment_start > 0 or segment_end < len(source_text)),
                     )
                 )
             if stop_scoring:
                 break
     return ArtifactVectorSearchResult(
-        hits=hits,
-        available=True,
-        stale=False,
-        backend=backend,
+        hits=hits, available=True, stale=False, backend=backend,
         candidate_count=(len(rows) if prescored is None else vectors_scored),
-        vectors_scored=vectors_scored,
-        blocks_read=blocks_read,
-        budget_exhausted=budget_exhausted,
+        vectors_scored=vectors_scored, blocks_read=blocks_read, budget_exhausted=budget_exhausted,
     )

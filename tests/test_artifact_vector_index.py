@@ -1135,15 +1135,13 @@ def test_ann_hydration_reads_selected_ids_without_scanning_segments(record_count
             "WHERE NOT EXISTS (SELECT 1 FROM s1.updated_anchors u WHERE u.artifact_uri=r.anchor_artifact_uri) "
             "UNION ALL SELECT * FROM s1.bursts"
         )
-        connection.execute("CREATE TEMP TABLE query_ann_candidates(burst_id TEXT PRIMARY KEY, distance REAL) WITHOUT ROWID")
-        connection.executemany("INSERT INTO query_ann_candidates VALUES (?, 0)", [("id-0",), ("id-1",)])
         operations = 0
         def progress():
             nonlocal operations
             operations += 1
             return 0
         connection.set_progress_handler(progress, 1)
-        rows = vector_index_module._fetch_ann_candidates(connection)
+        rows = vector_index_module._fetch_bursts_by_ids(connection, ["id-0", "id-1"])
         connection.set_progress_handler(None, 0)
     assert {row["burst_id"]: row["text_content"] for row in rows} == {"id-0": "updated", "id-1": "original"}
     assert operations < 200
@@ -1594,6 +1592,7 @@ def test_batched_validation_query_count_and_chunked_backfill(
             real_connect(path, read_only=read_only)
         ),
     )
+    monkeypatch.setattr(vector_index_module, "ANN_SEGMENT_CACHE_MAX_BYTES", 0)
     monkeypatch.setattr(vector_index_module, "ANN_BACKEND", "test-ann")
     real_metadata = vector_index_module._metadata(index_path)
     monkeypatch.setattr(
@@ -1606,17 +1605,14 @@ def test_batched_validation_query_count_and_chunked_backfill(
         "quantized_vector",
         lambda *_args, **_kwargs: b"\x01",
     )
+    np = pytest.importorskip("numpy")
     monkeypatch.setattr(
         vector_index_module,
-        "quantized_shortlist",
-        lambda *_args, **_kwargs: [
-            (float(i), str(row["burst_id"])) for i, row in enumerate(all_burst_rows)
-        ],
-    )
-    monkeypatch.setattr(
-        vector_index_module,
-        "_fetch_ann_candidates",
-        lambda _conn: all_burst_rows,
+        "quantized_score_blocks",
+        lambda *_args, **_kwargs: (
+            np.asarray([float(len(all_burst_rows) - i) for i in range(len(all_burst_rows))], dtype=np.float32),
+            np.asarray([str(row["burst_id"]) for row in all_burst_rows], dtype=object),
+        ),
     )
 
     with schema_module.connect_artifact_db(
@@ -1636,3 +1632,631 @@ def test_batched_validation_query_count_and_chunked_backfill(
     assert len(backfill_result.hits) == 10
     assert not ({hit.artifact_id for hit in backfill_result.hits} & set(redacted_ids))
     assert len(backfill_queries) == 2
+
+
+def _build_synthetic_large_ann_store(
+    settings: Settings,
+    *,
+    count: int = 2_400,
+    dimensions: int = 64,
+) -> tuple[Path, Path]:
+    """Build a synthetic multi-row artifact store + vector snapshot above the 2,000 ANN threshold."""
+    import hashlib
+    import numpy as np
+    from ai_memory_mcp.ann import ANN_BACKEND, quantized_vector
+    from ai_memory_mcp.artifacts.identity import artifact_id, artifact_uri
+    from ai_memory_mcp.embedding import fingerprint, resolve_provider
+    from ai_memory_mcp.index import encode_vector
+
+    settings = replace(settings, embedding_provider="hashed", semantic_dimensions=dimensions)
+    ArtifactStore(settings)
+    provider = resolve_provider("hashed", dimensions=dimensions)
+    fp = fingerprint(provider)
+    state_dir = settings.state_dir
+    state_dir.mkdir(parents=True, exist_ok=True)
+
+    # Insert canonical artifacts so validation succeeds for every shortlisted burst.
+    topics = [
+        "deployment credential rotation policy",
+        "orchard irrigation valve schedule",
+        "quarterly release readiness checklist",
+        "database migration timeout mitigation",
+    ]
+    conv_id = artifact_id("chat-source", "workspace", "conversation", "conv-0")
+    with sqlite3.connect(settings.artifact_db) as canonical:
+        canonical.execute(
+            "INSERT INTO artifacts("
+            "artifact_id, source, source_instance, entity, external_id, "
+            "parent_artifact_id, title, author_id, author_name, occurred_at, "
+            "source_updated_at, text_content, payload_json, payload_sha256, "
+            "first_observed_at, last_observed_at, last_event_id"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                conv_id, "chat-source", "workspace", "conversation", "conv-0",
+                None, "Synthetic Thread", "", "", "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00", "", "{}", "sha-conv",
+                "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", "ev-conv",
+            ),
+        )
+        art_rows = []
+        burst_rows = []
+        dep_rows = []
+        cov_rows = []
+        # Pre-compute 4 base topic embeddings + slight deterministic perturbation
+        base_vecs = [provider.embed(t) for t in topics]
+        for i in range(count):
+            aid = artifact_id("chat-source", "workspace", "message", f"ext-{i:05d}")
+            uri = artifact_uri("message", aid)
+            topic = topics[i % len(topics)]
+            text = f"{topic} entry {i}"
+            ev_id = f"ev-{i:05d}"
+            author = "Actor A" if i % 2 == 0 else "Actor B"
+            source = "chat-source" if i % 3 != 0 else "mail-source"
+            occurred = f"2026-01-{(i % 28) + 1:02d}T10:00:00+00:00"
+            art_rows.append((
+                aid, source, "workspace", "message", f"ext-{i:05d}",
+                conv_id, "", f"actor-{i % 2}", author, occurred, occurred,
+                text, "{}", f"sha-{i:05d}", occurred, occurred, ev_id,
+            ))
+            # Perturb embedding deterministically so scores are varied and reproducible.
+            vec = dict(base_vecs[i % len(topics)])
+            vec[i % dimensions] = vec.get(i % dimensions, 0.0) + 0.05 * ((i % 7) + 1)
+            vblob = encode_vector(vec)
+            ann_blob = quantized_vector(vec, dimensions)
+            text_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            dep_digest = hashlib.sha256(f"{aid}:{ev_id}:{text_sha}".encode("utf-8")).hexdigest()
+            bid = f"burst-{i:05d}"
+            burst_rows.append((
+                bid, source, "workspace", "message", conv_id, "Synthetic Thread",
+                f"actor-{i % 2}", author, uri, uri, occurred, occurred, 1,
+                "base", 1, uri, json.dumps([uri]), dep_digest, 0, len(text),
+                i, None, None, "", None, None, text, text_sha, 1, vblob, ann_blob,
+            ))
+            dep_rows.append((bid, uri))
+            cov_rows.append((uri, conv_id, "indexed", "", 1, 0))
+        canonical.executemany(
+            "INSERT INTO artifacts("
+            "artifact_id, source, source_instance, entity, external_id, "
+            "parent_artifact_id, title, author_id, author_name, occurred_at, "
+            "source_updated_at, text_content, payload_json, payload_sha256, "
+            "first_observed_at, last_observed_at, last_event_id"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            art_rows,
+        )
+        canonical.execute(
+            "INSERT OR REPLACE INTO artifact_metadata(key, value) VALUES ('change_counter', '1')"
+        )
+        canonical.commit()
+
+    seg_path = state_dir / "artifact-segment-20260101T000000000000Z-1.sqlite"
+    manifest_path = state_dir / "artifact-index-20260101T000000000000Z-1.sqlite"
+    with sqlite3.connect(seg_path) as seg:
+        vector_index_module._create_schema(seg)
+        seg.executemany(
+            "INSERT INTO bursts VALUES (" + ",".join("?" for _ in range(31)) + ")",
+            burst_rows,
+        )
+        seg.executemany("INSERT INTO representation_dependencies VALUES (?, ?)", dep_rows)
+        seg.executemany("INSERT INTO representation_coverage VALUES (?, ?, ?, ?, ?, ?)", cov_rows)
+        vector_index_module._create_ann_scan_index(seg)
+        seg.commit()
+
+    stat = seg_path.stat()
+    sha = vector_index_module._segment_full_sha256(seg_path)
+    sample = vector_index_module._segment_sample_sha256(seg_path, stat.st_size)
+    metadata = {
+        "schema_version": str(vector_index_module.ARTIFACT_VECTOR_SCHEMA_VERSION),
+        "built_at": "2026-01-02T12:00:00+00:00",
+        "artifact_change_counter": "1",
+        "embedding_provider": provider.name,
+        "embedding_model": provider.model,
+        "embedding_dimensions": str(provider.dimensions),
+        "embedding_fingerprint": fp,
+        "ann_backend": ANN_BACKEND,
+        "bursts": str(count),
+        "embedded_bursts": str(count),
+        "representation_version": "1",
+        "publication_mode": "immutable-base",
+        "segment_fanout": "1",
+        "eligible_artifacts": str(count),
+        "indexed_artifacts": str(count),
+        "excluded_artifacts": "0",
+        "empty_artifacts": "0",
+        "failed_artifacts": "0",
+        "missing_absolute_time": "0",
+        "observed_from": "2026-01-01T10:00:00+00:00",
+        "observed_to": "2026-01-28T10:00:00+00:00",
+    }
+    with sqlite3.connect(manifest_path) as m:
+        m.executescript(
+            "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "CREATE TABLE vector_segments(ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL, "
+            "bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, mtime_ns INTEGER, sample_sha256 TEXT);"
+        )
+        m.executemany("INSERT INTO metadata VALUES (?, ?)", metadata.items())
+        m.execute(
+            "INSERT INTO vector_segments VALUES (0, ?, ?, ?, ?, ?)",
+            (seg_path.name, stat.st_size, sha, stat.st_mtime_ns, sample),
+        )
+        m.commit()
+    return manifest_path, seg_path
+
+
+def test_cached_segment_matrix_matches_streaming_results_and_reuses_cache(
+    artifact_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("numpy")
+    vector_index_module._clear_ann_caches()
+    settings = replace(artifact_settings, embedding_provider="hashed", semantic_dimensions=64)
+    manifest_path, _seg_path = _build_synthetic_large_ann_store(settings, count=2_400, dimensions=64)
+
+    scopes = [
+        ArtifactScope(),
+        ArtifactScope(source="chat-source"),
+        ArtifactScope(author_name="Actor A"),
+        ArtifactScope(source="chat-source", author_name="Actor B"),
+    ]
+    query = "deployment credential rotation policy"
+
+    for scope in scopes:
+        # Streaming baseline: force budget to 0 so matrix cache is bypassed.
+        vector_index_module._clear_ann_caches()
+        monkeypatch.setattr(vector_index_module, "ANN_SEGMENT_CACHE_MAX_BYTES", 0)
+        baseline = search_artifact_vectors(
+            settings, query, scope, limit=10, index_path=manifest_path
+        )
+        monkeypatch.undo()
+
+        # Cached path: cold load + warm reuse must match baseline items, order, and scores.
+        vector_index_module._clear_ann_caches()
+        cold = search_artifact_vectors(
+            settings, query, scope, limit=10, index_path=manifest_path
+        )
+        warm = search_artifact_vectors(
+            settings, query, scope, limit=10, index_path=manifest_path
+        )
+        assert cold.backend == baseline.backend
+        assert warm.backend == baseline.backend
+        assert [(h.segment_id, round(h.score, 6)) for h in cold.hits] == [
+            (h.segment_id, round(h.score, 6)) for h in baseline.hits
+        ]
+        assert [(h.segment_id, round(h.score, 6)) for h in warm.hits] == [
+            (h.segment_id, round(h.score, 6)) for h in baseline.hits
+        ]
+
+    # Verify warm repeat does not re-read segment BLOBs or rebuild the mask.
+    vector_index_module._clear_ann_caches()
+    search_artifact_vectors(settings, query, ArtifactScope(), limit=10, index_path=manifest_path)
+    assert len(vector_index_module._SEGMENT_CACHE.entries) == 1
+    assert len(vector_index_module._MASK_CACHE.entries) == 1
+
+    load_calls = 0
+    mask_calls = 0
+    orig_load = vector_index_module._load_segment_matrix
+    orig_mask = vector_index_module._build_allowed_mask
+
+    def count_load(*args, **kwargs):
+        nonlocal load_calls
+        load_calls += 1
+        return orig_load(*args, **kwargs)
+
+    def count_mask(*args, **kwargs):
+        nonlocal mask_calls
+        mask_calls += 1
+        return orig_mask(*args, **kwargs)
+
+    monkeypatch.setattr(vector_index_module, "_build_allowed_mask", count_mask)
+    search_artifact_vectors(
+        settings, "orchard irrigation valve schedule", ArtifactScope(), limit=10, index_path=manifest_path
+    )
+    assert mask_calls == 0
+    # Different scope builds a new mask without reloading the immutable segment matrix.
+    search_artifact_vectors(
+        settings, query, ArtifactScope(author_name="Actor A"), limit=10, index_path=manifest_path
+    )
+    assert mask_calls == 1
+    assert len(vector_index_module._SEGMENT_CACHE.entries) == 1
+    assert len(vector_index_module._MASK_CACHE.entries) == 2
+
+
+def test_cached_ann_never_returns_deleted_or_redacted_item_after_commit(
+    artifact_settings: Settings,
+) -> None:
+    pytest.importorskip("numpy")
+    vector_index_module._clear_ann_caches()
+    settings = replace(artifact_settings, embedding_provider="hashed", semantic_dimensions=64)
+    manifest_path, seg_path = _build_synthetic_large_ann_store(settings, count=2_400, dimensions=64)
+
+    query = "deployment credential rotation policy"
+    before = search_artifact_vectors(
+        settings, query, ArtifactScope(), limit=10, index_path=manifest_path
+    )
+    assert before.hits
+    top_artifact_id = before.hits[0].artifact_id
+    top_uri = f"artifact://message/{top_artifact_id}"
+
+    # Case 1: Another process redacts the top item in canonical DB without
+    # publishing a new manifest yet (pinned counter / live validation path).
+    with sqlite3.connect(settings.artifact_db) as canonical:
+        canonical.execute(
+            "UPDATE artifacts SET redacted_at = '2026-01-03T00:00:00Z' WHERE artifact_id = ?",
+            (top_artifact_id,),
+        )
+        canonical.commit()
+    after_redact = search_artifact_vectors(
+        settings, query, ArtifactScope(), limit=10, index_path=manifest_path
+    )
+    assert top_artifact_id not in {hit.artifact_id for hit in after_redact.hits}
+
+    # Case 2: Another process commits a change_counter bump -> immediately stale.
+    with sqlite3.connect(settings.artifact_db) as canonical:
+        canonical.execute(
+            "UPDATE artifact_metadata SET value = '2' WHERE key = 'change_counter'"
+        )
+        canonical.commit()
+    stale_result = search_artifact_vectors(
+        settings, query, ArtifactScope(), limit=10, index_path=manifest_path
+    )
+    assert stale_result.stale is True
+    assert stale_result.hits == []
+
+    # Case 3: A delta segment tombstones the next top item and publishes a new
+    # manifest at change_counter=2. The cached base segment matrix is reused,
+    # while the new manifest invalidates the old mask and excludes the tombstone.
+    second_artifact_id = after_redact.hits[0].artifact_id
+    second_uri = f"artifact://message/{second_artifact_id}"
+    delta_seg = settings.state_dir / "artifact-segment-20260101T000001000000Z-1.sqlite"
+    manifest_v2 = settings.state_dir / "artifact-index-20260101T000001000000Z-1.sqlite"
+    with sqlite3.connect(delta_seg) as dseg:
+        vector_index_module._create_schema(dseg)
+        dseg.executemany(
+            "INSERT INTO updated_anchors VALUES (?)",
+            [(top_uri,), (second_uri,)],
+        )
+        vector_index_module._create_ann_scan_index(dseg)
+        dseg.commit()
+
+    old_meta = vector_index_module._metadata(manifest_path)
+    new_meta = {**old_meta, "artifact_change_counter": "2", "segment_fanout": "2"}
+    with sqlite3.connect(manifest_v2) as m2:
+        m2.executescript(
+            "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "CREATE TABLE vector_segments(ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL, "
+            "bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, mtime_ns INTEGER, sample_sha256 TEXT);"
+        )
+        m2.executemany("INSERT INTO metadata VALUES (?, ?)", new_meta.items())
+        for ordinal, path in enumerate((seg_path, delta_seg)):
+            st = path.stat()
+            m2.execute(
+                "INSERT INTO vector_segments VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    ordinal,
+                    path.name,
+                    st.st_size,
+                    vector_index_module._segment_full_sha256(path),
+                    st.st_mtime_ns,
+                    vector_index_module._segment_sample_sha256(path, st.st_size),
+                ),
+            )
+        m2.commit()
+
+    after_delta = search_artifact_vectors(
+        settings, query, ArtifactScope(), limit=10, index_path=manifest_v2
+    )
+    assert after_delta.stale is False
+    returned_ids = {hit.artifact_id for hit in after_delta.hits}
+    assert top_artifact_id not in returned_ids
+    assert second_artifact_id not in returned_ids
+    assert len(after_delta.hits) == 10
+
+
+def test_segment_matrix_cache_boundary_never_discards_loaded_matrix(
+    artifact_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cap slightly below exact manifest bytes skips loading; cap slightly above caches cleanly."""
+    pytest.importorskip("numpy")
+    vector_index_module._clear_ann_caches()
+    settings = replace(artifact_settings, embedding_provider="hashed", semantic_dimensions=64)
+    rows = 2_400
+    exact_bytes = rows * (64 + 8)
+    manifest_path, _seg_path = _build_synthetic_large_ann_store(settings, count=rows, dimensions=64)
+
+    load_calls = 0
+    real_load = vector_index_module._load_segment_matrix
+
+    def counted_load(*args, **kwargs):
+        nonlocal load_calls
+        load_calls += 1
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(vector_index_module, "_load_segment_matrix", counted_load)
+
+    # Slightly BELOW exact size: must never call _load_segment_matrix (zero wasted loads).
+    monkeypatch.setattr(vector_index_module, "ANN_SEGMENT_CACHE_MAX_BYTES", exact_bytes - 1)
+    below = search_artifact_vectors(
+        settings, "deployment credential rotation policy", ArtifactScope(), limit=10, index_path=manifest_path
+    )
+    assert below.backend == vector_index_module.ANN_BACKEND
+    assert len(below.hits) == 10
+    assert load_calls == 0
+    assert vector_index_module._SEGMENT_CACHE.nbytes == 0
+
+    # Slightly ABOVE exact size: loads once, keeps it, and second call hits cache without reloading.
+    monkeypatch.setattr(vector_index_module, "ANN_SEGMENT_CACHE_MAX_BYTES", exact_bytes + 1)
+    above1 = search_artifact_vectors(
+        settings, "deployment credential rotation policy", ArtifactScope(), limit=10, index_path=manifest_path
+    )
+    above2 = search_artifact_vectors(
+        settings, "deployment credential rotation policy", ArtifactScope(), limit=10, index_path=manifest_path
+    )
+    assert load_calls == 1
+    assert vector_index_module._SEGMENT_CACHE.nbytes == exact_bytes
+    assert [h.artifact_id for h in above1.hits] == [h.artifact_id for h in below.hits]
+    assert [h.artifact_id for h in above2.hits] == [h.artifact_id for h in below.hits]
+
+
+def _custom_event(
+    entity: str,
+    external_id: str,
+    occurred_at: str,
+    *,
+    text: str = "",
+    title: str | None = None,
+    parent: tuple[str, str] | None = None,
+    author: dict[str, str] | None = None,
+    operation: str = "upsert",
+    source_updated_at: str | None = None,
+) -> ArtifactEvent:
+    raw: dict[str, Any] = {
+        "schema": "ai-memory/artifact-event@1",
+        "record": "event",
+        "entity": entity,
+        "operation": operation,
+        "external_id": external_id,
+        "source_updated_at": source_updated_at or occurred_at,
+    }
+    if parent is not None:
+        raw["parent"] = {"entity": parent[0], "external_id": parent[1]}
+    if operation == "upsert":
+        payload: dict[str, Any] = {"occurred_at": occurred_at, "text": text, "content_format": "plain"}
+        if title is not None:
+            payload["title"] = title
+        if author is not None:
+            payload["author"] = author
+        raw["payload"] = payload
+    elif operation == "redact":
+        raw["payload"] = {"reason": "test redaction"}
+    return ArtifactEvent.model_validate(raw)
+
+
+def test_exact_repeat_flood_with_real_index_builder_and_context_rows(
+    artifact_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real index builder (base + context rows) collapses repeat floods to 5 newest copies."""
+    pytest.importorskip("numpy")
+    import random
+    from datetime import datetime, timedelta, timezone
+    from ai_memory_mcp.artifacts.search import ArtifactSearch
+
+    vector_index_module._clear_ann_caches()
+    settings = replace(artifact_settings, embedding_provider="hashed", semantic_dimensions=64)
+    rng = random.Random(7)
+    words = "apple river stone cloud engine paper window market garden silver bridge candle".split()
+    repeat_text = "Automated healthcheck canary alert deployment pipeline green status"
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    events: list[ArtifactEvent] = [
+        _custom_event("conversation", "conv-flood", "2026-01-01T00:00:00Z", title="Ops Thread"),
+        _custom_event("conversation", "conv-other", "2026-01-01T00:00:00Z", title="Other Thread"),
+    ]
+    # Interleave 1,500 repeats with distinct chatter so build_representations generates
+    # distinct context rows around every copy.
+    for i in range(1_500):
+        events.append(
+            _custom_event(
+                "message", f"rep-{i:04d}", (t0 + timedelta(minutes=4 * i)).isoformat().replace("+00:00", "Z"),
+                parent=("conversation", "conv-flood"),
+                author={"id": "bot", "name": "AlertBot"},
+                text=repeat_text,
+            )
+        )
+        events.append(
+            _custom_event(
+                "message", f"chat-{i:04d}", (t0 + timedelta(minutes=4 * i + 2)).isoformat().replace("+00:00", "Z"),
+                parent=("conversation", "conv-flood"),
+                author={"id": "xi", "name": "Xi"},
+                text=" ".join(rng.choices(words, k=6)) + f" msg-{i}",
+            )
+        )
+    # Same text by different author and in another conversation stay separate.
+    events.append(
+        _custom_event(
+            "message", "other-author", "2026-01-06T00:00:00Z",
+            parent=("conversation", "conv-flood"), author={"id": "human", "name": "HumanOps"}, text=repeat_text,
+        )
+    )
+    events.append(
+        _custom_event(
+            "message", "other-conv", "2026-01-06T00:01:00Z",
+            parent=("conversation", "conv-other"), author={"id": "bot", "name": "AlertBot"}, text=repeat_text,
+        )
+    )
+    for j in range(50):
+        events.append(
+            _custom_event(
+                "message", f"rel-{j:02d}", (t0 + timedelta(days=10, minutes=10 * j)).isoformat().replace("+00:00", "Z"),
+                parent=("conversation", "conv-flood"),
+                author={"id": "nora", "name": "Nora"},
+                text=f"{repeat_text} root cause incident fix note-{j:02d}",
+            )
+        )
+    ArtifactStore(settings).apply_batch(_batch("batch-flood", events))
+    built = build_artifact_vector_index(settings)
+    assert built.bursts > 4_000
+
+    with sqlite3.connect(settings.artifact_db) as conn:
+        ext_by_id = dict(conn.execute("SELECT artifact_id, external_id FROM artifacts"))
+
+    # 1. Cached ANN, streaming above-cap ANN, and exact path all keep <= 5 repeat copies and all 50 relevant hits.
+    vec = search_artifact_vectors(settings, repeat_text, ArtifactScope(), limit=100)
+    vec_exts = [ext_by_id[h.artifact_id] for h in vec.hits]
+    rep_hits = [e for e in vec_exts if e.startswith("rep-")]
+    rel_hits = [e for e in vec_exts if e.startswith("rel-")]
+    assert len(rep_hits) == 5
+    assert set(rep_hits) == {f"rep-{i:04d}" for i in range(1_495, 1_500)}
+    assert len(set(rel_hits)) == 50
+    assert "other-author" in vec_exts and "other-conv" in vec_exts
+
+    vector_index_module._clear_ann_caches()
+    monkeypatch.setattr(vector_index_module, "ANN_SEGMENT_CACHE_MAX_BYTES", 0)
+    vec_stream = search_artifact_vectors(settings, repeat_text, ArtifactScope(), limit=100)
+    monkeypatch.undo()
+    assert [h.segment_id for h in vec_stream.hits] == [h.segment_id for h in vec.hits]
+
+    vec_exact = search_artifact_vectors(settings, repeat_text, ArtifactScope(), limit=100, force_exact=True)
+    assert len([ext_by_id[h.artifact_id] for h in vec_exact.hits if ext_by_id[h.artifact_id].startswith("rep-")]) == 5
+    assert len({ext_by_id[h.artifact_id] for h in vec_exact.hits if ext_by_id[h.artifact_id].startswith("rel-")}) == 50
+
+    # 2. FTS also keeps at most 5 newest repeats and returns all 50 relevant items.
+    search = ArtifactSearch(settings)
+    fts = search.search(repeat_text, limit=60)
+    fts_exts = [h.external_id for h in fts]
+    assert len([e for e in fts_exts if e.startswith("rep-")]) == 5
+    assert len({e for e in fts_exts if e.startswith("rel-")}) == 50
+
+    # 3. Date scope keeps the newest copies INSIDE the scope.
+    scoped = ArtifactScope(
+        author_name="AlertBot",
+        date_from=datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc),
+        date_to=datetime(2026, 1, 1, 2, 0, tzinfo=timezone.utc),
+    )
+    vec_scoped = search_artifact_vectors(settings, repeat_text, scoped, limit=10)
+    fts_scoped = search.search(repeat_text, scope=scoped, limit=10)
+    assert len(vec_scoped.hits) == 5
+    assert len(fts_scoped) == 5
+    assert {ext_by_id[h.artifact_id] for h in vec_scoped.hits} == {f"rep-{i:04d}" for i in range(26, 31)}
+    assert {h.external_id for h in fts_scoped} == {f"rep-{i:04d}" for i in range(26, 31)}
+
+
+def test_index_lag_edit_delete_redact_and_mask_key_case_and_empty_attachments(
+    artifact_settings: Settings,
+) -> None:
+    """Verify index-lag recovery (edit/delete/redact), non-ASCII mask keys, empty text, and author_id."""
+    pytest.importorskip("numpy")
+    from ai_memory_mcp.artifacts.search import ArtifactSearch
+
+    vector_index_module._clear_ann_caches()
+    settings = replace(artifact_settings, embedding_provider="hashed", semantic_dimensions=64)
+
+    # 1. Index lag: edit, delete, and redact newest copies while index is pinned to old counter.
+    ArtifactStore(settings).apply_batch(
+        _batch(
+            "batch-lag-0",
+            [
+                _custom_event("conversation", "conv-lag", "2026-01-01T00:00:00Z", title="Ops"),
+                *[
+                    _custom_event(
+                        "message", f"m{i}", f"2026-01-0{i + 1}T00:00:00Z",
+                        parent=("conversation", "conv-lag"),
+                        author={"id": "u1", "name": "Nora"},
+                        text="rotate the quartz signing key every quarter",
+                    )
+                    for i in range(5)
+                ],
+            ],
+        )
+    )
+    old_counter = build_artifact_vector_index(settings).change_counter
+    # Redact m4, delete m3, edit m2 — index is NOT rebuilt yet.
+    ArtifactStore(settings).apply_batch(
+        _batch(
+            "batch-lag-1",
+            [
+                _custom_event("message", "m4", "2026-02-01T00:00:00Z", parent=("conversation", "conv-lag"), operation="redact"),
+                _custom_event("message", "m3", "2026-02-01T00:01:00Z", parent=("conversation", "conv-lag"), operation="delete"),
+                _custom_event(
+                    "message", "m2", "2026-02-01T00:02:00Z",
+                    parent=("conversation", "conv-lag"),
+                    author={"id": "u1", "name": "Nora"},
+                    text="completely unrelated edited body",
+                    source_updated_at="2026-02-01T00:02:00Z",
+                ),
+            ],
+        )
+    )
+    lag_res = search_artifact_vectors(
+        settings, "rotate quartz signing key", ArtifactScope(), limit=10, expected_change_counter=old_counter
+    )
+    with sqlite3.connect(settings.artifact_db) as conn:
+        ext_by_id = dict(conn.execute("SELECT artifact_id, external_id FROM artifacts"))
+    lag_exts = {ext_by_id[h.artifact_id] for h in lag_res.hits}
+    assert lag_exts == {"m0", "m1"}
+
+    # 2. Empty-text attachments with different titles and same-name distinct author_ids never collapse.
+    ArtifactStore(settings).apply_batch(
+        _batch(
+            "batch-keys",
+            [
+                _custom_event("conversation", "conv-keys", "2026-01-01T00:00:00Z", title="Finance"),
+                _custom_event("message", "att-parent", "2026-01-01T00:01:00Z", parent=("conversation", "conv-keys"), text="files"),
+                *[
+                    _custom_event("attachment", f"f{i}", f"2026-01-0{i + 1}T00:00:00Z", parent=("message", "att-parent"), title=t)
+                    for i, t in enumerate(["budget forecast.xlsx", "budget actuals.xlsx", "budget headcount.xlsx"])
+                ],
+                *[
+                    _custom_event(
+                        "message", f"auth-{i}", f"2026-01-0{i + 1}T01:00:00Z",
+                        parent=("conversation", "conv-keys"),
+                        author={"id": f"uid-{i}", "name": "Alex Kim"},
+                        text="approve the giraffe rollout",
+                    )
+                    for i in range(6)
+                ],
+            ],
+        )
+    )
+    search = ArtifactSearch(settings)
+    assert len(search.search("budget", limit=10)) == 3
+    assert len(search.search("giraffe", limit=10)) == 6
+
+    # 3. Non-ASCII author_name mask key must not fold "JOSÉ" and "josé" into one cache entry.
+    evs = [_custom_event("conversation", "conv-case", "2026-01-01T00:00:00Z", title="Case")]
+    for name, pre in (("JOSÉ", "u"), ("josé", "l")):
+        for i in range(1_100):
+            evs.append(
+                _custom_event(
+                    "message", f"{pre}-{i}", "2026-01-01T00:00:00Z",
+                    parent=("conversation", "conv-case"),
+                    author={"id": pre, "name": name},
+                    text=f"{pre} zebra crossing item {i}",
+                )
+            )
+    ArtifactStore(settings).apply_batch(_batch("batch-case", evs))
+    build_artifact_vector_index(settings)
+    vector_index_module._clear_ann_caches()
+    upper = search_artifact_vectors(settings, "zebra crossing", ArtifactScope(author_name="JOSÉ"), limit=10)
+    lower = search_artifact_vectors(settings, "zebra crossing", ArtifactScope(author_name="josé"), limit=10)
+    assert {h.author_name for h in upper.hits} == {"JOSÉ"}
+    assert {h.author_name for h in lower.hits} == {"josé"}
+
+    # 4. Raw messages starting with "Anchor | " and "\nContext | " must stay distinct (only context rows strip it).
+    ArtifactStore(settings).apply_batch(
+        _batch(
+            "batch-raw-anchor",
+            [
+                _custom_event(
+                    "message", f"raw-anchor-{i}", f"2026-01-04T00:{i:02d}:00Z",
+                    parent=("conversation", "conv-keys"),
+                    author={"id": "u-raw", "name": "Nora"},
+                    text=f"Anchor | zircon status\nContext | item {i} result {'pass' if i % 2 else 'fail'}",
+                )
+                for i in range(20)
+            ],
+        )
+    )
+    assert len(search.search("zircon status", limit=50)) == 20
+    build_artifact_vector_index(settings)
+    raw_vec = search_artifact_vectors(settings, "zircon status", ArtifactScope(), limit=100)
+    assert len({h.artifact_id for h in raw_vec.hits if h.text.startswith("Anchor | zircon status")}) == 20

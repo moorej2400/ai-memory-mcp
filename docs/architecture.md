@@ -122,6 +122,13 @@ Portable installations use exact search when the ANN backend is unavailable.
 Artifact vector schema `7` adds a compact covering index to each immutable segment.
 Candidate counts and compact-vector scans use this index without reading full vectors or source text.
 The index includes scope fields and source identities for segment visibility checks.
+For large artifact vector indexes, each recall worker keeps one contiguous `int8` matrix and `int64` rowid array for each immutable segment in memory up to a 256 MiB manifest cap.
+The worker caches the allowed-row mask for each manifest and scope while the canonical store stays unchanged.
+When the manifest total exceeds the 256 MiB cap, the worker skips matrix loading and uses the covering-index scan from SQLite.
+After scoring, exact repeats with the same parent, entity, title, author, and anchor text keep at most 5 copies before candidate limits in both vector and full-text artifact search.
+When repeat copies have different scores, the highest-scoring 5 stay; among copies with equal scores, the newest copies stay.
+Repeat collapse scans at most 20,000 scored rows, so a flood larger than 20,000 copies can hide other matches.
+Records with empty text do not collapse.
 The next successful synchronization rebuilds incompatible derived vector indexes.
 Canonical Markdown and artifact records do not change.
 
@@ -660,6 +667,7 @@ Without a reranker, the notes that match the query take the first places.
 Raw excerpts fill the remaining free places up to `limit`.
 With a reranker, recall keeps the complete note window and appends bounded raw excerpts.
 Each raw excerpt combines the matching message, its reply links, and nearby thread messages in time order.
+Excerpt expansion reads only the bounded rows before and after each match through the `artifact_source_order_neighbors` index.
 Messages from one thread stretch collapse into one excerpt.
 Every included message obeys scope, status, and secret masking rules.
 The reranker scores the notes and raw excerpts together, and recall cuts the list to `limit`.
