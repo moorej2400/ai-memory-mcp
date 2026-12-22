@@ -7,9 +7,10 @@
 
 ## Recall quality
 
-- **Path to an MRR of 0.90.** The order of the results is the limit, not the candidate
-  pool. Compare rerankers and embedders with a fixed pool, then test a note quota.
-  Show quality against speed before a default changes.
+- **Path to an MRR of 0.90.** A second reranker (Qwen3-Reranker-4B) that orders the best
+  eight gte results gives 0.911 on the hard benchmark, against 0.811 with gte only. It
+  needs about 9 GB more memory and several times more time for each search. The owner has
+  not decided. It is not in the product.
 - **The merge favors weak word overlap.** An item that is weak in both channels can pass
   an item that is the best in one channel. No tested rule fixes this with no loss. The best
   one adds the two votes only when each rank is 60 or better: hard 0.617 to 0.630 with no

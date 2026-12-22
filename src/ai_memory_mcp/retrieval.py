@@ -20,7 +20,7 @@ from . import constants
 from .config import Settings
 from .constants import (
     BM25_NOTE_WEIGHTS,
-    CHANNEL_QUOTA_SHARE,
+    CHANNEL_QUOTA_SHARES,
     FRESHNESS_CAP,
     FRESHNESS_HALF_LIFE_DAYS,
     FUSION_SCORE_BLEND,
@@ -1760,9 +1760,9 @@ class RetrievalEngine:
         # Protect each channel's top N distinct notes so single-channel leaders
         # are not crowded out of the window by mediocre two-channel hits.
         quota_window = limit if window is None else min(window, limit)
-        quota = int(quota_window * CHANNEL_QUOTA_SHARE)
         protected: set[str] = set()
-        for channel in ("lexical", "semantic") if quota > 0 else ():
+        for channel, share in CHANNEL_QUOTA_SHARES.items():
+            quota = int(quota_window * share + 0.5)
             best_rank: dict[str, int] = {}
             for hit in ranked:
                 rank = hit.ranks.get(channel)

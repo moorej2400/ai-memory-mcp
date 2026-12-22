@@ -696,7 +696,7 @@ The caller compares the text to decide whether the message corrects the note.
 
 ## Second-stage reranker
 
-Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`CHANNEL_QUOTA_SHARE = 0.4` of the window).
+Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`CHANNEL_QUOTA_SHARES`: 0.2 of the window for full text and 0.7 for vectors).
 An unprotected note cannot push a protected note out of the reranker window.
 Protected notes that start outside the window enter at the end of the window in score order, while notes that stay keep their order.
 
