@@ -66,6 +66,7 @@ from .evidence_check import (
     verify_raw_provenance,
 )
 from .frontmatter import split_frontmatter
+from .text import normalized_text as _normalize
 
 SCHEMA_VERSION = 1
 LOCK_NAME = "eval-lock.json"
@@ -708,10 +709,6 @@ class RankedItem:
     slice_id: str = ""
     line_start: int | None = None
     line_end: int | None = None
-
-
-def _normalize(value: str) -> str:
-    return " ".join(value.casefold().split())
 
 
 def _artifact_matches(

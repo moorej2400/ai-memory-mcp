@@ -9,7 +9,6 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -282,12 +281,22 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             Field(description="Optional raw artifact filter: entity kind."),
         ] = None,
         date_from: Annotated[
-            datetime | None,
-            Field(description="Optional raw artifact filter: earliest time."),
+            str | None,
+            Field(
+                description=(
+                    "Optional period filter for notes and chats: the first local date, "
+                    "such as 2026-01-31, or an ISO time with a timezone."
+                ),
+            ),
         ] = None,
         date_to: Annotated[
-            datetime | None,
-            Field(description="Optional raw artifact filter: latest time."),
+            str | None,
+            Field(
+                description=(
+                    "Optional period filter for notes and chats: the last local date, "
+                    "which is included, or an ISO time with a timezone."
+                ),
+            ),
         ] = None,
         limit: Annotated[
             int,
@@ -318,6 +327,10 @@ def create_server(settings: Settings | None = None) -> FastMCP:
 
         Start without a filter. A note filter searches only notes, and a raw
         artifact filter searches only raw artifacts. Do not combine the two kinds.
+
+        For a question about what changed, set `date_from` and `date_to`. They
+        select notes and chats, and you can combine them with either kind of
+        filter. A warning tells how many sections changed and what was not searched.
         """
         arguments = {
             "query": query,

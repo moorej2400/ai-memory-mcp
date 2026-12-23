@@ -11,8 +11,8 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -36,6 +36,7 @@ from .rerank import (
     NullReranker,
     Reranker,
     RerankerUnavailable,
+    _is_bare_lookup,
     create_reranker,
     rerank_hits,
 )
@@ -63,6 +64,7 @@ from .freshness import markdown_freshness, publish_markdown_freshness, reconcile
 from .models import (
     ArtifactIndexResult,
     CanonicalMemoryStatus,
+    ChangedSections,
     ArtifactDatabaseStatus,
     ArtifactVectorStatus,
     GenerationStatus,
@@ -85,7 +87,10 @@ from .models import (
 from .retrieval import (
     RAW_ARTIFACT_WARNING,
     RetrievalEngine,
+    _has_exact_match,
+    _quoted_phrases,
     merge_artifact_evidence,
+    raw_query_identifiers,
 )
 from .recall_gate import (
     CONTRADICTION_REASON,
@@ -95,6 +100,7 @@ from .recall_gate import (
     build_gate_context,
     check_note,
     gate_hits,
+    period_bound,
 )
 from .recall_masking import RecallMasker, Sources, note_masker, payload_sources
 from .slices import active_sections
@@ -237,6 +243,49 @@ def _parse_error_warning(parse_errors: list[dict[str, str]]) -> str | None:
         shown = f"{shown} (+{len(paths) - 3} more)"
     noun = "note" if len(paths) == 1 else "notes"
     return f"{len(paths)} {noun} could not be parsed: {shown}"
+
+
+def _asks_for_exact_text(query: str) -> bool:
+    """Return True when a query is only an ID, such as a ticket, or a quoted phrase."""
+    # Names such as UTF-8, v2.7, and on-call are words, not IDs. The ranking
+    # does not count a phrase of less than four characters as exact.
+    phrases = _quoted_phrases(query)
+    exact = any(len(phrase) >= 4 for phrase in phrases) if phrases else raw_query_identifiers(query)
+    return bool(exact) and _is_bare_lookup(query)
+
+
+def _period_summary(
+    changed: ChangedSections,
+    shown: int,
+    *,
+    exact: bool,
+    replaced: dict[str, str],
+    chats_searched: bool,
+) -> str:
+    """Tell what a recall with a period searched, so that an empty result is clear."""
+    count = len(changed.sections)
+    parts = [f"Note sections that changed in this period: {count}. Returned: {shown}."]
+    if exact:
+        parts.append("The query is an ID or a quoted phrase, so only its matches are returned.")
+    elif shown < count:
+        parts.append("To see the others, use a higher limit or a shorter period.")
+    # A replacement that changed in the period is itself a result.
+    current = set(changed.sections.values())
+    outside = [new for new in replaced.values() if new not in current]
+    if outside:
+        names = ", ".join(list(dict.fromkeys(outside))[:3])
+        parts.append(
+            f"Notes left out because a note outside this period replaces them: {len(outside)}. "
+            f"Current notes: {names}."
+        )
+    if changed.undated_notes:
+        parts.append(f"Notes not searched because they have no valid date: {changed.undated_notes}.")
+    if not chats_searched:
+        parts.append(
+            "Chats were not searched, because a note filter does not apply to them. "
+            "To search them, repeat the call without the note filter."
+        )
+    return " ".join(parts)
 
 
 def _status_warning_summary(status_warnings: list[dict[str, str]]) -> str | None:
@@ -720,8 +769,8 @@ class MemoryService:
         author_name: str | None = None,
         conversation: str | None = None,
         artifact_kind: str | None = None,
-        date_from: str | datetime | None = None,
-        date_to: str | datetime | None = None,
+        date_from: str | date | None = None,
+        date_to: str | date | None = None,
         limit: int | None = None,
         include_secrets: bool = False,
     ) -> RecallResponse:
@@ -729,6 +778,10 @@ class MemoryService:
         if root_scope and domain and root_scope.casefold() != domain.casefold():
             raise ValueError("root_scope and domain must identify the same domain.")
         effective_domain = domain or root_scope
+        date_from = period_bound(date_from)
+        date_to = period_bound(date_to, end=True)
+        if date_from and date_to and date_from > date_to:
+            raise ValueError("date_from must not be later than date_to.")
         # Retrieval telemetry records filter use, not private filter values.
         scope_payload = {
             "source_id": source_id is not None,
@@ -760,8 +813,6 @@ class MemoryService:
                 author_name,
                 conversation,
                 artifact_kind,
-                date_from,
-                date_to,
             )
         )
         markdown_scope_requested = any(
@@ -954,8 +1005,8 @@ class MemoryService:
         author_name: str | None = None,
         conversation: str | None = None,
         artifact_kind: str | None = None,
-        date_from: str | datetime | None = None,
-        date_to: str | datetime | None = None,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
         limit: int | None = None,
         pinned: RecallGeneration,
         execution_state: RecallExecutionState,
@@ -1001,8 +1052,6 @@ class MemoryService:
                 author_name,
                 conversation,
                 artifact_kind,
-                date_from,
-                date_to,
             )
         )
         markdown_filters = any(
@@ -1148,8 +1197,50 @@ class MemoryService:
             date_from=date_from,
             date_to=date_to,
         )
+        changed: ChangedSections | None = None
+        if use_markdown and (date_from or date_to):
+            changed = self.engine.changed_sections(
+                scope, date_from, date_to, path_filter=_is_markdown_path_eligible
+            )
         attempt_exact = self._should_attempt_exact(query)
         identity_candidate = self._identity_candidate(query) if attempt_exact else query
+        named_note: dict[str, Any] = {"found": False}
+        if use_markdown and attempt_exact:
+            named_note = self.engine.get(
+                identity_candidate, scope, path_filter=_is_markdown_path_eligible
+            )
+        # A query names a note only by its memory ID or its path. An ID or a phrase
+        # in the text gives only the sections that hold it. In both cases the
+        # replacement of a replaced note is named, as without a period.
+        only_exact = False
+        named_ids: set[str] = set()
+        exact_notes: dict[str, str] = {}
+        replaced: dict[str, str] = {}
+        if changed is not None:
+            if attempt_exact:
+                by_id = self.engine.get(
+                    identity_candidate,
+                    replace(scope, status=""),
+                    path_filter=_is_markdown_path_eligible,
+                )
+                if by_id["found"] and by_id["match_priority"] < min(NAME_PRIORITIES):
+                    note = by_id["memory"]
+                    exact_notes = {str(note["memory_id"]): str(note["path"])}
+                    named_ids = set(exact_notes)
+            if not named_ids and _asks_for_exact_text(identity_candidate):
+                only_exact = True
+                exact_notes = self.engine.exact_notes(
+                    query, scope, path_filter=_is_markdown_path_eligible
+                )
+            only_exact = only_exact or bool(named_ids)
+            for old_id, found in self.engine.replacements(
+                exact_notes, scope, _is_markdown_path_eligible
+            ).items():
+                if found.unreviewed is not None:
+                    named_ids.add(str(found.unreviewed[0]["memory_id"]))
+                if found.current is not None:
+                    replaced[old_id] = str(found.current[0]["memory_id"])
+                    named_ids.add(replaced[old_id])
 
         if use_artifacts and artifact_available and attempt_exact:
             try:
@@ -1165,7 +1256,8 @@ class MemoryService:
                 )
                 # The ID of a message can also be the name of a note. Then
                 # the notes take part in the search with the exact message.
-                if exact_hits and (not index_available or artifact_filters):
+                only_message = changed is not None and not (named_note["found"] or named_ids)
+                if exact_hits and (not index_available or artifact_filters or only_message):
                     execution_state.completed_providers.append("artifact_exact")
                     packet = merge_artifact_evidence(
                         identity_candidate,
@@ -1190,6 +1282,11 @@ class MemoryService:
                     )
                     response.warnings.extend(pinned.warnings)
                     return response, diagnostics
+                if changed is not None and not exact_hits and len(identity_candidate.split()) == 1:
+                    any_time = artifact_scope.model_copy(update={"date_from": None, "date_to": None})
+                    only_exact = only_exact or bool(
+                        pinned.artifact_search.find_identity(identity_candidate, any_time, limit=1)
+                    )
             except (sqlite3.DatabaseError, *ARTIFACT_PROVIDER_ERRORS) as exc:
                 artifact_warning = _handle_artifact_db_error(
                     exc, execution_state, artifact_filters=artifact_filters
@@ -1197,26 +1294,25 @@ class MemoryService:
 
         # Check exact Markdown identity before running full artifact FTS, vector
         # scans, and excerpt queries so exact note lookups avoid wasted work.
-        if use_markdown and attempt_exact and not exact_hits:
-            exact = self.engine.get(identity_candidate, scope)
-            if exact["found"] and _is_markdown_path_eligible(str(exact["memory"]["path"])):
-                exact_result = self._exact_markdown_recall(
-                    exact,
-                    query=query,
-                    identity_candidate=identity_candidate,
-                    scope=scope,
-                    artifact_scope=artifact_scope,
-                    pinned=pinned,
-                    execution_state=execution_state,
-                    requested_limit=requested_limit,
-                    use_artifacts=use_artifacts and artifact_available,
-                    excerpt_sources=excerpt_sources,
-                    artifact_warning=artifact_warning,
-                    artifact_latency_ms=artifact_latency_ms,
-                    path_filter=_is_markdown_path_eligible,
-                )
-                if exact_result is not None:
-                    return exact_result
+        # An exact note is a complete note, but a period selects its sections.
+        if named_note["found"] and not exact_hits and changed is None:
+            exact_result = self._exact_markdown_recall(
+                named_note,
+                query=query,
+                identity_candidate=identity_candidate,
+                scope=scope,
+                artifact_scope=artifact_scope,
+                pinned=pinned,
+                execution_state=execution_state,
+                requested_limit=requested_limit,
+                use_artifacts=use_artifacts and artifact_available,
+                excerpt_sources=excerpt_sources,
+                artifact_warning=artifact_warning,
+                artifact_latency_ms=artifact_latency_ms,
+                path_filter=_is_markdown_path_eligible,
+            )
+            if exact_result is not None:
+                return exact_result
 
         if use_artifacts and artifact_available and (
             "artifact_unavailable" not in execution_state.reason_codes
@@ -1349,6 +1445,8 @@ class MemoryService:
                 },
             )
 
+        scope.changed = changed
+
         if use_markdown:
             markdown_packet = self.engine.search(
                 query,
@@ -1370,7 +1468,13 @@ class MemoryService:
             now=datetime.now(timezone.utc),
             limit=search_limit,
             for_rerank=not isinstance(reranker, NullReranker),
+            for_period=changed is not None,
         )
+        if only_exact:
+            packet.results, packet.fallback_results = (
+                [hit for hit in hits if hit.memory_id in named_ids or _has_exact_match(hit)]
+                for hits in (packet.results, packet.fallback_results)
+            )
         rerank_diagnostics: dict[str, Any] | None = None
         reranker_warning: str | None = None
         gate_context = (
@@ -1428,6 +1532,14 @@ class MemoryService:
                 artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
         else:
             packet.results = packet.results[:requested_limit]
+        if changed is not None:
+            packet.results = self.engine.complete_period(
+                packet.results,
+                scope,
+                requested_limit,
+                memory_ids=named_ids if only_exact else None,
+                path_filter=_is_markdown_path_eligible,
+            )
         response, diagnostics = self._packet_response(
             query,
             packet,
@@ -1437,7 +1549,7 @@ class MemoryService:
             path_filter=_is_markdown_path_eligible,
             gate_context=gate_context,
         )
-        if markdown_packet is not None:
+        if markdown_packet is not None and changed is None:
             truncation_warning = self._bare_identifier_truncation_warning(
                 query,
                 packet.results,
@@ -1448,6 +1560,12 @@ class MemoryService:
                 response.warnings.append(truncation_warning)
         if rerank_diagnostics is not None:
             diagnostics["second_stage_rerank"] = rerank_diagnostics
+        returned_ids = {hit.memory_id for hit in packet.results}
+        response.warnings.extend(
+            f"Redirected from superseded note {old_id} ({exact_notes[old_id]})."
+            for old_id, new_id in replaced.items()
+            if new_id in returned_ids
+        )
         if reranker_warning:
             response.warnings.append(reranker_warning)
         if artifact_warning:
@@ -1455,6 +1573,18 @@ class MemoryService:
         if artifact_semantic_warning:
             response.warnings.append(artifact_semantic_warning)
         response.warnings.extend(extra_pinned_warnings)
+        if changed is not None:
+            shown = sum(hit.evidence_class == "distilled" for hit in packet.results)
+            response.warnings.append(
+                _period_summary(
+                    changed,
+                    shown,
+                    exact=only_exact,
+                    # For an ID or a phrase, only the notes that match it are of interest.
+                    replaced=replaced if only_exact else changed.replaced,
+                    chats_searched=use_artifacts,
+                )
+            )
         diagnostics["artifact_searched"] = bool(
             use_artifacts and artifact_available
         )

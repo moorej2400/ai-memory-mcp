@@ -15,15 +15,16 @@ import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from .audit import append_event
 from .config import MemorySource, Settings
 from .models import RecallExecutionState, RecallResponse
+from .recall_gate import period_bound
 from .service import MemoryService
 from .query_log import QueryTrace, accept_worker_log_report, current_trace, query_logging_status
 
@@ -83,12 +84,10 @@ class RecallArguments(BaseModel):
     limit: int = Field(default=8, ge=1, le=20)
     include_secrets: bool = False
 
-    @field_validator("date_from", "date_to")
+    @field_validator("date_from", "date_to", mode="before")
     @classmethod
-    def require_timezone(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.tzinfo is None:
-            raise ValueError("Artifact date arguments must include a timezone.")
-        return value
+    def period_moment(cls, value: str | date | None, info: ValidationInfo) -> datetime | None:
+        return period_bound(value, end=info.field_name == "date_to")
 
 
 class RecallWorkerEnvelope(BaseModel):

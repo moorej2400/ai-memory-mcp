@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .text import normalized_text as normalize_text
+
 GRADER_VERSION = "2"
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+.*$", re.M)
@@ -28,11 +30,6 @@ _TIMESTAMP_PREFIX_RE = re.compile(
 )
 _SPEAKER_RE = re.compile(r"^[^:\n]{1,48}:\s+")
 _URL_PREFIX_RE = re.compile(r"^https?://", re.I)
-
-
-def normalize_text(value: str) -> str:
-    """Collapse whitespace and casefold for stable text comparison."""
-    return " ".join(value.casefold().split())
 
 
 def strip_headings(text: str) -> str:

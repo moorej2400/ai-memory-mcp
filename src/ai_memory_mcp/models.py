@@ -61,6 +61,23 @@ class MemoryChunk:
     slice_updated: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class ChangedSections:
+    """The note sections in a scope that changed in a period."""
+
+    # The chunk ID and the memory ID of each section. The sections that are
+    # certain to have changed come first, and then the newest first.
+    sections: dict[str, str]
+    # A section without a date, in a note whose date is the date of another section.
+    unsure: frozenset[str]
+    undated_notes: int
+    # Each note in the period that another note replaced, and the ID of that note.
+    replaced: dict[str, str]
+    # The date texts of the index: those in the period, and those that are not valid.
+    dates: tuple[str, ...]
+    invalid_dates: tuple[str, ...]
+
+
 @dataclass(slots=True)
 class ScopeFilter:
     source_id: str | None = None
@@ -74,6 +91,8 @@ class ScopeFilter:
     ticket: str | None = None
     status: str = "active"
     path_prefix: str | None = None
+    # Limits the sections, but not the notes. None means no period.
+    changed: ChangedSections | None = None
 
 
 @dataclass(slots=True)
