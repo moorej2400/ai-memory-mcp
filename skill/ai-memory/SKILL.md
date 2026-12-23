@@ -21,6 +21,11 @@ Read [artifact-distillation.md](references/artifact-distillation.md) before you 
 3. Add a filter only when the first result set is too wide.
    - A `repository` or `project` filter finds only the notes that declare that value.
    - A note filter searches only notes. A raw artifact filter searches only raw artifacts. Do not combine the two kinds.
+   - For a question about what changed, set `date_from` and `date_to`, such as `2026-01-31`. Both local days are included.
+   - A period selects the notes and the chats that changed. You can combine it with one kind of filter.
+   - With a period and a note filter, recall does not search chats. Repeat the call without the note filter to search them.
+   - Read the warning about the period. It tells how many sections changed, what recall did not search, and which current notes replace old ones.
+   - In a period, `date_scope: note` means that the note changed, but possibly not this section. Use `memory_read` with `history=true` to compare versions.
 4. Check `execution` first. A `failed` or `partial` recall does not show that a memory is absent.
 5. Read the evidence. Results are evidence, not verified answers.
    - Verify each requested fact against the cited text. If the evidence does not state it, say so.

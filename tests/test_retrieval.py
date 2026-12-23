@@ -391,7 +391,7 @@ def _quota_hit(
     sem: int | None = None,
     score: float = 0.0,
     heading: str = "Main",
-    text: str = "body",
+    text: str = "",
     segment: str = "0",
 ) -> "SearchHit":
     from ai_memory_mcp.models import SearchHit
@@ -403,7 +403,8 @@ def _quota_hit(
         path=f"core/{memory_id}.md",
         title=memory_id,
         heading=heading,
-        text=text,
+        # Two notes with the same text would count as a repeated text.
+        text=text or f"body of {memory_id}",
         score=score,
         ranks=ranks,
         segment_id=f"{memory_id}:{segment}",

@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal
 
 from .artifacts.search import parse_utc
@@ -25,7 +25,7 @@ from .feedback import (
     note_body_hash,
     resolve_feedback_rollup,
 )
-from .models import ScopeFilter, SearchHit
+from .models import ChangedSections, ScopeFilter, SearchHit
 from .slices import LEGACY_PREFACE_ANCHOR, PREFACE_SLICE_ANCHOR, slugify_heading
 from .text import _coverage_terms, _query_coverage
 
@@ -104,6 +104,8 @@ class GateContext:
     warnings: list[str] = field(default_factory=list)
     notes: dict[str, NoteFacts] = field(default_factory=dict)
     index: Any | None = None
+    # The sections that changed in the requested period. None means no period.
+    changed: ChangedSections | None = None
 
     def note(self, memory_id: str) -> NoteFacts:
         return self.notes.get(memory_id) or NoteFacts()
@@ -154,6 +156,7 @@ def build_gate_context(
         rollups=load_feedback_rollups(settings, errors=errors),
         warnings=[FEEDBACK_UNREADABLE_WARNING] if errors else [],
         index=index,
+        changed=scope.changed if scope is not None else None,
     )
     context.load(memory_ids)
     return context
@@ -189,6 +192,39 @@ def item_date(item: Section, context: GateContext) -> tuple[str | None, Literal[
     note = context.note(item.memory_id)
     date = valid_date(note.updated, context.now) or valid_date(note.created, context.now)
     return date or None, "note" if date and (item.slice_id or item.heading) else None
+
+
+def period_bound(value: str | date | None, *, end: bool = False) -> datetime | None:
+    """Return the first or the last moment of a period.
+
+    A date without a time is a complete local day, as in a note.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        value = date.fromisoformat(text) if len(text) == 10 else datetime.fromisoformat(text)
+    try:
+        if not isinstance(value, datetime):
+            # A clock change can repeat the last hour of a day, so a day ends
+            # when the next day starts.
+            day = datetime.combine(value + timedelta(days=int(end)), time.min).astimezone()
+            return day.astimezone(timezone.utc) - timedelta(microseconds=int(end))
+        moment = value.astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        raise ValueError("date_from or date_to is too far in the past or the future.") from None
+    if value.tzinfo is None:
+        raise ValueError("date_from and date_to must be a date or a time with a timezone.")
+    return moment
+
+
+def in_period(value: str, start: datetime | None, end: datetime | None) -> bool:
+    """Tell if the time of a note is in the period. For a date, a part of the day is enough."""
+    first = parse_note_time(value)
+    if first is None:
+        return False
+    last = period_bound(value, end=True) if len(value.strip()) == 10 else first
+    return (end is None or first <= end) and (start is None or last >= start)
 
 
 def candidate_feedback_rollups(
@@ -233,6 +269,8 @@ def _status_allowed(item: Section, note: NoteFacts, scope_status: str) -> bool:
 
 def check_item(item: Section, context: GateContext) -> GateDecision:
     """Decide for one item: show it, show it with reasons, or drop it."""
+    if context.changed is not None and item.segment_id not in context.changed.sections:
+        return GateDecision(show=False)
     note = context.note(item.memory_id)
     contradicted = _contradicted(item, note, context)
     if not _status_allowed(item, note, context.scope_status) or (

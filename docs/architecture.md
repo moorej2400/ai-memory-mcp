@@ -609,7 +609,46 @@ A server failure gives a response with the execution `failed`.
 
 A note filter, such as `repository`, searches only notes.
 A `repository` or `project` filter finds only the notes that declare that value.
-A raw artifact filter, such as `artifact_kind` or `date_from`, searches only raw artifacts.
+A raw artifact filter, such as `artifact_kind`, searches only raw artifacts.
+
+### Changes in a period
+
+The arguments `date_from` and `date_to` select a period.
+A period selects note sections by their date and messages by their time.
+A date without a time is a complete local day, and both days are included.
+A day ends when the next local day starts, also on a day with a clock change.
+The caller can combine a period with note filters or with raw artifact filters.
+
+A section has its own date or the date of its note, as the `updated` and `date_scope` fields show.
+For a time in the period, a section with only a date matches when a part of that day is in the period.
+Text beside a section has the same date as the section, so older text does not appear below a new date.
+
+Recall ranks the sections in the period by relevance.
+When places stay empty, recall adds the other changed sections, the newest first, with the reason `changed in this period`.
+A section without its own date can be in a note whose date comes from another section.
+Such a section can be unchanged, so it comes after the other results.
+Recall also adds the certain changes before it adds such a section.
+A message comes before each note that covers less of the query.
+
+A period does not make a replaced note look current.
+Recall looks for the replacement in the complete scope, and not only in the period.
+When the replacement is active, recall leaves the old note out, as it does without a period.
+When that replacement did not change in the period, a warning gives the number of old notes and names up to three current notes.
+When the replacement needs review, recall returns the old note with the usual warning.
+
+A query that is only an ID or a quoted phrase gets only its matches, and the result can be empty.
+An ID is a ticket, a pull request, a file path, or the identity of a note or a message that exists.
+A name such as `UTF-8` or `v2.7`, and a sentence that contains a quoted phrase, are ordinary questions.
+The ID of a message returns only that message, unless a note has the same identity.
+
+A message has no repository, project, or ticket field.
+With a note filter, recall thus searches only notes, and a warning tells this.
+A warning also gives the number of changed sections and the number of notes without a valid date.
+A period finds a manual change only when the person also changed the date in the note.
+With a period, only the memory ID or the path of a note names that note, also when the note is superseded.
+Recall then returns the changed sections of the note and of its replacement, and not the complete note.
+A ticket or a quoted phrase returns only the sections that hold it, or whose note declares it.
+When another note replaced a note that holds it, recall returns the changed sections of the replacement.
 
 The MCP does not expose provider diagnostics in normal recall results.
 Each `memory_sync` rebuilds the complete note graph.
@@ -765,6 +804,8 @@ The warning states whether the result contains both notes.
 
 Before the first-stage cut, recall protects the top distinct notes of each retrieval channel (`RERANK_QUOTA_SHARES`: 0.2 of the window for full text and 0.7 for vectors).
 Without a reranker, the window is the result list, and each channel gets 0.4 (`CHANNEL_QUOTA_SHARES`).
+A copy of a better passage uses a protected place only if its text, without the heading, holds a query term.
+Thus, template text that many notes repeat does not fill the protected places.
 An unprotected note cannot push a protected note out of the window.
 Protected notes that start outside the window enter at the end of the window in score order, while notes that stay keep their order.
 

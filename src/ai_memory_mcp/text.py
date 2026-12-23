@@ -338,6 +338,11 @@ def query_identifiers(value: str) -> list[str]:
     return list(found)
 
 
+def normalized_text(value: str) -> str:
+    """Return the text without differences in white space and letter case."""
+    return " ".join(value.split()).casefold()
+
+
 def content_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 

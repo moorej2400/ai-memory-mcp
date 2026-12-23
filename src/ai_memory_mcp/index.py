@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import heapq
 import json
@@ -10,7 +11,7 @@ import sqlite3
 import struct
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -1450,6 +1451,7 @@ class MemoryIndex:
         excluded_source_ids: tuple[str, ...] = (),
         eligible_identifiers_only: bool = False,
         unique_name_only: bool = False,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> dict[str, object] | None:
         """Return the document with an identity, or None.
 
@@ -1460,16 +1462,20 @@ class MemoryIndex:
         ``unique_name_only``, a title, a file name, an alias, or an
         identifier counts only when no other note in the scope has it at the
         same level. An identifier that several notes hold names none of them.
+        A note that ``path_filter`` refuses does not count at all.
         """
-        rows = self._identity_rows(
+        find = functools.partial(
+            self._identity_rows,
             identity,
             scope or ScopeFilter(status=""),
             excluded_source_ids,
             IDENTIFIER_ALIAS_PRIORITY
             if eligible_identifiers_only
             else INELIGIBLE_IDENTIFIER_PRIORITY,
-            limit=2,
         )
+        rows = find(limit=2)
+        if path_filter is not None and not all(path_filter(row["path"]) for row in rows):
+            rows = [row for row in find(limit=-1) if path_filter(row["path"])][:2]
         if not rows or (
             unique_name_only
             and len(rows) == 2
@@ -1701,16 +1707,23 @@ class MemoryIndex:
             if numpy is not None and self._ann_matrix is not None:
                 matrix = self._ann_matrix
                 if where:
-                    with self.connection() as connection:
-                        scoped_rows = connection.execute(
-                            f"SELECT c.chunk_id FROM chunks c "
-                            f"JOIN documents d USING(memory_id) {where}",
-                            scope_parameters,
-                        ).fetchall()
+                    if scope.changed is not None:
+                        # The period already gave the sections of this scope.
+                        scoped_ids = list(scope.changed.sections)
+                    else:
+                        with self.connection() as connection:
+                            scoped_ids = [
+                                str(row[0])
+                                for row in connection.execute(
+                                    f"SELECT c.chunk_id FROM chunks c "
+                                    f"JOIN documents d USING(memory_id) {where}",
+                                    scope_parameters,
+                                )
+                            ]
                     indices = [
                         self._ann_chunk_index[cid]
-                        for row in scoped_rows
-                        if (cid := str(row[0])) in self._ann_chunk_index
+                        for cid in scoped_ids
+                        if cid in self._ann_chunk_index
                     ]
                     if not indices:
                         return [], ANN_BACKEND
@@ -2061,6 +2074,19 @@ def scope_sql(
             """
         )
         parameters.append(_normalized_alias(scope.ticket))
+    if scope.changed is not None and filter_chunk_status:
+        # The date of a section, in the order of recall_gate.item_date.
+        invalid = "(SELECT value FROM json_each(?))"
+        clauses.append(
+            f"CASE WHEN c.slice_updated NOT IN {invalid} THEN c.slice_updated "
+            f"WHEN d.updated NOT IN {invalid} THEN d.updated ELSE d.created END "
+            "IN (SELECT value FROM json_each(?))"
+        )
+        invalid_dates = json.dumps(scope.changed.invalid_dates)
+        parameters.extend([invalid_dates, invalid_dates, json.dumps(scope.changed.dates)])
+        if scope.changed.replaced:
+            clauses.append("c.memory_id NOT IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(list(scope.changed.replaced)))
     return (f"WHERE {' AND '.join(clauses)}" if clauses else "", parameters)
 
 

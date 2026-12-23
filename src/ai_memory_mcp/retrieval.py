@@ -42,7 +42,7 @@ from .embedding import EmbeddingProvider, EmbeddingUnavailable, resolve_provider
 from .memory_graph import MemoryGraph
 from .generation import current_graph_path
 from .index import NAME_PRIORITIES, MemoryIndex, decode_document, scope_sql
-from .models import EvidencePacket, ScopeFilter, SearchHit
+from .models import ChangedSections, EvidencePacket, ScopeFilter, SearchHit
 from .query_log import query_stage
 from .recall_gate import (
     RETIRED_STATUSES,
@@ -51,11 +51,13 @@ from .recall_gate import (
     build_gate_context,
     check_item,
     gate_hits,
+    in_period,
     parse_note_time,
     valid_date,
 )
 from .slices import _find_matching_slice, slugify_heading
 from .text import (
+    HEADING_RE,
     STOPWORDS,
     _COVERAGE_STOPWORDS,
     _coverage_terms,
@@ -64,6 +66,7 @@ from .text import (
     cosine_sparse,
     fts_expressions,
     identifier_in,
+    normalized_text,
     phrase_in,
     query_identifiers,
     query_windows,
@@ -239,7 +242,7 @@ def _deduplicate_raw_hits(hits: list[SearchHit]) -> list[SearchHit]:
     kept_by_scope: dict[tuple[str, str, str, int, int], list[datetime | None]] = defaultdict(list)
     deduped: list[SearchHit] = []
     for hit in hits:
-        norm_text = " ".join(hit.text.split()).casefold()
+        norm_text = normalized_text(hit.text)
         scope_id = (
             hit.parent_artifact_uri or hit.artifact_uri or hit.memory_id
             if norm_text
@@ -332,6 +335,7 @@ def _raw_band_trigger_reason(
     markdown_packet: EvidencePacket,
     distilled_hits: list[SearchHit],
     raw_hits: list[SearchHit],
+    for_period: bool = False,
 ) -> str:
     """Return the reason that sets the place of the raw hits among the notes."""
     # (a) Temporal / chat / meeting / transcript / speaker intent. This comes
@@ -346,6 +350,9 @@ def _raw_band_trigger_reason(
         or _DATE_TRIGGER_RE.search(query)
     ):
         return "intent"
+    # The caller asks what changed, so a message is as important as a note.
+    if for_period:
+        return "period"
     # (b) No note, or only notes that match the query weakly.
     if not markdown_packet.notes_match or not distilled_hits:
         return "weak_notes"
@@ -370,6 +377,7 @@ def merge_artifact_evidence(
     now: datetime,
     limit: int,
     for_rerank: bool = False,
+    for_period: bool = False,
 ) -> EvidencePacket:
     """Fuse distilled and raw rankings with tiered two-band recall."""
     if not artifact_hits and markdown_packet is not None:
@@ -587,6 +595,7 @@ def merge_artifact_evidence(
             markdown_packet,
             distilled_hits,
             deduped_raw,
+            for_period,
         )
         ordered_raw = deduped_raw
         if trigger_reason == "recency":
@@ -674,6 +683,19 @@ def merge_artifact_evidence(
                 leaders = [hit for hit in raw_leads if coverage(hit) > 0.0]
                 weak = [hit for hit in raw_leads if hit not in leaders]
                 ranked = leaders + band1 + weak
+            elif trigger_reason == "period":
+                # A message comes before the notes that cover less of the query.
+                ranked = list(band1)
+                for lead in raw_leads:
+                    place = next(
+                        (
+                            index
+                            for index, hit in enumerate(ranked)
+                            if coverage(hit) < coverage(lead)
+                        ),
+                        len(ranked),
+                    )
+                    ranked.insert(place, lead)
             elif trigger_reason == "recency":
                 # A newer message comes right after the top note. It
                 # leads when it also matches more of the query.
@@ -1064,7 +1086,7 @@ class RetrievalEngine:
     def _plan(self, query: str, supplied: ScopeFilter | None) -> ScopeFilter:
         # Prose identifiers remain retrieval signals. Only explicit arguments
         # can narrow scope because many older notes have incomplete metadata.
-        return copy.deepcopy(supplied) if supplied is not None else ScopeFilter()
+        return replace(supplied) if supplied is not None else ScopeFilter()
 
     @query_stage("markdown_lexical")
     def _lexical(
@@ -1281,6 +1303,130 @@ class RetrievalEngine:
             )
         self._scoped_paths_cache[cache_key] = paths
         return paths
+
+    @query_stage("changed_sections")
+    def changed_sections(
+        self,
+        scope: ScopeFilter,
+        start: datetime | None,
+        end: datetime | None,
+        *,
+        path_filter: Callable[[str], bool] | None = None,
+    ) -> ChangedSections:
+        """Find the sections in the scope that changed from ``start`` to ``end``."""
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=self.settings.archive_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+            filter_chunk_status=True,
+        )
+        now = self.now()
+        with self.index.connection() as connection:
+            connection.row_factory = None  # Plain tuples are faster for many rows.
+            rows = connection.execute(
+                "SELECT c.chunk_id, c.memory_id, d.path, c.slice_updated, d.updated, d.created "
+                f"FROM chunks c JOIN documents d USING(memory_id) {where}",
+                parameters,
+            ).fetchall()
+        texts = {text for row in rows for text in row[3:]}
+        moments = {
+            text: parse_note_time(text).astimezone() for text in texts if valid_date(text, now)
+        }
+        newest_first = sorted(moments, key=lambda text: (moments[text], text), reverse=True)
+        dates = {
+            text: rank for rank, text in enumerate(newest_first) if in_period(text, start, end)
+        }
+        # The search checks the path of each result. A check of all paths is
+        # slow, so it runs only when a note can be hidden.
+        check_path = path_filter if self.settings.hidden_paths else None
+        found: list[tuple[int, str, str, bool]] = []
+        last_dated: dict[str, datetime] = {}
+        undated: set[str] = set()
+        for chunk_id, memory_id, path, own, updated, created in rows:
+            # The order of recall_gate.item_date and of index.scope_sql.
+            text = own if own in moments else updated if updated in moments else created
+            if own in moments:
+                last_dated[memory_id] = max(moments[own], last_dated.get(memory_id, moments[own]))
+            if check_path is not None and not check_path(path):
+                continue
+            if text in dates:
+                found.append((dates[text], chunk_id, memory_id, own not in moments))
+            elif text not in moments:
+                undated.add(memory_id)
+        found.sort()
+        replaced = {
+            old: str(new.current[0]["memory_id"])
+            for old, new in self.replacements(
+                (memory_id for _, _, memory_id, _ in found), scope, path_filter
+            ).items()
+            if new.current is not None
+        }
+        certain: dict[str, str] = {}
+        unsure: dict[str, str] = {}
+        for rank, chunk_id, memory_id, of_note in found:
+            if memory_id not in replaced:
+                doubtful = (
+                    of_note
+                    and memory_id in last_dated
+                    and last_dated[memory_id].date() >= moments[newest_first[rank]].date()
+                )
+                (unsure if doubtful else certain)[chunk_id] = memory_id
+        return ChangedSections(
+            sections={**certain, **unsure},
+            unsure=frozenset(unsure),
+            undated_notes=len(undated),
+            replaced=replaced,
+            dates=tuple(dates),
+            invalid_dates=tuple(texts - moments.keys()),
+        )
+
+    def complete_period(
+        self,
+        hits: list[SearchHit],
+        scope: ScopeFilter,
+        limit: int,
+        *,
+        memory_ids: set[str] | None = None,
+        path_filter: Callable[[str], bool] | None = None,
+    ) -> list[SearchHit]:
+        """Fill the empty places with other changed sections, of ``memory_ids`` if given.
+
+        A question such as "what changed?" matches no text, and one note can
+        hold all the changes. Then the ranking alone does not find them.
+        """
+        changed = scope.changed
+        shown = {hit.segment_id for hit in hits}
+        missing = [
+            chunk_id
+            for chunk_id, memory_id in changed.sections.items()
+            if chunk_id not in shown and (memory_ids is None or memory_id in memory_ids)
+        ]
+        while missing and len(hits) < limit:
+            batch, missing = missing[:limit], missing[limit:]
+            with self.index.connection() as connection:
+                rows = connection.execute(
+                    "SELECT c.*, d.updated, d.review_after FROM chunks c "
+                    "JOIN documents d USING(memory_id) "
+                    f"WHERE c.chunk_id IN ({', '.join('?' for _ in batch)})",
+                    batch,
+                ).fetchall()
+            rows.sort(key=lambda row: batch.index(row["chunk_id"]))
+            added = [
+                _row_hit(row, 0.0, "period", rank)
+                for rank, row in enumerate(rows, 1)
+                if path_filter is None or path_filter(row["path"])
+            ]
+            for hit in added:
+                hit.reasons.append("changed in this period")
+            # A replacement that needs review gives its warning here too.
+            for hit in self._redirect_superseded(added, scope, path_filter=path_filter):
+                if hit.segment_id not in shown and len(hits) < limit:
+                    shown.add(hit.segment_id)
+                    hits = [*hits, hit]
+        return sorted(hits, key=lambda hit: hit.segment_id in changed.unsure)
 
     def _graph_path_filter(
         self,
@@ -1574,14 +1720,22 @@ class RetrievalEngine:
         shares = RERANK_QUOTA_SHARES if for_reranker else CHANNEL_QUOTA_SHARES
         for channel, share in shares.items():
             quota = int(quota_window * share)
-            best_rank: dict[str, int] = {}
-            for hit in ranked:
-                rank = hit.ranks.get(channel)
-                if rank is not None and rank < best_rank.get(hit.memory_id, 10**9):
-                    best_rank[hit.memory_id] = rank
-            protected.update(
-                doc for doc, _ in sorted(best_rank.items(), key=lambda pair: pair[1])[:quota]
-            )
+            quota_docs: set[str] = set()
+            seen_texts: set[str] = set()
+            for hit in sorted(
+                (hit for hit in ranked if channel in hit.ranks), key=lambda hit: hit.ranks[channel]
+            ):
+                if len(quota_docs) >= quota:
+                    break
+                # A copy of a better passage gets a protected place only when its
+                # own text, without the heading, holds a query term.
+                text = normalized_text(hit.text)
+                if text not in seen_texts or content_query & set(
+                    tokenize(HEADING_RE.sub("", hit.text, count=1))
+                ):
+                    quota_docs.add(hit.memory_id)
+                seen_texts.add(text)
+            protected |= quota_docs
         id_tokens: set[str] = set()
         for identifier in identifiers:
             id_tokens.update(tokenize(identifier))
@@ -1751,7 +1905,7 @@ class RetrievalEngine:
             )
         return None, ""
 
-    def _replacements(
+    def replacements(
         self,
         memory_ids: Iterable[str],
         scope: ScopeFilter,
@@ -1836,7 +1990,7 @@ class RetrievalEngine:
     ) -> Replacement:
         """Return the notes that replace one note."""
         active_scope = replace(scope, status="active")
-        found = self._replacements([memory_id], active_scope, path_filter)
+        found = self.replacements([memory_id], active_scope, path_filter)
         return found.get(memory_id) or Replacement()
 
     def _redirect_superseded(
@@ -1852,7 +2006,7 @@ class RetrievalEngine:
         A replacement that needs review does not hide the note before it. The
         result then has both notes.
         """
-        replacements = self._replacements((hit.memory_id for hit in hits), scope, path_filter)
+        replacements = self.replacements((hit.memory_id for hit in hits), scope, path_filter)
         if not replacements:
             return hits
         shown: list[SearchHit] = []
@@ -1894,6 +2048,8 @@ class RetrievalEngine:
                 before.reasons.append(f"replacement {after.memory_id} needs review")
                 if after.memory_id not in seen_ids:
                     show(after)
+        if scope.changed is not None:
+            shown = [hit for hit in shown if hit.segment_id in scope.changed.sections]
         return shown
 
     @staticmethod
@@ -2254,6 +2410,8 @@ class RetrievalEngine:
             for row in rows:
                 if abs(row["ordinal"] - selected["ordinal"]) != 1 or row["chunk_id"] in present:
                     continue
+                if context.changed is not None and row["slice_updated"] != hit.slice_updated:
+                    continue  # The date of a result must be true for all its text.
                 decision = check_item(Section.from_row(row, "neighbor"), context)
                 if decision.show:
                     beside.append((row, [r for r in decision.reasons if r not in own_reasons]))
@@ -2325,6 +2483,18 @@ class RetrievalEngine:
             for hit, _, beside in self._neighbor_sections(hits, context)
             if beside
         }
+
+    def exact_notes(
+        self, query: str, scope: ScopeFilter, *, path_filter: Callable[[str], bool]
+    ) -> dict[str, str]:
+        """Return the ID and the path of each note that holds the ID or the phrase of a query."""
+        hits = [
+            hit
+            for hit in self._lexical(query, scope, constants.RERANK_MAX_DEPTH)
+            if path_filter(hit.path)
+        ]
+        ranked = self._rerank(query, hits, max(1, len(hits)))
+        return {hit.memory_id: hit.path for hit in ranked if _has_exact_match(hit)}
 
     def count_identifier_holders(
         self,
@@ -2523,7 +2693,7 @@ class RetrievalEngine:
             query=query,
             results=hits,
             plan={
-                "scope": asdict(planned_scope),
+                "scope": asdict(replace(planned_scope, changed=None)),
                 "retrievers": ["lexical", "semantic"],
                 "fusion": f"RRF(k={constants.RRF_K})",
                 "rerank": True,
@@ -2549,6 +2719,8 @@ class RetrievalEngine:
         self,
         identity: str,
         scope: ScopeFilter | None = None,
+        *,
+        path_filter: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
         document = self.index.document(
             identity,
@@ -2556,6 +2728,7 @@ class RetrievalEngine:
             excluded_source_ids=self.settings.archive_source_ids,
             eligible_identifiers_only=scope is not None and scope.status == "active",
             unique_name_only=True,
+            path_filter=path_filter,
         )
         if not document:
             return {"found": False, "identity": identity}
