@@ -240,6 +240,7 @@ def test_random_texts_stay_hidden() -> None:
     assert hidden > 10_000
 
 
+@pytest.mark.quiet
 @pytest.mark.parametrize(
     "unit",
     (

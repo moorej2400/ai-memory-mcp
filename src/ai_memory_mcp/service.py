@@ -30,12 +30,6 @@ from . import constants
 from .constants import (
     EXACT_NOTE_MAX_CHARS as EXACT_NOTE_MAX_CHARACTERS,
 )
-from .feedback import (
-    BODY_HASH_PREFIX,
-    is_contradiction_active,
-    load_feedback_rollups,
-    note_body_hash,
-)
 from .audit import append_event, logging_status
 from .query_log import current_trace, log_library_query, query_stage, trace_progress
 from .rerank import (
@@ -91,8 +85,16 @@ from .models import (
 from .retrieval import (
     RAW_ARTIFACT_WARNING,
     RetrievalEngine,
-    mark_newer_message_notes,
     merge_artifact_evidence,
+)
+from .recall_gate import (
+    CONTRADICTION_REASON,
+    GateContext,
+    GateDecision,
+    Section,
+    build_gate_context,
+    check_note,
+    gate_hits,
 )
 from .recall_masking import RecallMasker, Sources, note_masker, payload_sources
 from .slices import active_sections
@@ -235,6 +237,26 @@ def _parse_error_warning(parse_errors: list[dict[str, str]]) -> str | None:
         shown = f"{shown} (+{len(paths) - 3} more)"
     noun = "note" if len(paths) == 1 else "notes"
     return f"{len(paths)} {noun} could not be parsed: {shown}"
+
+
+def _status_warning_summary(status_warnings: list[dict[str, str]]) -> str | None:
+    """Summarize unknown-status warnings into one bounded message."""
+    entries: list[str] = []
+    for item in status_warnings:
+        warn = str(item.get("warning") or "")
+        if not warn:
+            continue
+        src = str(item.get("source_id") or "")
+        rel = str(item.get("path") or "")
+        loc = f"{src}/{rel}" if src and rel else rel
+        entries.append(f"{loc}: {warn}" if loc else warn)
+    if not entries:
+        return None
+    shown = "; ".join(entries[:3])
+    if len(entries) > 3:
+        shown = f"{shown} (+{len(entries) - 3} more)"
+    noun = "entry has" if len(entries) == 1 else "entries have"
+    return f"{len(entries)} {noun} an unknown status (indexed as 'needs-review'): {shown}"
 
 
 def _schema_mismatch_confirmed(path: Path) -> bool:
@@ -412,7 +434,11 @@ class MemoryService:
         ):
             # Published generation files are immutable. A warm worker can reuse
             # their validated engine without hashing the graph on every request.
-            return self._engine
+            try:
+                self._engine.index.metadata()
+                return self._engine
+            except (OSError, TypeError, ValueError, sqlite3.DatabaseError):
+                self._engine = None
         if graph_path is not None:
             try:
                 graph_health = MemoryGraph(
@@ -439,15 +465,20 @@ class MemoryService:
             or self._engine.index.path != markdown_path
             or self._engine.graph.graph_path != graph_path
         ):
-            self._engine = RetrievalEngine(
-                self.settings,
-                index_path=markdown_path,
-                graph_path=graph_path,
-                generation_id=generation_id,
-            )
+            try:
+                self._engine = RetrievalEngine(
+                    self.settings,
+                    index_path=markdown_path,
+                    graph_path=graph_path,
+                    generation_id=generation_id,
+                )
+            except (OSError, TypeError, ValueError, sqlite3.DatabaseError):
+                self._engine = None
+                return None
         try:
             self._engine.index.metadata()
         except (OSError, TypeError, ValueError, sqlite3.DatabaseError):
+            self._engine = None
             return None
         return self._engine
 
@@ -586,28 +617,48 @@ class MemoryService:
                         reason_codes=tuple(component_reasons),
                     )
                     return
-                if not self._artifact_schema_available():
-                    yield RecallGeneration(
+                def _without_artifacts(unavailable: bool) -> RecallGeneration:
+                    warnings = list(component_warnings)
+                    reasons = list(component_reasons)
+                    if unavailable:
+                        reasons.append("artifact_unavailable")
+                        warnings.append(
+                            "Artifact database could not be opened; chats were not searched."
+                        )
+                    return RecallGeneration(
                         generation_id=generation_id,
                         engine=engine,
                         artifact_search=None,
                         artifact_vector_path=artifact_vector_path,
                         artifact_change_counter=expected_counter,
-                        warnings=tuple(component_warnings),
-                        reason_codes=tuple(component_reasons),
+                        warnings=tuple(warnings),
+                        reason_codes=tuple(reasons),
+                    )
+
+                if not self._artifact_schema_available():
+                    yield _without_artifacts(
+                        self.settings.artifact_db.exists() or generation is not None
                     )
                     return
-                with connect_artifact_db(
-                    self.settings.artifact_db,
-                    read_only=True,
-                ) as connection:
-                    # The first read starts one SQLite snapshot that remains stable
-                    # for every raw artifact query in this recall.
-                    connection.execute("BEGIN")
-                    row = connection.execute(
-                        "SELECT value FROM artifact_metadata "
-                        "WHERE key = 'change_counter'"
-                    ).fetchone()
+                try:
+                    connection = connect_artifact_db(
+                        self.settings.artifact_db, read_only=True
+                    )
+                except ARTIFACT_PROVIDER_ERRORS:
+                    yield _without_artifacts(True)
+                    return
+                with connection:
+                    try:
+                        # The first read starts one SQLite snapshot that remains stable
+                        # for every raw artifact query in this recall.
+                        connection.execute("BEGIN")
+                        row = connection.execute(
+                            "SELECT value FROM artifact_metadata "
+                            "WHERE key = 'change_counter'"
+                        ).fetchone()
+                    except ARTIFACT_PROVIDER_ERRORS:
+                        yield _without_artifacts(True)
+                        return
                     current_counter = int(row[0]) if row is not None else -1
                     if expected_counter is not None and current_counter != expected_counter:
                         # Canonical FTS is transactionally current and remains safe
@@ -794,12 +845,6 @@ class MemoryService:
                     execution_state=execution_state,
                     excerpt_sources=excerpt_sources,
                 )
-                if diagnostics["route"] == "exact":
-                    supporting, warnings = self._supporting_artifact_references(response.evidence)
-                    for item in response.evidence:
-                        if item.evidence_class == "distilled":
-                            item.supporting_artifact_uris = supporting.get(item.memory_id, [])
-                    response.warnings.extend(warnings)
 
                 def _sources_with_excerpts(ids: list[str]) -> Sources:
                     result: dict[str, tuple[str, ...]] = {}
@@ -847,6 +892,8 @@ class MemoryService:
                 if trace is not None:
                     response._diagnostics["log_events_failed"] = trace.failed_events
         except Exception as exc:
+            if isinstance(exc, (OSError, sqlite3.DatabaseError)):
+                self._engine = None
             append_event(
                 self.settings,
                 "retrieval",
@@ -1267,6 +1314,15 @@ class MemoryService:
             execution_state.reason_codes.append("artifact_unavailable")
             artifact_warning = "Artifact database is not available for this filter."
 
+        extra_pinned_warnings = [
+            w
+            for w in pinned.warnings
+            if not (
+                artifact_warning
+                and w == "Artifact database could not be opened; chats were not searched."
+            )
+        ]
+
         if not use_markdown and not artifact_hits:
             warnings = []
             if not index_available and not artifact_filters:
@@ -1278,7 +1334,7 @@ class MemoryService:
                 warnings.append(artifact_warning)
             if artifact_semantic_warning:
                 warnings.append(artifact_semantic_warning)
-            warnings.extend(pinned.warnings)
+            warnings.extend(extra_pinned_warnings)
             return (
                 RecallResponse(
                     intent="search",
@@ -1301,6 +1357,7 @@ class MemoryService:
                 expand_context=False,
                 for_reranker=not isinstance(reranker, NullReranker),
                 path_filter=_is_markdown_path_eligible,
+                apply_final_gate=False,
             )
             execution_state.completed_providers.append("markdown")
         else:
@@ -1316,10 +1373,17 @@ class MemoryService:
         )
         rerank_diagnostics: dict[str, Any] | None = None
         reranker_warning: str | None = None
+        gate_context = (
+            self.engine.gate_context(packet.results, scope) if markdown_packet is not None else None
+        )
         if not isinstance(reranker, NullReranker):
             rerank_depth = max(search_limit, len(packet.results))
             neighbor_sections = (
-                self.engine.rerank_neighbor_sections(packet.results[:rerank_depth], scope)
+                self.engine.rerank_neighbor_sections(
+                    packet.results[:rerank_depth],
+                    scope,
+                    gate_context=gate_context,
+                )
                 if markdown_packet is not None
                 else {}
             )
@@ -1364,16 +1428,6 @@ class MemoryService:
                 artifact_latency_ms["second_stage_rerank"] = outcome.latency_ms
         else:
             packet.results = packet.results[:requested_limit]
-        supporting_refs: tuple[dict[str, list[str]], list[str]] | None = None
-        if packet.results:
-            supporting_refs = self._supporting_artifact_references(packet.results)
-            mark_newer_message_notes(
-                query,
-                packet.results,
-                supporting_by_memory=supporting_refs[0],
-            )
-        if markdown_packet is not None and packet.results:
-            self.engine.expand_context(packet.results, scope)
         response, diagnostics = self._packet_response(
             query,
             packet,
@@ -1381,7 +1435,7 @@ class MemoryService:
             intent="search",
             markdown_used=markdown_packet is not None,
             path_filter=_is_markdown_path_eligible,
-            supporting_refs=supporting_refs,
+            gate_context=gate_context,
         )
         if markdown_packet is not None:
             truncation_warning = self._bare_identifier_truncation_warning(
@@ -1400,7 +1454,7 @@ class MemoryService:
             response.warnings.append(artifact_warning)
         if artifact_semantic_warning:
             response.warnings.append(artifact_semantic_warning)
-        response.warnings.extend(pinned.warnings)
+        response.warnings.extend(extra_pinned_warnings)
         diagnostics["artifact_searched"] = bool(
             use_artifacts and artifact_available
         )
@@ -1438,66 +1492,31 @@ class MemoryService:
         intent: str,
         markdown_used: bool,
         path_filter: Callable[[str], bool] | None = None,
-        supporting_refs: tuple[dict[str, list[str]], list[str]] | None = None,
+        gate_context: GateContext | None = None,
     ) -> tuple[RecallResponse, dict[str, Any]]:
-        supporting, source_warnings = (
-            supporting_refs
-            if supporting_refs is not None
-            else self._supporting_artifact_references(packet.results)
+        supporting, source_warnings = self._supporting_artifact_references(packet.results)
+        context = gate_context or build_gate_context(
+            self.settings, scope=scope, now=datetime.now(timezone.utc)
         )
-        evidence = [
-            RecallEvidence(
-                memory_id=hit.memory_id,
-                source_id=hit.source_id,
-                heading=hit.heading,
-                text=hit.text,
-                reasons=hit.reasons,
-                evidence_class=hit.evidence_class,
-                artifact_uri=hit.artifact_uri,
-                source_label=hit.source_label,
-                source_instance=hit.source_instance,
-                author_name=hit.author_name,
-                parent_artifact_uri=hit.parent_artifact_uri,
-                updated=(
-                    hit.updated or None
-                    if hit.evidence_class == "distilled"
-                    and "newer message" in hit.reasons
-                    else None
-                ),
-                occurred_at=hit.occurred_at,
-                segment_id=hit.segment_id,
-                segment_start=hit.segment_start,
-                segment_end=hit.segment_end,
-                meeting_artifact_uri=hit.meeting_artifact_uri,
-                continuation=hit.continuation,
-                **_slice_fields(hit),
-                supporting_artifact_uris=(
-                    supporting.get(hit.memory_id, [])
-                    if hit.evidence_class == "distilled"
-                    else list(hit.supporting_artifact_uris)
-                ),
-            )
-            for hit in packet.results
-        ]
-        citations = [
-            RecallCitation(
-                memory_id=hit.memory_id,
-                slice_id=hit.slice_id,
-                path=hit.path,
-                title=hit.title,
-            )
-            for hit in packet.results
-        ]
-        distilled_hits = [
-            hit for hit in packet.results if hit.evidence_class == "distilled"
-        ]
-        relationships = (
-            self._result_relationships(distilled_hits, scope, path_filter=path_filter)
-            if markdown_used and distilled_hits
-            else []
+        pairs, gate_warnings = gate_hits(
+            query, packet.results, context, supporting=supporting
         )
+        packet.results = [hit for hit, _ in pairs]
+        if markdown_used:
+            # The check uses only the section that matched, so its neighbors come later.
+            self.engine.expand_context(packet.results, context)
+        evidence, citations = self._evidence(pairs, supporting)
+        distilled_hits = [hit for hit in packet.results if hit.evidence_class == "distilled"]
+        relationships: list[RecallRelationship] = []
         warnings = self._graph_warnings() if markdown_used else []
         warnings.extend(source_warnings)
+        warnings.extend(gate_warnings)
+        if markdown_used and distilled_hits:
+            # The highest-ranked record gives enough graph context for normal recall.
+            relationships, related_warnings = self._relationships(
+                distilled_hits[0], scope, context, path_filter, limit=1
+            )
+            warnings.extend(related_warnings)
         if markdown_used and self.engine.provider_warning:
             warnings.append(self.engine.provider_warning)
         semantic_details = packet.diagnostics.get("semantic_search", {})
@@ -1508,10 +1527,6 @@ class MemoryService:
             )
         if evidence and evidence[0].evidence_class in {"raw", "burst"}:
             warnings.append(RAW_ARTIFACT_WARNING)
-        if any("contradicted by external evidence" in item.reasons for item in evidence):
-            warnings.append(
-                "One or more returned memories are flagged as contradicted by external evidence."
-            )
         return (
             RecallResponse(
                 intent=intent,
@@ -1527,6 +1542,51 @@ class MemoryService:
                 **packet.diagnostics,
             },
         )
+
+    @staticmethod
+    def _evidence(
+        pairs: list[tuple[SearchHit, GateDecision]], supporting: dict[str, list[str]]
+    ) -> tuple[list[RecallEvidence], list[RecallCitation]]:
+        """Build the evidence and the citations from the hits that passed the final check."""
+        evidence: list[RecallEvidence] = []
+        citations: list[RecallCitation] = []
+        for hit, decision in pairs:
+            distilled = hit.evidence_class == "distilled"
+            evidence.append(
+                RecallEvidence(
+                    memory_id=hit.memory_id,
+                    source_id=hit.source_id,
+                    heading=hit.heading,
+                    text=hit.text,
+                    reasons=hit.reasons,
+                    evidence_class=hit.evidence_class,
+                    artifact_uri=hit.artifact_uri,
+                    source_label=hit.source_label,
+                    source_instance=hit.source_instance,
+                    author_name=hit.author_name,
+                    parent_artifact_uri=hit.parent_artifact_uri,
+                    updated=decision.date,
+                    date_scope=decision.date_scope,
+                    occurred_at=hit.occurred_at,
+                    segment_id=hit.segment_id,
+                    segment_start=hit.segment_start,
+                    segment_end=hit.segment_end,
+                    meeting_artifact_uri=hit.meeting_artifact_uri,
+                    continuation=hit.continuation,
+                    **_slice_fields(hit),
+                    supporting_artifact_uris=(
+                        supporting.get(hit.memory_id, [])
+                        if distilled
+                        else list(hit.supporting_artifact_uris)
+                    ),
+                )
+            )
+            citations.append(
+                RecallCitation(
+                    memory_id=hit.memory_id, slice_id=hit.slice_id, path=hit.path, title=hit.title
+                )
+            )
+        return evidence, citations
 
     def _supporting_artifact_references(
         self,
@@ -1557,48 +1617,79 @@ class MemoryService:
                 references = json.loads(row[1]) if row[1] else []
                 if references:
                     discovered[str(row[0])] = references
-        if not discovered or not self._artifact_schema_available():
+        if not discovered:
             return discovered, []
+        bad_references: list[str] = []
+        parsed_by_ref: dict[str, str] = {}
+        cleaned_discovered: dict[str, list[str]] = {}
+        for memory_id, references in discovered.items():
+            kept_refs: list[str] = []
+            for reference in references:
+                if reference in parsed_by_ref:
+                    kept_refs.append(reference)
+                    continue
+                try:
+                    _, art_id = parse_artifact_uri(str(reference))
+                except (TypeError, ValueError):
+                    bad_references.append(str(reference))
+                    continue
+                parsed_by_ref[str(reference)] = art_id
+                kept_refs.append(str(reference))
+            if kept_refs:
+                cleaned_discovered[memory_id] = kept_refs
+        warnings: list[str] = []
+        if bad_references:
+            warnings.append(
+                "A distilled memory has a malformed artifact reference; "
+                "the bad reference was ignored."
+            )
+        if not cleaned_discovered or not self._artifact_schema_available():
+            return cleaned_discovered, warnings
         all_references = list(
             dict.fromkeys(
                 reference
-                for references in discovered.values()
+                for references in cleaned_discovered.values()
                 for reference in references
             )
         )
-        identities = [parse_artifact_uri(reference)[1] for reference in all_references]
+        identities = [parsed_by_ref[reference] for reference in all_references]
         placeholders = ", ".join("?" for _ in identities)
-        with connect_artifact_db(self.settings.artifact_db, read_only=True) as connection:
-            valid_ids = {
-                str(row[0])
-                for row in connection.execute(
-                    "SELECT artifact_id FROM artifacts WHERE artifact_id IN ("
-                    + placeholders
-                    + ") AND deleted_at IS NULL AND redacted_at IS NULL "
-                    "AND last_event_id != '' AND "
-                    + active_ancestor_predicate("artifacts"),
-                    identities,
-                )
-            }
-            stale_ids = {
-                str(row[0])
-                for row in connection.execute(
-                    "SELECT artifact_id FROM distillation_state "
-                    "WHERE artifact_id IN ("
-                    + placeholders
-                    + ") AND status = 'pending'",
-                    identities,
-                )
-            }
+        try:
+            with connect_artifact_db(self.settings.artifact_db, read_only=True) as connection:
+                valid_ids = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT artifact_id FROM artifacts WHERE artifact_id IN ("
+                        + placeholders
+                        + ") AND deleted_at IS NULL AND redacted_at IS NULL "
+                        "AND last_event_id != '' AND "
+                        + active_ancestor_predicate("artifacts"),
+                        identities,
+                    )
+                }
+                stale_ids = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT artifact_id FROM distillation_state "
+                        "WHERE artifact_id IN ("
+                        + placeholders
+                        + ") AND status = 'pending'",
+                        identities,
+                    )
+                }
+        except ARTIFACT_PROVIDER_ERRORS:
+            warnings.append(
+                "Artifact database could not be opened; supporting artifact references were not verified."
+            )
+            return cleaned_discovered, warnings
         valid = {
             memory_id: [
                 reference
                 for reference in references
-                if parse_artifact_uri(reference)[1] in valid_ids
+                if parsed_by_ref[reference] in valid_ids
             ]
-            for memory_id, references in discovered.items()
+            for memory_id, references in cleaned_discovered.items()
         }
-        warnings: list[str] = []
         if len(valid_ids) != len(identities):
             warnings.append(
                 "A distilled memory has an unavailable source reference. "
@@ -1712,9 +1803,9 @@ class MemoryService:
                 ok=False,
                 errors=[f"Generation: {type(exc).__name__}: {exc}"],
             )
-        index_result = SyncIndexResult.model_validate(
-            generation.pop("_index_result")
-        )
+        raw_index_result = generation.pop("_index_result")
+        raw_status_warnings = raw_index_result.pop("status_warnings", [])
+        index_result = SyncIndexResult.model_validate(raw_index_result)
         artifact_result = ArtifactIndexResult.model_validate(
             generation.pop("_artifact_result")
         )
@@ -1730,6 +1821,9 @@ class MemoryService:
             f"Could not parse {item.source_id}/{item.path}: {item.error}"
             for item in index_result.parse_errors
         ]
+        status_summary = _status_warning_summary(raw_status_warnings)
+        if status_summary:
+            sync_warnings.append(status_summary)
         return SyncResponse(
             ok=True,
             generation_id=str(generation["generation_id"]),
@@ -1813,6 +1907,9 @@ class MemoryService:
                 parse_warning = _parse_error_warning(index.parse_errors())
                 if parse_warning:
                     status_warnings.append(parse_warning)
+                status_summary = _status_warning_summary(index.status_warnings())
+                if status_summary:
+                    status_warnings.append(status_summary)
                 markdown_stale = (
                     generation is None
                     or self._generation_needs_index_upgrade(generation)
@@ -2254,97 +2351,153 @@ class MemoryService:
         artifact_latency_ms: dict[str, float],
         path_filter: Callable[[str], bool],
     ) -> tuple[RecallResponse, dict[str, Any]] | None:
-        """Resolve an exact Markdown identity hit, redirecting active successors and appending chat."""
-        redirected_from: dict[str, object] | None = None
+        """Return a complete note for its exact identity, with its replacement and its chats."""
+        document: dict[str, object] = dict(exact["memory"])
+        named_id = str(document["memory_id"])
+        reasons = ["exact identity"]
+        warnings = self._graph_warnings()
         priority = int(exact.get("match_priority", 0))
         candidate_ids = query_identifiers(identity_candidate)
-        if scope.status == "active" and (
+        redirect = scope.status == "active" and (
             priority >= IDENTIFIER_ALIAS_PRIORITY
             or (
                 len(candidate_ids) == 1
                 and identity_candidate.strip().casefold() == candidate_ids[0].casefold()
                 and priority >= min(NAME_PRIORITIES)
             )
-        ):
-            successor_doc = self.engine.active_successor_document(exact["memory"], scope)
-            if successor_doc is not None and path_filter(str(successor_doc["path"])):
-                redirected_from = exact["memory"]
-                exact["memory"] = successor_doc
-        original_body = str(exact["memory"]["body"])
-        if scope.status == "active":
-            exact["memory"]["body"], complete = active_sections(original_body)
-            if not (complete or _has_text(exact["memory"]["body"])):
-                return None
-        execution_state.completed_providers.append("markdown")
-        response = self._exact_response(
-            query,
-            exact["memory"],
-            scope,
-            full_body=original_body,
-            redirected_from=redirected_from,
-            path_filter=path_filter,
         )
-        id_doc = redirected_from if redirected_from is not None else exact["memory"]
-        targeted_searched = False
-        query_ids = self._exact_query_identifiers(query, document=id_doc)
-        if (
-            query_ids
-            and use_artifacts
-            and "artifact_unavailable" not in execution_state.reason_codes
-        ):
-            targeted_searched = True
-            raw_matches, fts_warning = self._search_artifact_fts(
-                pinned=pinned,
-                query=query,
-                artifact_scope=artifact_scope,
-                limit=max(
-                    requested_limit * constants.EXACT_ARTIFACT_SEARCH_MULTIPLIER,
-                    constants.EXACT_ARTIFACT_SEARCH_MIN,
-                ),
-                execution_state=execution_state,
-                artifact_latency_ms=artifact_latency_ms,
-                artifact_filters=False,
+        query_ids = self._exact_query_identifiers(query, document=document)
+        found = self.engine.replacement(named_id, scope, path_filter=path_filter)
+        if found.warning:
+            warnings.append(found.warning)
+        before_id = named_id
+        if found.current is not None:
+            current = found.current[0]
+            before_id = str(current["memory_id"])
+            if redirect:
+                warnings.append(
+                    f"Redirected from superseded note {named_id} ({document['path']})."
+                )
+                document = dict(current)
+                reasons = ["redirected from superseded note"]
+            else:
+                reasons.append(f"superseded by {before_id}")
+                warnings.append(f"Note {before_id} ({current['path']}) supersedes this note.")
+        shown = [(document, reasons)]
+        unreviewed_pair: tuple[str, str, str] | None = None
+        if found.unreviewed is not None:
+            after = dict(found.unreviewed[0])
+            unreviewed_pair = (before_id, str(after["memory_id"]), str(after["path"]))
+            if document["memory_id"] == before_id:
+                reasons.append(f"replacement {after['memory_id']} needs review")
+                shown.append((after, [f"replaces {before_id} (needs review)"]))
+        hits: list[SearchHit] = []
+        for note, note_reasons in shown[:requested_limit]:
+            body = str(note["body"])
+            if scope.status in {"active", "needs-review"}:
+                body, complete = active_sections(body)
+                if not (complete or _has_text(body)):
+                    if note is document:
+                        return None
+                    continue
+            text, continuation = _exact_note_window(body, query, EXACT_NOTE_MAX_CHARACTERS)
+            hits.append(
+                SearchHit(
+                    memory_id=str(note["memory_id"]),
+                    source_id=str(note["source_id"]),
+                    path=str(note["path"]),
+                    title=str(note["title"]),
+                    heading="",
+                    text=text,
+                    score=1.0,
+                    reasons=note_reasons,
+                    continuation=continuation,
+                    unreviewed_replacement=unreviewed_pair,
+                )
             )
-            if fts_warning:
-                artifact_warning = fts_warning
-            if requested_limit > 1 and raw_matches:
-                matching = [
+        execution_state.completed_providers.append("markdown")
+
+        # A lookup by name does not show chats. It only checks for a newer message.
+        targeted_searched = False
+        raw_hits: list[SearchHit] = []
+        raw_query = query if query_ids else str(document["title"] or query)
+        if use_artifacts and "artifact_unavailable" not in execution_state.reason_codes:
+            cap = constants.EXACT_ARTIFACT_SEARCH_MIN
+            if query_ids:
+                targeted_searched = True
+                matches, fts_warning = self._search_artifact_fts(
+                    pinned=pinned,
+                    query=raw_query,
+                    artifact_scope=artifact_scope,
+                    limit=max(
+                        requested_limit * constants.EXACT_ARTIFACT_SEARCH_MULTIPLIER,
+                        constants.EXACT_ARTIFACT_SEARCH_MIN,
+                    ),
+                    execution_state=execution_state,
+                    artifact_latency_ms=artifact_latency_ms,
+                    artifact_filters=False,
+                )
+                artifact_warning = fts_warning or artifact_warning
+                cap = max(requested_limit - len(hits), 1)
+                matches = [
                     hit
-                    for hit in raw_matches
+                    for hit in matches or ()
                     if any(
                         identifier_in(identifier, f"{hit.title} {hit.text}")
                         for identifier in query_ids
                     )
                 ]
-                if matching:
-                    cap = max(requested_limit - 1, 1)
-                    excerpts = self._build_artifact_excerpts(
+                if matches:
+                    matches = self._build_artifact_excerpts(
                         pinned=pinned,
-                        hits=matching[: cap * constants.EXACT_ARTIFACT_SEARCH_MULTIPLIER],
+                        hits=matches[: cap * constants.EXACT_ARTIFACT_SEARCH_MULTIPLIER],
                         artifact_scope=artifact_scope,
-                        query=query,
+                        query=raw_query,
                         excerpt_sources=excerpt_sources,
                     )
-                    extra_response, _ = self._packet_response(
-                        query,
-                        merge_artifact_evidence(
-                            query,
-                            None,
-                            excerpts,
-                            settings=self.settings,
-                            now=datetime.now(timezone.utc),
-                            limit=cap,
-                            for_rerank=False,
-                        ),
-                        scope,
-                        intent="exact",
-                        markdown_used=False,
-                    )
-                    response.evidence.extend(extra_response.evidence[:cap])
-                    response.citations.extend(extra_response.citations[:cap])
+            else:
+                try:
+                    matches = pinned.artifact_search.search(raw_query, artifact_scope, limit=cap)
+                except (sqlite3.DatabaseError, *ARTIFACT_PROVIDER_ERRORS):
+                    matches = []
+            if matches:
+                raw_hits = merge_artifact_evidence(
+                    raw_query,
+                    None,
+                    matches,
+                    settings=self.settings,
+                    now=datetime.now(timezone.utc),
+                    limit=cap,
+                ).results
+        supporting, source_warnings = self._supporting_artifact_references(hits)
+        context = self.engine.gate_context(hits, scope)
+        pairs, gate_warnings = gate_hits(
+            raw_query,
+            [*hits, *raw_hits],
+            context,
+            supporting=supporting,
+            note_rows=self.engine.index.chunks_for_memories([hit.memory_id for hit in hits]),
+        )
+        notes = [pair for pair in pairs if pair[0].evidence_class == "distilled"]
+        if not notes:
+            return None
+        room = max(requested_limit - len(notes), 0) if query_ids else 0
+        evidence, citations = self._evidence([*notes, *pairs[len(notes) :][:room]], supporting)
+        relationships, related_warnings = self._relationships(
+            notes[0][0], scope, context, path_filter, limit=6
+        )
+        warnings.extend([*gate_warnings, *source_warnings, *related_warnings])
         if artifact_warning:
-            response.warnings.append(artifact_warning)
-        response.warnings.extend(pinned.warnings)
+            warnings.append(artifact_warning)
+        warnings.extend(pinned.warnings)
+        response = RecallResponse(
+            intent="exact",
+            query=query,
+            evidence=evidence,
+            citations=citations,
+            relationships=relationships,
+            warnings=warnings,
+        )
         return (
             response,
             {
@@ -2471,174 +2624,46 @@ class MemoryService:
                 return " ".join(words[len(prefix) :]).strip(" :-")
         return query
 
-    def _exact_response(
+    def _relationships(
         self,
-        query: str,
-        document: dict[str, object],
+        source: SearchHit,
         scope: ScopeFilter,
+        context: GateContext,
+        path_filter: Callable[[str], bool] | None,
         *,
-        full_body: str | None = None,
-        redirected_from: dict[str, object] | None = None,
-        path_filter: Callable[[str], bool] | None = None,
-    ) -> RecallResponse:
-        memory_id = str(document["memory_id"])
-        path = str(document["path"])
-        title = str(document["title"])
-        body = str(document["body"])
-        neighbor_packet = self.engine.neighbors(
-            memory_id,
-            constants.GRAPH_DEPTH,
-            scope,
-            limit=6,
-            path_filter=path_filter,
+        limit: int,
+    ) -> tuple[list[RecallRelationship], list[str]]:
+        """Return the relationships to notes that recall can show, and their warnings."""
+        packet = self.engine.neighbors(
+            source.memory_id, constants.GRAPH_DEPTH, scope, path_filter=path_filter
         )
-        reasons = (
-            ["redirected from superseded note"]
-            if redirected_from is not None
-            else ["exact identity"]
-        )
-        warnings = self._graph_warnings()
-        if redirected_from is not None:
-            warnings.append(
-                f"Redirected from superseded note {redirected_from['memory_id']} "
-                f"({redirected_from['path']})."
-            )
-        if str(document.get("status") or "") == "needs-review":
-            reasons.append("needs review")
-            warnings.append("This note is marked needs-review.")
-        if self._document_has_active_contradiction(document, full_body=full_body):
-            reasons.append("contradicted by external evidence")
-            warnings.append(
-                "This note has an active contradiction from external evidence."
-            )
-        successor = self.engine.active_successor(document, scope)
-        if successor is not None and (
-            path_filter is None or path_filter(str(successor["path"]))
-        ):
-            successor_id = str(successor["memory_id"])
-            reasons.append(f"superseded by {successor_id}")
-            warnings.append(
-                f"Note {successor_id} ({successor['path']}) supersedes this note."
-            )
-        window_text, continuation = _exact_note_window(
-            body, query, EXACT_NOTE_MAX_CHARACTERS
-        )
-        return RecallResponse(
-            intent="exact",
-            query=query,
-            evidence=[
-                RecallEvidence(
-                    memory_id=memory_id,
-                    source_id=str(document["source_id"]),
-                    heading="",
-                    text=window_text,
-                    reasons=reasons,
-                    continuation=continuation,
-                )
-            ],
-            citations=[
-                RecallCitation(
-                    memory_id=memory_id,
-                    path=path,
-                    title=title,
-                )
-            ],
-            relationships=self._neighbor_relationships(
-                document,
-                neighbor_packet,
-            )[:6],
-            warnings=warnings,
-        )
-
-    def _document_has_active_contradiction(
-        self,
-        document: dict[str, object],
-        *,
-        full_body: str | None = None,
-    ) -> bool:
-        rollups = load_feedback_rollups(self.settings)
-        if not rollups:
-            return False
-        memory_id = str(document["memory_id"])
-        body = full_body if full_body is not None else str(document.get("body") or "")
-        legacy_hash = str(document.get("content_hash") or "")
-        body_hash = note_body_hash(body)
-
-        doc_rollup = rollups.get((memory_id, ""))
-        if doc_rollup is not None:
-            ref = doc_rollup.last_contradicted_hash or ""
-            current_hash = body_hash if ref.startswith(BODY_HASH_PREFIX) else (legacy_hash or None)
-            if is_contradiction_active(doc_rollup, current_hash):
-                return True
-        slice_rollups = {
-            slice_key: rollup
-            for (target_id, slice_key), rollup in rollups.items()
-            if target_id == memory_id and slice_key
-        }
-        if not slice_rollups:
-            return False
-        chunks = self.engine.index.chunks_for_memories([memory_id]).get(memory_id, [])
-        for chunk in chunks:
-            slice_status = str(chunk["slice_status"] or "active")
-            if slice_status in {"superseded", "archived"}:
-                continue
-            slice_id = str(chunk["slice_id"] or "")
-            slice_sha = str(chunk["slice_sha256"] or "")
-            candidates = [slice_id] if slice_id else []
-            if "#" in slice_id:
-                suffix = slice_id.split("#", 1)[1]
-                if suffix:
-                    candidates.extend((suffix, f"#{suffix}"))
-            for key in candidates:
-                rollup = slice_rollups.get(key)
-                if rollup is not None and is_contradiction_active(rollup, slice_sha or None):
-                    return True
-        return False
-
-    def _result_relationships(
-        self,
-        hits: list[SearchHit],
-        scope: ScopeFilter,
-        *,
-        path_filter: Callable[[str], bool] | None = None,
-    ) -> list[RecallRelationship]:
         relationships: list[RecallRelationship] = []
-        seen: set[tuple[str | None, str | None, str | None]] = set()
-        # The highest-ranked record gives enough graph context for normal recall.
-        # Deeper relationship questions use the dedicated internal path route.
-        for hit in hits[:1]:
-            packet = self.engine.neighbors(
-                hit.memory_id,
-                constants.GRAPH_DEPTH,
-                scope,
-                limit=1,
-                path_filter=path_filter,
-            )
-            for relationship in self._neighbor_relationships(
-                {
-                    "memory_id": hit.memory_id,
-                    "path": hit.path,
-                    "title": hit.title,
-                },
-                packet,
-            ):
-                key = (
-                    relationship.source_path,
-                    relationship.relation,
-                    relationship.target_path or relationship.target_label,
-                )
-                if key not in seen:
-                    seen.add(key)
-                    relationships.append(relationship)
-        return relationships[:1]
+        warnings: dict[str, None] = {}
+        for item in self._neighbor_relationships(source, packet):
+            if len(relationships) == limit:
+                break
+            target = self.engine.related_document(item.target_path or item.target_label, scope)
+            if target is not None:
+                memory_id = str(target["memory_id"])
+                context.load([memory_id])
+                rows = self.engine.index.chunks_for_memories([memory_id])[memory_id]
+                sections = [Section.from_row(row) for row in rows] or [Section(memory_id)]
+                decision, _ = check_note(memory_id, sections, context)
+                if not decision.show:
+                    continue
+                for reason in decision.reasons:
+                    if reason in {"needs review", CONTRADICTION_REASON}:
+                        warnings[f"Related note {memory_id}: {reason}."] = None
+            relationships.append(item)
+        return relationships, list(warnings)
 
     @staticmethod
     def _neighbor_relationships(
-        document: dict[str, object],
+        source: SearchHit,
         packet: dict[str, Any],
     ) -> list[RecallRelationship]:
-        source_memory_id = str(document["memory_id"])
-        source_path = str(document["path"])
+        source_memory_id = source.memory_id
+        source_path = source.path
         relationships = [
             RecallRelationship(
                 source_memory_id=source_memory_id,

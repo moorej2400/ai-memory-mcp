@@ -25,9 +25,10 @@ def quantized_vector(vector: dict[int, float], dimensions: int) -> bytes:
     if numpy is None or dimensions <= 0 or not vector:
         return b""
     dense = numpy.zeros(dimensions, dtype=numpy.float32)
-    for index, value in vector.items():
-        if 0 <= index < dimensions:
-            dense[index] = value
+    indices = numpy.fromiter(vector.keys(), dtype=numpy.int64, count=len(vector))
+    values = numpy.fromiter(vector.values(), dtype=numpy.float64, count=len(vector))
+    inside = (indices >= 0) & (indices < dimensions)
+    dense[indices[inside]] = values[inside]
     norm = float(numpy.linalg.norm(dense))
     if norm == 0:
         return b""

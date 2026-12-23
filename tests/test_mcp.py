@@ -60,6 +60,7 @@ def test_public_tool_surface_is_small_and_stable(
     assert set(tools) == {
         "memory_recall",
         "memory_read",
+        "memory_restore",
         "memory_remember",
         "memory_feedback",
         "memory_briefing",
@@ -71,6 +72,7 @@ def test_public_tool_surface_is_small_and_stable(
     }
     assert tools["memory_recall"].annotations.readOnlyHint is True
     assert tools["memory_read"].annotations.readOnlyHint is True
+    assert tools["memory_restore"].annotations.readOnlyHint is False
     assert tools["memory_briefing"].annotations.readOnlyHint is True
     assert tools["memory_remember"].annotations.readOnlyHint is False
     assert tools["memory_feedback"].annotations.readOnlyHint is False
@@ -106,6 +108,7 @@ def test_public_tool_surface_is_small_and_stable(
     assert "artifact data changes" in tools["memory_sync"].description
     assert "artifact data changes" in server.instructions
     assert "memory_upsert" in server.instructions
+    assert "memory_restore" in server.instructions
 
 
 def test_warm_worker_pool_reuses_process(
@@ -260,6 +263,7 @@ def test_cancellation_replaces_the_assigned_worker(
 
 def test_serialized_stdio_request_uses_real_server_process(
     benchmark_settings: Settings,
+    tmp_path: Path,
 ) -> None:
     from ai_memory_mcp.real_world_benchmark import _mcp_server_parameters
 
@@ -270,7 +274,9 @@ def test_serialized_stdio_request_uses_real_server_process(
     )
 
     async def call() -> None:
-        parameters = _mcp_server_parameters(server_settings)
+        parameters = _mcp_server_parameters(
+            server_settings, settings_path=tmp_path / "server-settings.json"
+        )
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
@@ -301,32 +307,37 @@ def test_tool_call_runs_full_retrieval_internally(
         )
 
     result = asyncio.run(call())
-    assert result.response_version == "3"
-    assert result.execution in {"complete", "partial"}
-    assert result.result_kind == "ranked"
-    assert result.evidence[0].memory_id == "mem-alpha-retry"
-    assert result.citations[0].path.endswith("Retry Decision.md")
-    assert result.intent == "search"
+    try:
+        assert result.response_version == "3"
+        assert result.execution in {"complete", "partial"}
+        assert result.result_kind == "ranked"
+        assert result.evidence[0].memory_id == "mem-alpha-retry"
+        assert result.citations[0].path.endswith("Retry Decision.md")
+        assert result.intent == "search"
+    finally:
+        _close_pools()
 
 
 def test_the_response_holds_no_empty_optional_field(benchmark_settings: Settings) -> None:
-    assert MemoryService(benchmark_settings).sync().ok
     manager = create_server(benchmark_settings)._tool_manager
-    for query in ("ALPHA-142", "authentication retry policy"):
-        result = asyncio.run(manager.call_tool("memory_recall", {"query": query}))
-        payload = result.model_dump(mode="json")
-        assert len(payload["evidence"]) == len(payload["citations"]) > 0
-        for evidence, citation in zip(payload["evidence"], payload["citations"]):
-            # A citation holds the source and the IDs that join it to its evidence.
-            assert set(citation) <= {"memory_id", "slice_id", "path", "title"}
-            assert all(citation.values())
-            assert citation["memory_id"] == evidence["memory_id"]
-            assert citation.get("slice_id") == evidence.get("slice_id")
-            assert {"source_id", "heading", "text"} <= set(evidence)
-            assert "score" not in evidence
-            zero = {"heading", "segment_start"}
-            assert all(value for name, value in evidence.items() if name not in zero)
-        assert all(value for item in payload["relationships"] for value in item.values())
+    try:
+        for query in ("ALPHA-142", "authentication retry policy"):
+            result = asyncio.run(manager.call_tool("memory_recall", {"query": query}))
+            payload = result.model_dump(mode="json")
+            assert len(payload["evidence"]) == len(payload["citations"]) > 0
+            for evidence, citation in zip(payload["evidence"], payload["citations"]):
+                # A citation holds the source and the IDs that join it to its evidence.
+                assert set(citation) <= {"memory_id", "slice_id", "path", "title"}
+                assert all(citation.values())
+                assert citation["memory_id"] == evidence["memory_id"]
+                assert citation.get("slice_id") == evidence.get("slice_id")
+                assert {"source_id", "heading", "text"} <= set(evidence)
+                assert "score" not in evidence
+                zero = {"heading", "segment_start"}
+                assert all(value for name, value in evidence.items() if name not in zero)
+            assert all(value for item in payload["relationships"] for value in item.values())
+    finally:
+        _close_pools()
 
 
 def test_a_position_of_zero_stays_in_the_response() -> None:
@@ -341,6 +352,7 @@ def test_a_position_of_zero_stays_in_the_response() -> None:
     assert RecallEvidence.model_validate(payload) == evidence
 
 
+@pytest.mark.quiet
 def test_memory_recall_returns_a_bounded_result_when_retrieval_stalls(
     benchmark_settings: Settings,
 ) -> None:
@@ -359,11 +371,14 @@ def test_memory_recall_returns_a_bounded_result_when_retrieval_stalls(
 
     result, elapsed = asyncio.run(call())
 
-    assert elapsed < 2.0
-    assert result.execution == "failed"
-    assert result.result_kind == "empty"
-    assert result.reason_codes == ["deadline_exceeded"]
-    assert any("time limit" in warning for warning in result.warnings)
+    try:
+        assert elapsed < 2.0
+        assert result.execution == "failed"
+        assert result.result_kind == "empty"
+        assert result.reason_codes == ["deadline_exceeded"]
+        assert any("time limit" in warning for warning in result.warnings)
+    finally:
+        _close_pools()
 
 
 def test_date_arguments_cross_the_worker_json_boundary(
@@ -382,8 +397,11 @@ def test_date_arguments_cross_the_worker_json_boundary(
         )
 
     result = asyncio.run(call())
-    assert result.response_version == "3"
-    assert "deadline_exceeded" not in result.reason_codes
+    try:
+        assert result.response_version == "3"
+        assert "deadline_exceeded" not in result.reason_codes
+    finally:
+        _close_pools()
 
 
 def test_artifact_only_recall_does_not_load_the_markdown_engine(

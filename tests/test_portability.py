@@ -93,15 +93,24 @@ def test_runtime_scripts_do_not_depend_on_the_original_machine_path(
 def test_commit_eligible_files_exclude_local_private_terms(
     project_root: Path,
 ) -> None:
-    _load_dotenv(project_root / ".env")
-    terms = tuple(
-        term.strip().casefold()
-        for term in os.getenv(
-            "AI_MEMORY_PRIVATE_REPOSITORY_TERMS",
-            "",
-        ).split("|")
-        if term.strip()
-    )
+    before_env = dict(os.environ)
+    try:
+        _load_dotenv(project_root / ".env")
+        terms = tuple(
+            term.strip().casefold()
+            for term in os.getenv(
+                "AI_MEMORY_PRIVATE_REPOSITORY_TERMS",
+                "",
+            ).split("|")
+            if term.strip()
+        )
+    finally:
+        for key in list(os.environ):
+            if key not in before_env:
+                os.environ.pop(key, None)
+        for key, value in before_env.items():
+            if os.environ.get(key) != value:
+                os.environ[key] = value
     if not terms:
         return
 

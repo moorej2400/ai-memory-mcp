@@ -90,6 +90,12 @@ A change to documentation only does not need them.
 
 1. Run the benchmarks before you commit. Use the same commands on the parent
    commit when you need a "before" value that the history does not have.
+   Use `python scripts/run_checks.py standard --out <dir>` to run all required
+   suites from one source tree. The verdict must be `PASS`. The verdicts of the
+   `quick` level and `PASS (partial: ...)` are not sufficient. Use the `full`
+   level before a release, and after a change to the check command or to a
+   benchmark. `docs/development.md` describes the levels. The required suites
+   are:
    - The full test suite.
    - The graded benchmark (`benchmarks/eval`): `model2vec` with reranker `none`
      and with reranker `gte`.

@@ -287,6 +287,7 @@ def test_host_crash_raises_unavailable_and_next_request_recovers(
     assert _host_pid(state_dir) != crashed_pid
 
 
+@pytest.mark.quiet
 def test_slow_host_times_out(state_dir: Path, fake_script: Path) -> None:
     reranker = _reranker(_settings(state_dir, model_host_timeout_seconds=1.0), fake_script)
     reranker.score("alpha", DOCUMENTS)
@@ -296,6 +297,7 @@ def test_slow_host_times_out(state_dir: Path, fake_script: Path) -> None:
     assert time.monotonic() - started < 2.5
 
 
+@pytest.mark.quiet
 def test_start_failure_falls_back_and_cools_down(state_dir: Path) -> None:
     settings = _settings(state_dir)
     client = mh.ModelHostClient(
@@ -536,6 +538,7 @@ def test_model_spec_normalizes_reranker_settings(
     assert spec["reranker_model"] == str(local.resolve())
 
 
+@pytest.mark.quiet
 def test_start_waits_for_a_stopping_host_then_spawns(
     state_dir: Path, fake_script: Path
 ) -> None:
@@ -663,6 +666,7 @@ def test_host_rejects_a_non_ascii_client_nonce(state_dir: Path, fake_script: Pat
     assert reranker.score("alpha", DOCUMENTS) == [1.0, 0.0, 0.0]
 
 
+@pytest.mark.quiet
 def test_stop_honors_wait_seconds_for_a_host_that_ignores_sigterm(
     state_dir: Path, tmp_path: Path
 ) -> None:
@@ -761,6 +765,7 @@ def test_host_directory_is_private_before_the_spawn_lock(
     assert seen == [0o700]
 
 
+@pytest.mark.quiet
 def test_explicit_zero_timeout_is_not_replaced_by_the_default(state_dir: Path) -> None:
     client = mh.ModelHostClient(
         _settings(state_dir, model_host_timeout_seconds=30.0),
@@ -774,6 +779,7 @@ def test_explicit_zero_timeout_is_not_replaced_by_the_default(state_dir: Path) -
     assert time.monotonic() - started < 1.0
 
 
+@pytest.mark.quiet
 def test_slow_warm_up_keeps_the_idle_host_alive(state_dir: Path, fake_script: Path) -> None:
     settings = _settings(
         state_dir, reranker_model="fake/slow-warm", model_host_idle_seconds=0.3

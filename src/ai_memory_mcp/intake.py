@@ -5,12 +5,12 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import yaml
 
-from .frontmatter import split_frontmatter
-from .text import load_yaml_frontmatter
+from .frontmatter import plain_lines, split_frontmatter
+from .text import ALLOWED_STATUS_LIST, is_allowed_write_status, load_yaml_frontmatter
 from .wikilinks import (
     identity_keys,
     related_values,
@@ -57,7 +57,7 @@ def parse_markdown(raw: str) -> tuple[dict[str, Any], str, str | None]:
     return metadata, body, None
 
 
-def _valid_date(value: Any) -> bool:
+def is_iso_date(value: Any) -> bool:
     if type(value) is date:
         return True
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
@@ -106,8 +106,19 @@ def inspect_markdown(
 
     for field in ("created", "updated", "review_after"):
         value = metadata.get(field)
-        if value not in (None, "") and not _valid_date(value):
+        if value not in (None, "") and not is_iso_date(value):
             issues.append(_issue(path, "date-format", f"The {field} field must use YYYY-MM-DD."))
+
+    status_value = metadata.get("status")
+    if status_value not in (None, "") and not is_allowed_write_status(status_value):
+        issues.append(
+            _issue(
+                path,
+                "status-value",
+                f"Unknown status {str(status_value).strip()!r}. Allowed values: {ALLOWED_STATUS_LIST}.",
+                "error" if require_current else "warning",
+            )
+        )
 
     title = metadata.get("title")
     h1 = H1_RE.search(body)
@@ -136,11 +147,12 @@ def inspect_vault(root: Path, *, require_current: bool = False) -> dict[str, Any
     issues: list[IntakeIssue] = []
     for note_path in _eligible_markdown(root, strict=True):
         relative = note_path.relative_to(root).as_posix()
-        inspected = inspect_markdown(
-            note_path.read_text(encoding="utf-8-sig"),
-            path=relative,
-            require_current=require_current,
-        )
+        try:
+            raw = note_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            issues.append(_issue(relative, "unreadable", f"The server cannot read the note: {exc}"))
+            continue
+        inspected = inspect_markdown(raw, path=relative, require_current=require_current)
         notes.append(inspected)
         issues.extend(inspected.issues)
 
@@ -200,10 +212,88 @@ def inspect_vault(root: Path, *, require_current: bool = False) -> dict[str, Any
     }
 
 
+def _slice_comment_status_issues(body: str) -> set[tuple[str, str]]:
+    """Return ``{(slice_id, raw_status)}`` for unknown statuses in slice comments."""
+    from .slices import parse_slice_comment
+    from .text import iter_fence_lines
+
+    bad: set[tuple[str, str]] = set()
+    for line, in_fence in iter_fence_lines(plain_lines(body)):
+        if in_fence:
+            continue
+        meta = parse_slice_comment(line)
+        if meta and "status" in meta and not is_allowed_write_status(meta["status"]):
+            bad.add((meta.get("id", ""), meta["status"]))
+    return bad
+
+
+def _check_added_body_problems(new_body: str, old_body: str | None) -> None:
+    """Refuse unclosed code fences or unknown slice statuses introduced by this write."""
+    from .text import unclosed_fence_marker
+
+    new_fence = unclosed_fence_marker(new_body)
+    if new_fence is not None and (old_body is None or unclosed_fence_marker(old_body) is None):
+        raise ValueError(
+            f"Unclosed code fence ({new_fence}). Close every fenced code block before saving."
+        )
+    new_bad = _slice_comment_status_issues(new_body)
+    old_bad = _slice_comment_status_issues(old_body) if old_body is not None else set()
+    added_bad = sorted(new_bad - old_bad)
+    if added_bad:
+        raise ValueError(
+            f"Unknown slice status {added_bad[0][1]!r}. Allowed values: {ALLOWED_STATUS_LIST}."
+        )
+
+
 def validate_new_markdown(raw: str, *, path: str) -> dict[str, Any]:
     inspected = inspect_markdown(raw, path=path, require_current=True)
     errors = [issue for issue in inspected.issues if issue.severity == "error"]
     if errors:
         details = "; ".join(f"{issue.rule}: {issue.message}" for issue in errors)
         raise ValueError(f"The memory record is invalid: {details}")
+    _check_added_body_problems(inspected.body, None)
     return inspected.metadata
+
+
+def validate_existing_markdown(
+    raw: str,
+    *,
+    path: str,
+    existing_raw: str,
+) -> dict[str, Any]:
+    """Validate an update to an already-existing note.
+
+    Refuses empty content, changed/removed memory_id, and any inspection issue
+    introduced by this write. Upgrading a note to schema version 2 requires full
+    version-2 validation.
+    """
+    if not raw.strip():
+        raise ValueError("The memory record is invalid: empty content is not allowed.")
+    old = inspect_markdown(existing_raw, path=path, require_current=True)
+    new = inspect_markdown(raw, path=path, require_current=True)
+    upgraded_to_v2 = (
+        old.metadata.get("schema_version") != CURRENT_MEMORY_SCHEMA_VERSION
+        and new.metadata.get("schema_version") == CURRENT_MEMORY_SCHEMA_VERSION
+    )
+    old_errors = set() if upgraded_to_v2 else {
+        (i.rule, i.message) for i in old.issues if i.severity == "error"
+    }
+    old_frontmatter_unparsed = any(i.rule == "frontmatter" for i in old.issues)
+    added = [
+        i for i in new.issues
+        if i.severity == "error" and (i.rule, i.message) not in old_errors
+        and not (
+            old_frontmatter_unparsed
+            and not upgraded_to_v2
+            and i.rule in {"schema-version", "required-field"}
+        )
+    ]
+    if added:
+        details = "; ".join(f"{i.rule}: {i.message}" for i in added)
+        raise ValueError(f"The memory record is invalid: {details}")
+    old_id = str(old.metadata.get("memory_id") or "")
+    new_id = str(new.metadata.get("memory_id") or "")
+    if old_id and new_id != old_id:
+        raise ValueError(f"The memory_id cannot change from {old_id!r} to {new_id!r}.")
+    _check_added_body_problems(new.body, old.body)
+    return new.metadata

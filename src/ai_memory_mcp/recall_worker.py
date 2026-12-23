@@ -7,6 +7,7 @@ import concurrent.futures
 import contextvars
 import json
 import queue
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -600,6 +601,8 @@ def _pool_child_main() -> int:
                 "result": _worker_response_payload(response),
             }
         except BaseException as exc:
+            if service is not None and isinstance(exc, (OSError, sqlite3.DatabaseError)):
+                service._engine = None
             payload = {
                 "status": "error",
                 "error_type": type(exc).__name__,

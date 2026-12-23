@@ -57,6 +57,7 @@ from .evidence_check import (
     line_grounded,
     non_inferiority_verdict,
     paired_grouped_bootstrap,
+    paired_grouped_bootstrap_many,
     response_citation_map,
     response_execution_ok,
     substantive_span,
@@ -466,39 +467,25 @@ def _copy_sqlite(source: Path, target: Path) -> None:
     reader.close()
 
 
-def build_world(
+def open_built_world(
     work_dir: Path,
     *,
-    vault: Path,
-    artifacts_json: Path | None = None,
-    artifact_db: Path | None = None,
     embedding_provider: str = "hashed",
-    restricted_canaries: list[str] | None = None,
+    restricted_canaries: Sequence[str] = (),
     reranker: str = "none",
-    sources_dir: Path | None = None,
     hidden_subpaths: Sequence[str] = (),
+    log_dir: Path | None = None,
+    read_only_artifacts: bool = False,
 ) -> EvalWorld:
-    """Copy the corpus into ``work_dir`` and ingest raw artifacts."""
-    from .artifacts.schema import migrate_artifact_db
-    from .artifacts.store import ArtifactStore
+    """Open an already-populated evaluation world in ``work_dir``."""
     from .config import MemorySource, Settings
 
     vault_copy = work_dir / "vault"
     state_dir = work_dir / "state"
-    shutil.copytree(vault, vault_copy)
-    state_dir.mkdir(parents=True, exist_ok=True)
-
-    resolved_sources_dir = sources_dir
-    if resolved_sources_dir is None:
-        sibling_sources = vault.parent / "sources"
-        if sibling_sources.is_dir():
-            resolved_sources_dir = sibling_sources
-
+    sources_copy = work_dir / "sources"
     retrieval_sources_list: list[MemorySource] = []
     copied_sources: dict[str, Path] = {}
-    if resolved_sources_dir is not None and resolved_sources_dir.is_dir():
-        sources_copy = work_dir / "sources"
-        shutil.copytree(resolved_sources_dir, sources_copy)
+    if sources_copy.is_dir():
         for child in sorted(sources_copy.iterdir()):
             if child.is_dir() and not child.name.startswith("."):
                 source_id = child.name.casefold()
@@ -528,6 +515,7 @@ def build_world(
     settings = Settings(
         memory_root=vault_copy,
         state_dir=state_dir,
+        log_dir=log_dir,
         graph_path=state_dir / "graph.json",
         retrieval_sources=tuple(retrieval_sources_list),
         hidden_paths=hidden_paths,
@@ -537,21 +525,13 @@ def build_world(
         artifact_backup_dir=state_dir / "artifact-backups",
         reranker=reranker,
     )
-    if artifact_db is not None:
-        _copy_sqlite(artifact_db, settings.artifact_db)
-    migrate_artifact_db(settings)
-    if artifacts_json is not None:
-        payload = json.loads(artifacts_json.read_text(encoding="utf-8"))
-        store = ArtifactStore(settings)
-        for batch in _parsed_batches(payload):
-            store.apply_batch(batch)
     extra_source_pairs = tuple((src.source_id, src.root) for src in settings.retrieval_sources)
     all_source_pairs = ((settings.primary_source_id, vault_copy), *extra_source_pairs)
     restricted_ids, hidden_rel_paths = _restricted_ids(all_source_pairs, hidden_paths)
     world = EvalWorld(
         settings=settings,
         restricted_ids=restricted_ids,
-        restricted_canaries=list(restricted_canaries or []),
+        restricted_canaries=list(restricted_canaries),
         hidden_rel_paths=hidden_rel_paths,
         documents=_parse_fixture_documents(
             vault_copy,
@@ -559,7 +539,12 @@ def build_world(
             hidden_paths=hidden_paths,
         ),
     )
-    with sqlite3.connect(settings.artifact_db) as connection:
+    conn_target = (
+        f"{settings.artifact_db.resolve().as_uri()}?mode=ro"
+        if read_only_artifacts
+        else str(settings.artifact_db)
+    )
+    with sqlite3.connect(conn_target, uri=read_only_artifacts) as connection:
         rows = connection.execute(
             "SELECT a.artifact_id, a.source, a.source_instance, a.entity, a.external_id, "
             "a.author_name, a.occurred_at, a.text_content, a.title, "
@@ -617,6 +602,64 @@ def build_world(
         "artifacts_with_text": sum(1 for rec in world.artifact_records.values() if rec.text),
     }
     return world
+
+
+def build_world(
+    work_dir: Path,
+    *,
+    vault: Path,
+    artifacts_json: Path | None = None,
+    artifact_db: Path | None = None,
+    embedding_provider: str = "hashed",
+    restricted_canaries: list[str] | None = None,
+    reranker: str = "none",
+    sources_dir: Path | None = None,
+    hidden_subpaths: Sequence[str] = (),
+) -> EvalWorld:
+    """Copy the corpus into ``work_dir`` and ingest raw artifacts."""
+    from .artifacts.schema import migrate_artifact_db
+    from .artifacts.store import ArtifactStore
+    from .config import Settings
+
+    vault_copy = work_dir / "vault"
+    state_dir = work_dir / "state"
+    shutil.copytree(vault, vault_copy)
+    state_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_sources_dir = sources_dir
+    if resolved_sources_dir is None:
+        sibling_sources = vault.parent / "sources"
+        if sibling_sources.is_dir():
+            resolved_sources_dir = sibling_sources
+
+    if resolved_sources_dir is not None and resolved_sources_dir.is_dir():
+        shutil.copytree(resolved_sources_dir, work_dir / "sources")
+
+    bootstrap_settings = Settings(
+        memory_root=vault_copy,
+        state_dir=state_dir,
+        graph_path=state_dir / "graph.json",
+        embedding_provider=embedding_provider,
+        artifact_db=state_dir / "artifacts.sqlite3",
+        artifact_objects_dir=state_dir / "artifact-objects",
+        artifact_backup_dir=state_dir / "artifact-backups",
+        reranker=reranker,
+    )
+    if artifact_db is not None:
+        _copy_sqlite(artifact_db, bootstrap_settings.artifact_db)
+    migrate_artifact_db(bootstrap_settings)
+    if artifacts_json is not None:
+        payload = json.loads(artifacts_json.read_text(encoding="utf-8"))
+        store = ArtifactStore(bootstrap_settings)
+        for batch in _parsed_batches(payload):
+            store.apply_batch(batch)
+    return open_built_world(
+        work_dir,
+        embedding_provider=embedding_provider,
+        restricted_canaries=restricted_canaries or (),
+        reranker=reranker,
+        hidden_subpaths=hidden_subpaths,
+    )
 
 
 @contextmanager
@@ -1516,39 +1559,112 @@ def vectors_disabled() -> Iterator[None]:
         yield
 
 
-def run_evaluation(
+def score_cases_on_world(
+    world: EvalWorld,
+    cases: Sequence[dict[str, Any]],
     *,
-    cases_path: Path,
+    service: Any | None = None,
+    baseline: BM25Baseline | None = None,
+    reconcile_each: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Evaluate ``cases`` against an already-synced ``world``."""
+    from .freshness import reconcile_markdown
+    from .generation import lease_current_generation
+    from .service import MemoryService
+
+    svc = service or MemoryService(world.settings)
+    rows: list[dict[str, Any]] = []
+    semantic_queries_checked = 0
+    semantic_queries_with_hits = 0
+    semantic_candidates_total = 0
+    with fixed_ranking_clock(), lease_current_generation(world.settings):
+        for case in cases:
+            if reconcile_each:
+                reconcile_markdown(world.settings)
+            scope = dict(case.get("scope") or {})
+            query_started = time.perf_counter()
+            response = svc.recall(case["query"], limit=RESULT_DEPTH, **scope)
+            latency = (time.perf_counter() - query_started) * 1000
+            resp_diag = getattr(response, "_diagnostics", None) or {}
+            cand_counts = resp_diag.get("candidate_counts") if isinstance(resp_diag, dict) else None
+            if isinstance(cand_counts, dict) and "semantic" in cand_counts:
+                semantic_queries_checked += 1
+                sem_c = int(cand_counts.get("semantic") or 0)
+                semantic_candidates_total += sem_c
+                if sem_c > 0:
+                    semantic_queries_with_hits += 1
+            state = response._execution_state
+            allow_partial = bool(case.get("allow_partial"))
+            exec_ok, exec_reason = response_execution_ok(response, allow_partial=allow_partial)
+            if not exec_ok or (
+                not allow_partial and "markdown_freshness_unknown" in (state.reason_codes or ())
+            ):
+                # An empty or a first-stage result would pass the leak check.
+                raise RuntimeError(
+                    f"Recall did not run as requested for case {case['id']}: "
+                    f"{exec_reason or f'{state.execution} {state.reason_codes}'}"
+                )
+            prod_items = production_items(world, response)
+            primary_targets = [
+                _target_key(t) for t in case.get("relevant", []) if int(t.get("grade", 0)) >= 2
+            ]
+            row: dict[str, Any] = {
+                "id": case["id"],
+                "category": case.get("category", "uncategorized"),
+                "split": case["split"],
+                "kind": _case_kind(case),
+                "query": case["query"],
+                "superseded": bool(case.get("superseded")),
+                "group": (
+                    str(case["group"])
+                    if case.get("group")
+                    else (primary_targets[0] if primary_targets else case.get("category", case["id"]))
+                ),
+                "production": {
+                    **_system_case(world, case, prod_items, response=response),
+                    "latency_ms": round(latency, 3),
+                },
+            }
+            if baseline is not None:
+                bm25_items = baseline.search(case["query"], scope)
+                row["bm25"] = _system_case(world, case, bm25_items)
+            rows.append(row)
+    return rows, {
+        "semantic_queries_checked": semantic_queries_checked,
+        "semantic_queries_with_hits": semantic_queries_with_hits,
+        "semantic_candidates_total": semantic_candidates_total,
+    }
+
+
+def evaluate_cases(
+    *,
+    cases: Sequence[dict[str, Any]],
     vault: Path,
     artifacts_json: Path | None = None,
     artifact_db: Path | None = None,
     embedding_provider: str = "hashed",
-    label: str = "manual",
-    contract_sha256: str | None = None,
-    mode: str = "fixture",
+    restricted_canaries: Sequence[str] = (),
     reranker: str = "none",
-    suite: str | None = None,
     include_vectors_off: bool = False,
     sources_dir: Path | None = None,
     hidden_subpaths: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Run production recall and the BM25 baseline over one corpus."""
+    """Build one isolated evaluation world and return per-case rows plus metadata."""
+    from .freshness import reconcile_markdown
     from .service import MemoryService
 
-    payload = load_cases(cases_path)
-    cases = payload["cases"]
     started = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="ai-memory-retrieval-eval-") as temp:
+    with tempfile.TemporaryDirectory(prefix="ai-memory-retrieval-eval-") as temp_dir:
         world = build_world(
-            Path(temp),
+            Path(temp_dir),
             vault=vault,
             artifacts_json=artifacts_json,
             artifact_db=artifact_db,
             embedding_provider=embedding_provider,
-            restricted_canaries=payload.get("restricted_canaries", []),
+            restricted_canaries=list(restricted_canaries),
             reranker=reranker,
             sources_dir=sources_dir,
-            hidden_subpaths=hidden_subpaths or tuple(payload.get("hidden_paths", ())),
+            hidden_subpaths=hidden_subpaths,
         )
         with fixed_ranking_clock():
             service = MemoryService(world.settings)
@@ -1557,61 +1673,10 @@ def run_evaluation(
                 raise RuntimeError(f"The evaluation corpus did not index: {sync.errors}")
             build_ms = round((time.perf_counter() - started) * 1000, 1)
             baseline = BM25Baseline(world)
-            rows: list[dict[str, Any]] = []
-            semantic_queries_checked = 0
-            semantic_queries_with_hits = 0
-            semantic_candidates_total = 0
-            from .freshness import reconcile_markdown
             try:
-                for case in cases:
-                    reconcile_markdown(world.settings)
-                    scope = dict(case.get("scope") or {})
-                    query_started = time.perf_counter()
-                    response = service.recall(case["query"], limit=RESULT_DEPTH, **scope)
-                    latency = (time.perf_counter() - query_started) * 1000
-                    resp_diag = getattr(response, "_diagnostics", None) or {}
-                    cand_counts = resp_diag.get("candidate_counts") if isinstance(resp_diag, dict) else None
-                    if isinstance(cand_counts, dict) and "semantic" in cand_counts:
-                        semantic_queries_checked += 1
-                        sem_c = int(cand_counts.get("semantic") or 0)
-                        semantic_candidates_total += sem_c
-                        if sem_c > 0:
-                            semantic_queries_with_hits += 1
-                    state = response._execution_state
-                    allow_partial = bool(case.get("allow_partial"))
-                    exec_ok, exec_reason = response_execution_ok(response, allow_partial=allow_partial)
-                    if not exec_ok or (
-                        not allow_partial and "markdown_freshness_unknown" in (state.reason_codes or ())
-                    ):
-                        # An empty or a first-stage result would pass the leak check.
-                        raise RuntimeError(
-                            f"Recall did not run as requested for case {case['id']}: "
-                            f"{exec_reason or f'{state.execution} {state.reason_codes}'}"
-                        )
-                    prod_items = production_items(world, response)
-                    bm25_items = baseline.search(case["query"], scope)
-                    primary_targets = [
-                        _target_key(t) for t in case.get("relevant", []) if int(t.get("grade", 0)) >= 2
-                    ]
-                    row: dict[str, Any] = {
-                        "id": case["id"],
-                        "category": case.get("category", "uncategorized"),
-                        "split": case["split"],
-                        "kind": _case_kind(case),
-                        "query": case["query"],
-                        "superseded": bool(case.get("superseded")),
-                        "group": (
-                            str(case["group"])
-                            if case.get("group")
-                            else (primary_targets[0] if primary_targets else case.get("category", case["id"]))
-                        ),
-                        "production": {
-                            **_system_case(world, case, prod_items, response=response),
-                            "latency_ms": round(latency, 3),
-                        },
-                        "bm25": _system_case(world, case, bm25_items),
-                    }
-                    rows.append(row)
+                rows, sem_proof = score_cases_on_world(
+                    world, cases, service=service, baseline=baseline, reconcile_each=True
+                )
                 if include_vectors_off:
                     with vectors_disabled():
                         for case, row in zip(cases, rows):
@@ -1640,10 +1705,40 @@ def run_evaluation(
         corpus["bm25_documents"] = baseline.chunks
         corpus["index_documents"] = sync.index.documents if sync.index else 0
         corpus["index_chunks"] = sync.index.chunks if sync.index else 0
+        return {
+            "rows": rows,
+            "corpus": corpus,
+            "build_ms": build_ms,
+            "elapsed_seconds": round(time.perf_counter() - started, 2),
+            "execution_proof": {
+                "embedding_provider": embedding_provider,
+                "reranker": reranker,
+                **sem_proof,
+            },
+        }
 
+
+def build_report(
+    rows: list[dict[str, Any]],
+    *,
+    embedding_provider: str = "hashed",
+    label: str = "manual",
+    contract_sha256: str | None = None,
+    mode: str = "fixture",
+    reranker: str = "none",
+    suite: str | None = None,
+    include_vectors_off: bool = False,
+    elapsed_seconds: float = 0.0,
+    build_ms: float = 0.0,
+    corpus: dict[str, Any] | None = None,
+    execution_proof: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a complete retrieval evaluation report from per-case rows."""
     systems = summarize_systems(rows)
-    prod_vs_bm25 = paired_bootstrap(rows)
-    stats: dict[str, Any] = {"bootstrap": prod_vs_bm25}
+    has_bm25 = any("bm25" in row for row in rows)
+    stats: dict[str, Any] = {}
+    if has_bm25:
+        stats["bootstrap"] = paired_bootstrap(rows)
     if include_vectors_off and any("vectors_off" in row for row in rows):
         stats["vectors_off_bootstrap"] = paired_bootstrap_systems(rows, "production", "vectors_off")
         if any(
@@ -1670,33 +1765,82 @@ def run_evaluation(
     }
     if suite_key is not None and mode != "private":
         report["suite"] = suite_key
+    proof = dict(execution_proof or {})
+    proof.setdefault("embedding_provider", embedding_provider)
+    proof.setdefault("reranker", reranker)
+    proof.setdefault("semantic_queries_checked", 0)
+    proof.setdefault("semantic_queries_with_hits", 0)
+    proof.setdefault("semantic_candidates_total", 0)
     report.update({
         "run_at": datetime.now(timezone.utc).isoformat(),
         "embedding_provider": embedding_provider,
         "reranker": reranker,
         "contract_sha256": contract_sha256,
         "ranking_clock": FIXED_CLOCK.isoformat(),
-        "elapsed_seconds": round(time.perf_counter() - started, 2),
+        "elapsed_seconds": round(float(elapsed_seconds), 2),
         "build_ms": build_ms,
-        "corpus": corpus,
+        "corpus": dict(corpus or {}),
         "systems": systems,
-        "execution_proof": {
-            "embedding_provider": embedding_provider,
-            "reranker": reranker,
-            "semantic_queries_checked": semantic_queries_checked,
-            "semantic_queries_with_hits": semantic_queries_with_hits,
-            "semantic_candidates_total": semantic_candidates_total,
-        },
+        "execution_proof": proof,
         "statistics": stats,
         "cases": rows,
     })
     return report
 
 
+def run_evaluation(
+    *,
+    cases_path: Path,
+    vault: Path,
+    artifacts_json: Path | None = None,
+    artifact_db: Path | None = None,
+    embedding_provider: str = "hashed",
+    label: str = "manual",
+    contract_sha256: str | None = None,
+    mode: str = "fixture",
+    reranker: str = "none",
+    suite: str | None = None,
+    include_vectors_off: bool = False,
+    sources_dir: Path | None = None,
+    hidden_subpaths: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Run production recall and the BM25 baseline over one corpus."""
+    payload = load_cases(cases_path)
+    cases = payload["cases"]
+    result = evaluate_cases(
+        cases=cases,
+        vault=vault,
+        artifacts_json=artifacts_json,
+        artifact_db=artifact_db,
+        embedding_provider=embedding_provider,
+        restricted_canaries=payload.get("restricted_canaries", []),
+        reranker=reranker,
+        include_vectors_off=include_vectors_off,
+        sources_dir=sources_dir,
+        hidden_subpaths=hidden_subpaths or tuple(payload.get("hidden_paths", ())),
+    )
+    return build_report(
+        result["rows"],
+        embedding_provider=embedding_provider,
+        label=label,
+        contract_sha256=contract_sha256,
+        mode=mode,
+        reranker=reranker,
+        suite=suite,
+        include_vectors_off=include_vectors_off,
+        elapsed_seconds=result["elapsed_seconds"],
+        build_ms=result["build_ms"],
+        corpus=result["corpus"],
+        execution_proof=result["execution_proof"],
+    )
+
+
 def summarize_systems(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Summarize each system per split, for all cases, and per category."""
     systems: dict[str, Any] = {}
-    system_names = ["production", "bm25"]
+    system_names = ["production"]
+    if any("bm25" in row for row in rows):
+        system_names.append("bm25")
     if any("vectors_off" in row for row in rows):
         system_names.append("vectors_off")
     for system in system_names:
@@ -1766,14 +1910,14 @@ def paired_bootstrap_systems(
             ]
             for metric, key in BOOTSTRAP_METRICS
         }
-        for metric, values in diffs.items():
-            ci = paired_grouped_bootstrap(
-                values,
-                groups=groups,
-                resamples=resamples,
-                seed=seed,
-            )
-            assert ci is not None
+        cis = paired_grouped_bootstrap_many(
+            diffs,
+            groups=groups,
+            resamples=resamples,
+            seed=seed,
+        )
+        for metric in diffs:
+            ci = cis[metric]
             entry[metric] = {
                 "delta": ci["delta"],
                 "ci_low": ci["ci_low"],
@@ -1930,6 +2074,57 @@ def headline(report: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+def invariant_failures(report: dict[str, Any]) -> list[str]:
+    """Return the failures of the rules that hold for every provider and reranker."""
+    failures: list[str] = []
+    production = report["systems"]["production"]
+    leaks = production["all"]["restricted_leaks"]
+    if leaks > 0:
+        failures.append(f"restricted-leak: {leaks} restricted result(s) were returned")
+    scope_leaks = production["all"].get("scope_leaks") or 0
+    if scope_leaks > 0:
+        failures.append(f"scope-leak: {scope_leaks} out-of-scope result(s) were returned")
+    active_first = production["all"].get("active_first_rate")
+    if active_first is not None and active_first < 1.0 - 1e-9:
+        failures.append(f"active-first: production active-first rate {active_first:.4f} is below 1.0")
+    exec_proof = report.get("execution_proof")
+    if isinstance(exec_proof, dict):
+        sem_checked = int(exec_proof.get("semantic_queries_checked") or 0)
+        sem_with_hits = int(exec_proof.get("semantic_queries_with_hits") or 0)
+        if sem_checked > 0 and sem_with_hits == 0:
+            failures.append(
+                f"semantic-channel-empty: recall semantic channel returned 0 candidates "
+                f"across {sem_checked} ranked query/queries"
+            )
+    return failures
+
+
+def regression_failures(
+    current: dict[str, Any], recorded: dict[str, Any], tolerance: float
+) -> list[str]:
+    """Compare headline values with the recorded baseline values."""
+    failures: list[str] = []
+    for name, previous in recorded.items():
+        value = current.get(name)
+        if previous is None or value is None:
+            continue
+        prev_f = float(previous)
+        curr_f = float(value)
+        if not (math.isfinite(prev_f) and math.isfinite(curr_f)):
+            failures.append(
+                f"regression: non-finite {name} value (previous={previous!r}, current={value!r})"
+            )
+        elif name.endswith("_leaks"):
+            if curr_f > prev_f:
+                failures.append(f"regression: {name} rose from {previous} to {value}")
+        elif curr_f < prev_f - tolerance:
+            failures.append(
+                f"regression: {name} fell from {prev_f:.4f} to {curr_f:.4f} "
+                f"(tolerance {tolerance})"
+            )
+    return failures
+
+
 def evaluate_gate(
     report: dict[str, Any],
     baseline: dict[str, Any] | None,
@@ -1953,24 +2148,7 @@ def evaluate_gate(
     bm25 = report["systems"]["bm25"]
 
     # Tier A: invariants for every provider and reranker.
-    leaks = production["all"]["restricted_leaks"]
-    if leaks > 0:
-        failures.append(f"restricted-leak: {leaks} restricted result(s) were returned")
-    scope_leaks = production["all"].get("scope_leaks") or 0
-    if scope_leaks > 0:
-        failures.append(f"scope-leak: {scope_leaks} out-of-scope result(s) were returned")
-    active_first = production["all"].get("active_first_rate")
-    if active_first is not None and active_first < 1.0 - 1e-9:
-        failures.append(f"active-first: production active-first rate {active_first:.4f} is below 1.0")
-    exec_proof = report.get("execution_proof")
-    if isinstance(exec_proof, dict):
-        sem_checked = int(exec_proof.get("semantic_queries_checked") or 0)
-        sem_with_hits = int(exec_proof.get("semantic_queries_with_hits") or 0)
-        if sem_checked > 0 and sem_with_hits == 0:
-            failures.append(
-                f"semantic-channel-empty: recall semantic channel returned 0 candidates "
-                f"across {sem_checked} ranked query/queries"
-            )
+    failures.extend(invariant_failures(report))
     if vector_lift_gating is None:
         vector_lift_gating = report.get("suite") == "hard"
     vector_lift: dict[str, Any] | None = None
@@ -2099,26 +2277,7 @@ def evaluate_gate(
     elif baseline.get("contract_sha256") != report.get("contract_sha256"):
         failures.append("baseline: the baseline was recorded for a different contract")
     else:
-        current = headline(report)
-        for name, previous in recorded["headline"].items():
-            value = current.get(name)
-            if previous is None or value is None:
-                continue
-            prev_f = float(previous)
-            curr_f = float(value)
-            if not (math.isfinite(prev_f) and math.isfinite(curr_f)):
-                failures.append(
-                    f"regression: non-finite {name} value (previous={previous!r}, current={value!r})"
-                )
-                continue
-            if name.endswith("_leaks"):
-                if curr_f > prev_f:
-                    failures.append(f"regression: {name} rose from {previous} to {value}")
-            elif curr_f < prev_f - tol:
-                failures.append(
-                    f"regression: {name} fell from {prev_f:.4f} to {curr_f:.4f} "
-                    f"(tolerance {tol})"
-                )
+        failures.extend(regression_failures(headline(report), recorded["headline"], tol))
         prev_cats = recorded.get("categories") or {}
         curr_cats = production.get("categories") or {}
         cat_tolerance = max(tol, 0.05)
@@ -2522,6 +2681,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quick", action="store_true", help="Run the quick offline hashed check without a reranker. This check is not a release result.")
     parser.add_argument("--skip-model2vec", action="store_true", help="Do not run and gate the model2vec provider after the hashed provider.")
     parser.add_argument("--reranker", choices=RERANKERS, default=None, help="Second-stage reranker. The default is gte. Use none for first-stage order.")
+    parser.add_argument(
+        "--component",
+        action="store_true",
+        help="Downgrade the non-shipping configuration rule to a warning while keeping all other gate checks active.",
+    )
     parser.add_argument("--cases", type=Path, help="Private mode: graded cases file.")
     parser.add_argument("--vault", type=Path, help="Private mode: Markdown vault directory.")
     parser.add_argument("--artifact-db", type=Path, help="Private mode: artifact SQLite database. The command reads a copy.")
@@ -2610,12 +2774,17 @@ def main(argv: list[str] | None = None) -> int:
         gate["failures"].append(comparison_failure)
         gate["passed"] = False
     if not report["release_result"] and not private and not args.write_baseline:
-        if not args.quick:
+        if not args.quick and not args.component:
             gate["failures"].append(
                 f"shipping: release gate requires {SHIPPING_PROVIDER} with {SHIPPING_RERANKER} "
                 "(use --quick for a non-release hashed check)"
             )
             gate["passed"] = False
+        elif args.component and not args.quick:
+            gate["warnings"].append(
+                f"shipping: component run is not the release gate "
+                f"(release gate requires {SHIPPING_PROVIDER} with {SHIPPING_RERANKER})"
+            )
         gate["warnings"].append("not a release result: run model2vec with gte for the release gate")
     report["gate"] = gate
 

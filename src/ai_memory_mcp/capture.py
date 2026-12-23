@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -11,11 +10,7 @@ from typing import Any
 
 from .artifacts.schema import ClosingSQLiteConnection
 from .audit import file_lock
-from .intake import parse_markdown, validate_new_markdown
-
-
-def _digest(raw: str) -> str:
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+from .intake import parse_markdown
 
 
 def safe_memory_path(
@@ -256,12 +251,20 @@ def _validate_collection_path(path: str, metadata: dict[str, Any]) -> None:
 
 
 def _replace_file(source: Path, target: Path) -> None:
+    def stamp() -> tuple[int, int] | None:
+        try:
+            stat = target.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_mtime_ns, stat.st_size
+
+    before = stamp()
     for attempt in range(12):
         try:
             os.replace(source, target)
             return
         except PermissionError:
-            if attempt == 11:
+            if attempt == 11 or stamp() != before:
                 raise
             # A sync client can hold the target after close. Retry the same
             # atomic publication so readers never see partial Markdown.
@@ -283,117 +286,19 @@ def upsert_memory(
     state_dir: Path | None = None,
     primary_source_id: str = "core",
 ) -> dict[str, Any]:
-    root = root.resolve()
+    from .note_store import write_note_locked
+
     # The lock covers identity discovery, compare-and-swap, and publication.
     # Separate MCP server processes can otherwise pass the same stale digest.
     with capture_lock(root, lock_timeout_seconds):
-        return upsert_memory_locked(
+        result = write_note_locked(
             root,
             relative_path=relative_path,
-            markdown=markdown,
+            new_bytes=markdown.encode("utf-8"),
             expected_sha256=expected_sha256,
+            action="upsert",
             state_dir=state_dir,
             primary_source_id=primary_source_id,
         )
-
-
-def upsert_memory_locked(
-    root: Path,
-    *,
-    relative_path: str,
-    markdown: str,
-    expected_sha256: str | None = None,
-    state_dir: Path | None = None,
-    primary_source_id: str = "core",
-) -> dict[str, Any]:
-    """Run `upsert_memory` for a caller that already holds `capture_lock`."""
-    root = root.resolve()
-    target = safe_memory_path(
-        root,
-        relative_path,
-        primary_source_id=primary_source_id,
-    )
-    target = _canonical_existing_path(root, target)
-    normalized_path = target.relative_to(root).as_posix()
-    metadata = validate_new_markdown(markdown, path=normalized_path)
-    _validate_collection_path(normalized_path, metadata)
-    memory_id = str(metadata["memory_id"])
-    collisions = _existing_identity_paths(
-        root,
-        memory_id,
-        target,
-        state_dir=state_dir,
-        primary_source_id=primary_source_id,
-    )
-    if collisions:
-        primary_paths = [path for path, is_primary in collisions if is_primary]
-        if primary_paths:
-            raise ValueError(
-                f"The memory_id {memory_id!r} already exists at {primary_paths[0]}. "
-                "Write to that note with memory_upsert, or use a different topic or memory_id."
-            )
-        raise ValueError(
-            f"The memory_id {memory_id!r} already exists in another source. "
-            "Use a different topic or memory_id."
-        )
-
-    existing = (
-        target.read_text(encoding="utf-8-sig") if target.is_file() else None
-    )
-    new_digest = _digest(markdown)
-    if existing is not None and _digest(existing) == new_digest:
-        return {
-            "path": normalized_path,
-            "memory_id": memory_id,
-            "sha256": new_digest,
-            "created": False,
-            "changed": False,
-            "indexed": False,
-        }
-    if existing is not None:
-        if expected_sha256 is None:
-            raise ValueError(
-                "expected_sha256 is required to update an existing record."
-            )
-        if _digest(existing) != expected_sha256:
-            raise ValueError(
-                "The existing memory record changed before this update."
-            )
-    elif expected_sha256 is not None:
-        raise ValueError(
-            "The memory record does not exist for the expected_sha256 value."
-        )
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{target.name}.",
-        suffix=".pending",
-        dir=target.parent,
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(
-            descriptor, "w", encoding="utf-8", newline="\n"
-        ) as stream:
-            stream.write(markdown)
-            stream.flush()
-            os.fsync(stream.fileno())
-        # Atomic replacement keeps readers from observing partial Markdown.
-        _replace_file(temporary, target)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-    try:
-        _record_pending_id(root, memory_id, normalized_path)
-    except OSError:
-        # The note is already published. A missing hint only weakens the
-        # pre-sync duplicate check, so it must not fail the write.
-        pass
-    return {
-        "path": normalized_path,
-        "memory_id": memory_id,
-        "sha256": new_digest,
-        "created": existing is None,
-        "changed": True,
-        "indexed": False,
-    }
+    # The tool response has a fixed set of fields.
+    return {key: value for key, value in result.items() if not key.startswith("history_")}

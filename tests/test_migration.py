@@ -301,10 +301,10 @@ def test_manifest_write_retries_a_transient_file_lock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from ai_memory_mcp import migration
+    from ai_memory_mcp import capture
 
     target = tmp_path / "manifest.json"
-    original_replace = migration.os.replace
+    original_replace = capture.os.replace
     attempts = 0
 
     def replace_once_locked(source_path: Path, target_path: Path) -> None:
@@ -314,8 +314,8 @@ def test_manifest_write_retries_a_transient_file_lock(
             raise PermissionError("synthetic sync-client lock")
         original_replace(source_path, target_path)
 
-    monkeypatch.setattr(migration.os, "replace", replace_once_locked)
-    monkeypatch.setattr(migration.time, "sleep", lambda _: None)
+    monkeypatch.setattr(capture.os, "replace", replace_once_locked)
+    monkeypatch.setattr(capture.time, "sleep", lambda _: None)
 
     _write_json(target, {"status": "active"})
 

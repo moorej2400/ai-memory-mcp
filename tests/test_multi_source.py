@@ -276,7 +276,6 @@ def test_scope_filters_treat_like_metacharacters_as_literals(
 def test_exact_document_lookup_treats_like_metacharacters_as_literals(
     benchmark_settings: Settings,
 ) -> None:
-    build_index(benchmark_settings, force=True)
     index = MemoryIndex(benchmark_settings)
 
     assert index.document("%") is None

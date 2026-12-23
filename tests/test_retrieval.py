@@ -7,6 +7,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
 from ai_memory_mcp.benchmark import (
     _benchmark_settings,
     run_benchmark,
@@ -289,6 +291,7 @@ def test_recall_routes_exact_neighbors_and_relationship_path(
     )
 
 
+@pytest.mark.quiet
 def test_parallel_recall_is_consistent_and_fast(
     benchmark_settings: Settings,
 ) -> None:

@@ -21,7 +21,7 @@ from ai_memory_mcp.artifacts.schema import migrate_artifact_db
 from ai_memory_mcp.artifacts.store import ArtifactStore
 from ai_memory_mcp.config import Settings
 from ai_memory_mcp.models import RecallEvidence, SearchHit
-from ai_memory_mcp.retrieval import mark_newer_message_notes
+from ai_memory_mcp.recall_gate import GateContext, NoteFacts, gate_hits
 from ai_memory_mcp.service import MemoryService
 
 
@@ -114,6 +114,19 @@ def _build_settings(tmp_path: Path) -> Settings:
     )
     migrate_artifact_db(settings)
     return settings
+
+
+def _check_hits(
+    query: str,
+    hits: list[SearchHit],
+    supporting: dict[str, list[str]] | None = None,
+) -> None:
+    """Run the final check. The note dates come from the hits."""
+    context = GateContext(
+        now=datetime(2026, 12, 31, tzinfo=timezone.utc),
+        notes={hit.memory_id: NoteFacts(updated=hit.updated) for hit in hits},
+    )
+    gate_hits(query, hits, context, supporting=supporting)
 
 
 def _distilled_hit(
@@ -209,7 +222,7 @@ def test_old_note_with_later_correcting_chat_gets_flag_and_keeps_order(
         score=0.42,
     )
     hits = [note, raw]
-    mark_newer_message_notes("harbor crane maintenance inspection window", hits)
+    _check_hits("harbor crane maintenance inspection window", hits)
     assert [h.memory_id for h in hits] == ["mem-harbor-crane", "art_later000000000000000001"]
     assert [h.score for h in hits] == [0.91, 0.42]
     assert "newer message" in note.reasons
@@ -280,8 +293,8 @@ def test_message_already_cited_in_supporting_artifact_uris_does_not_flag(
     note_ev = next(ev for ev in response.evidence if ev.memory_id == "mem-turbine-filter")
     assert cited_uri in note_ev.supporting_artifact_uris
     assert "newer message" not in note_ev.reasons
-    assert note_ev.updated is None
-    assert "updated" not in note_ev.model_dump(mode="json")
+    assert note_ev.updated == "2026-04-01"
+    assert note_ev.date_scope == "note"
 
     # Burst hit whose anchor is cited must not flag even when a burst neighbour is uncited.
     note = _distilled_hit(
@@ -299,10 +312,10 @@ def test_message_already_cited_in_supporting_artifact_uris_does_not_flag(
             "artifact://message/art_burst000000000000000002",
         ],
     )
-    mark_newer_message_notes(
+    _check_hits(
         "turbine lube filter replacement interval",
         [note, burst],
-        supporting_by_memory={
+        supporting={
             "mem-turbine-filter": [
                 "artifact://message/art_burst000000000000000001",
             ]
@@ -336,8 +349,8 @@ def test_older_message_does_not_flag_newer_note(tmp_path: Path) -> None:
     response = service.recall("pump valve pressure relief setting", limit=5)
     note_ev = next(ev for ev in response.evidence if ev.memory_id == "mem-pump-valve")
     assert "newer message" not in note_ev.reasons
-    assert note_ev.updated is None
-    assert "updated" not in note_ev.model_dump(mode="json")
+    assert note_ev.updated == "2026-05-10"
+    assert note_ev.date_scope == "note"
 
 
 def test_same_day_message_flags_date_only_note() -> None:
@@ -351,7 +364,7 @@ def test_same_day_message_flags_date_only_note() -> None:
         text="Update: north dock bollard pull limit is now 72 tonnes.",
         occurred_at="2026-06-20T14:30:00Z",
     )
-    mark_newer_message_notes("north dock bollard pull limit", [note, raw])
+    _check_hits("north dock bollard pull limit", [note, raw])
     assert "newer message" in note.reasons
 
 
@@ -405,7 +418,7 @@ def test_gte_reranker_path_applies_newer_message_flag_and_updated(
     assert RecallEvidence.model_validate(response.evidence[0].model_dump(mode="json")) == response.evidence[0]
 
 
-def test_exact_note_lookup_omits_updated_on_recall_evidence(tmp_path: Path) -> None:
+def test_exact_note_lookup_shows_updated_on_recall_evidence(tmp_path: Path) -> None:
     settings = _build_settings(tmp_path)
     _write_note(
         settings.memory_root,
@@ -423,8 +436,8 @@ def test_exact_note_lookup_omits_updated_on_recall_evidence(tmp_path: Path) -> N
     assert response.intent == "exact"
     assert len(response.evidence) == 1
     assert response.evidence[0].memory_id == "mem-dock-valve-exact"
-    assert response.evidence[0].updated is None
-    assert "updated" not in response.evidence[0].model_dump(mode="json")
+    assert response.evidence[0].updated == "2026-04-09"
+    assert response.evidence[0].date_scope is None
 
 
 def test_low_coverage_newer_message_does_not_flag_note() -> None:
@@ -438,7 +451,7 @@ def test_low_coverage_newer_message_does_not_flag_note() -> None:
         text="Harbor weather looks calm today.",
         occurred_at="2026-04-20T09:00:00Z",
     )
-    mark_newer_message_notes("harbor crane maintenance inspection window", [note, raw])
+    _check_hits("harbor crane maintenance inspection window", [note, raw])
     assert "newer message" not in note.reasons
 
 
@@ -463,7 +476,7 @@ def test_local_date_only_updated_boundaries_east_and_west_of_utc(
             text="Update: harbor berth fuel valve cutoff is now 48 bar.",
             occurred_at="2026-12-20T16:30:00Z",
         )
-        mark_newer_message_notes("harbor berth fuel valve cutoff", [east_note, east_msg])
+        _check_hits("harbor berth fuel valve cutoff", [east_note, east_msg])
         assert "newer message" in east_note.reasons
 
         # UTC-11: 2026-12-20T05:00:00Z is 2026-12-19T18:00:00-11:00 (before local midnight).
@@ -479,7 +492,7 @@ def test_local_date_only_updated_boundaries_east_and_west_of_utc(
             text="Harbor berth fuel valve cutoff was 36 bar yesterday.",
             occurred_at="2026-12-20T05:00:00Z",
         )
-        mark_newer_message_notes(
+        _check_hits(
             "harbor berth fuel valve cutoff",
             [west_note_before, west_msg_before],
         )
@@ -496,7 +509,7 @@ def test_local_date_only_updated_boundaries_east_and_west_of_utc(
             text="Update: harbor berth fuel valve cutoff is now 48 bar.",
             occurred_at="2026-12-20T12:00:00Z",
         )
-        mark_newer_message_notes(
+        _check_hits(
             "harbor berth fuel valve cutoff",
             [west_note_after, west_msg_after],
         )

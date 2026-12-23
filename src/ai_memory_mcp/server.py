@@ -36,27 +36,9 @@ from .recall_worker import (
 )
 from .recall_masking import note_masker
 from .service import MemoryService
-from .slices import read_memory_note
+from .slices import read_memory_note, read_note_by_identity, restore_memory_note
 from .query_log import QueryTrace, flush_query_logs
 from .freshness import RECONCILIATION_INTERVAL_SECONDS, reconcile_markdown
-
-
-def _read_note(
-    settings: Settings, identity: str, *, slice_id: str | None = None
-) -> dict[str, Any]:
-    """Read one note by its path or its memory ID."""
-    looks_like_path = (
-        "/" in identity
-        or "\\" in identity
-        or identity.casefold().endswith(".md")
-        or identity.startswith(".")
-    )
-    if looks_like_path:
-        try:
-            return read_memory_note(settings, path=identity, slice_id=slice_id)
-        except FileNotFoundError:
-            pass
-    return read_memory_note(settings, memory_id=identity, slice_id=slice_id)
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -158,9 +140,11 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         instructions=(
             "Use memory_briefing for bounded startup context. Use memory_recall "
             "for memory search across canonical Markdown and raw artifacts. Use "
-            "memory_read to inspect a full note or slice. Use memory_artifact_read "
-            "for ordered raw context. Use memory_remember to save a concise claim "
-            "or memory_upsert for full schema-version-2 Markdown writes. Use "
+            "memory_read to inspect a full note, a slice, or note history. Use "
+            "memory_artifact_read for ordered raw context. Use memory_remember to "
+            "save a concise claim, memory_upsert for full schema-version-2 "
+            "Markdown writes, or memory_restore to undo a note or section from "
+            "note history. Use "
             "memory_feedback to validate or correct a memory. Use memory_sync "
             "after canonical Markdown or artifact data changes. Use memory_status "
             "for diagnostics."
@@ -419,7 +403,10 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             ),
         ] = None,
     ) -> MemoryUpsertResponse:
-        """Create or update one validated canonical memory record."""
+        """Create or update one validated canonical memory record.
+
+        Put a new note in Notes/, or in Collections/<name>/Records/ for typed records.
+        """
         if markdown is not None:
             from .capture import upsert_memory
 
@@ -467,9 +454,11 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         if result.get("applied") is False:
             raise ValueError(
                 f"expected_sha256 does not match the current slice {result['slice_id']}. "
-                "Nothing was written. Read the slice with memory_read and retry "
-                f"memory_upsert with expected_sha256={result['current_slice_sha256']}, "
-                "or call memory_remember to append or supersede a slice."
+                "Nothing was written. Read the current text first, then decide "
+                "whether to write. Current section text: "
+                f"{result['current_slice_content']!r}. "
+                "Use memory_read to inspect the note, then update with "
+                f"expected_sha256={result['current_slice_sha256']} if still needed."
             )
         if result.get("changed"):
             try:
@@ -521,15 +510,116 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 description="Maximum characters to return in content.",
             ),
         ] = 24000,
+        history: Annotated[
+            bool,
+            Field(
+                description=(
+                    "When true, return the list of saved old versions for this note, "
+                    "newest first."
+                ),
+            ),
+        ] = False,
+        version: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description=(
+                    "Optional history version ID from memory_read(history=true). "
+                    "Returns that old note text, or only slice_id when given."
+                ),
+            ),
+        ] = None,
+        history_limit: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=200,
+                description="Maximum history entries to return when history=true.",
+            ),
+        ] = 50,
     ) -> dict[str, Any]:
-        """Read one full canonical memory note or a single slice as unmasked text."""
-        payload = _read_note(settings, identity, slice_id=slice_id)
+        """Read one full canonical memory note, a single slice, or note history as unmasked text."""
+        payload = read_note_by_identity(
+            settings,
+            identity,
+            slice_id=slice_id,
+            history=history,
+            version=version,
+            history_limit=history_limit,
+        )
+        if history:
+            return payload
         content = str(payload.get("content") or "")
         truncated = len(content) > max_chars
         if truncated:
             payload["content"] = content[:max_chars]
         payload["truncated"] = truncated
         return payload
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+        structured_output=False,
+    )
+    def memory_restore(
+        identity: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=500,
+                description="Memory ID or vault-relative Markdown path.",
+            ),
+        ],
+        version: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="History version ID from memory_read(history=true).",
+            ),
+        ],
+        expected_sha256: Annotated[
+            str,
+            Field(
+                pattern=r"^[a-f0-9]{64}$",
+                description="Required current doc_sha256 (or slice_sha256 for section restore).",
+            ),
+        ],
+        slice_id: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=200,
+                description="Optional slice identifier to restore only one section.",
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Restore a complete canonical note or one section from a saved history version.
+
+        Writes through the standard note history step, so an undo can also be undone.
+        Queues an automatic sync when the note changes.
+        """
+        result = restore_memory_note(
+            settings,
+            identity=identity,
+            version=version,
+            expected_sha256=expected_sha256,
+            slice_id=slice_id,
+        )
+        sync_job_id: str | None = None
+        if result.get("changed"):
+            try:
+                job = enqueue_sync(settings)
+                sync_job_id = job.job_id
+            except Exception:
+                sync_job_id = None
+        note = read_note_by_identity(settings, str(result["path"]))
+        return {**note_masker(str(note["content"]))(result), "sync_job_id": sync_job_id}
 
     @mcp.tool(
         annotations=ToolAnnotations(
@@ -639,8 +729,9 @@ def create_server(settings: Settings | None = None) -> FastMCP:
 
         The result field `mode` gives the applied mode. A replace without a
         current expected_sha256 writes nothing and returns `applied: false`
-        with `current_slice_content` and `current_slice_sha256`. Retry with
-        that digest. A replace saves the old text in the note history.
+        with `current_slice_content` and `current_slice_sha256`. Read the
+        current text first, then decide whether to write. Every update saves
+        the old text in the note history.
         """
         from .slices import remember_slice
 
@@ -664,7 +755,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 sync_job_id = job.job_id
             except Exception:
                 sync_job_id = None
-        note = _read_note(settings, str(result["path"]))
+        note = read_note_by_identity(settings, str(result["path"]))
         return {**note_masker(str(note["content"]))(result), "sync_job_id": sync_job_id}
 
     @mcp.tool(
@@ -729,6 +820,18 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                 description="Optional slice identifier inside the target memory.",
             ),
         ] = None,
+        content_sha256: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=128,
+                description=(
+                    "Optional digest of the text the agent read (slice_sha256 or "
+                    "doc_sha256 from memory_recall or memory_read). When the note "
+                    "changed since that read, the mark is stored for the read text."
+                ),
+            ),
+        ] = None,
         session_id: Annotated[
             str | None,
             Field(
@@ -745,7 +848,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         ] = None,
     ) -> dict[str, Any]:
         """Record immediate validation or correction feedback for a memory."""
-        from .feedback import record_feedback
+        from .feedback import record_feedback, resolve_digest_for_feedback
 
         def _record_one(
             *,
@@ -754,6 +857,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             item_reason: str | None,
             item_evidence_uri: str | None,
             item_slice_id: str | None,
+            item_content_sha256: str | None,
             item_session_id: str | None,
         ) -> dict[str, Any]:
             if not item_memory_id or not item_signal:
@@ -784,28 +888,53 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             else:
                 evidence_text = item_evidence_uri or item_reason
             # An unknown memory ID raises here, before the server records it.
-            target = _read_note(settings, str(item_memory_id))
+            target = read_note_by_identity(settings, str(item_memory_id))
             contents = [str(target["content"])]
-            if item_slice_id:
-                # An unknown slice raises here. One slice has one stored ID.
-                item_slice_id = str(
-                    read_memory_note(
-                        settings,
-                        memory_id=str(target["memory_id"]),
-                        slice_id=item_slice_id,
-                    )["slice_id"]
+            resolved_hash: str | None = None
+            is_current_text = True
+            if item_content_sha256:
+                resolved_hash, is_current_text, item_slice_id = resolve_digest_for_feedback(
+                    settings,
+                    target_id=str(target["memory_id"]),
+                    slice_id=item_slice_id,
+                    digest=str(item_content_sha256),
                 )
+            elif item_slice_id:
+                # An unknown slice raises here. One slice has one stored ID.
+                part = read_memory_note(
+                    settings,
+                    memory_id=str(target["memory_id"]),
+                    slice_id=item_slice_id,
+                )
+                # In a note with sections, the preface ID opens the complete note.
+                part = part if "slice_id" in part else part.get("preface")
+                if part is None:
+                    raise ValueError(
+                        f"The note {target['memory_id']!r} has no text above its first section."
+                    )
+                item_slice_id = str(part["slice_id"])
             rollup = record_feedback(
                 settings,
                 target_id=str(target["memory_id"]),
                 outcome=str(item_signal),
                 slice_id=item_slice_id,
+                content_hash=resolved_hash,
                 evidence=evidence_text,
                 reason=item_reason,
                 session_id=item_session_id,
                 actor="agent",
             )
-            return note_masker(*contents)(asdict(rollup))
+            out_dict = asdict(rollup)
+            out_dict.pop("hash_states", None)
+            if item_content_sha256 and not is_current_text:
+                out_dict["applied_to_current_text"] = False
+                out_dict["recorded_content_hash"] = resolved_hash
+                out_dict["note"] = (
+                    "The target text changed after the digest you read. "
+                    "This feedback was stored for the earlier text you read, "
+                    "not the current text."
+                )
+            return note_masker(*contents)(out_dict)
 
         if items is not None:
             if not items:
@@ -821,6 +950,9 @@ def create_server(settings: Settings | None = None) -> FastMCP:
                         if "evidence_uri" in entry
                         else entry.get("evidence"),
                         item_slice_id=entry.get("slice_id"),
+                        item_content_sha256=entry.get("content_sha256")
+                        or entry.get("slice_sha256")
+                        or entry.get("sha256"),
                         item_session_id=entry.get("session_id", session_id),
                     )
                 except (ValueError, LookupError, FileNotFoundError) as exc:
@@ -838,6 +970,7 @@ def create_server(settings: Settings | None = None) -> FastMCP:
             item_reason=reason,
             item_evidence_uri=evidence_uri,
             item_slice_id=slice_id,
+            item_content_sha256=content_sha256,
             item_session_id=session_id,
         )
 

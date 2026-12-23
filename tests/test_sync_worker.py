@@ -145,7 +145,7 @@ def test_real_subprocess_publishes_isolated_generation(benchmark_settings, tmp_p
         current = sync_worker.sync_job_status(settings, job.job_id)
         if current.state in ("completed", "failed"):
             break
-        time.sleep(0.2)
+        time.sleep(0.02)
     else:
         pytest.fail("The isolated sync worker did not report a result within 45 seconds")
     assert current.state == "completed", current.error

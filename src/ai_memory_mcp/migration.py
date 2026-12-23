@@ -3,10 +3,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
-import time
 from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -14,8 +12,16 @@ from typing import Any
 import yaml
 
 from .audit import file_lock
+from .capture import _replace_file, capture_lock
 from .collections import create_collection
 from .intake import inspect_vault
+from .note_store import (
+    archive_note,
+    atomic_write_bytes,
+    move_file,
+    note_digest,
+    write_note_locked,
+)
 from .vault import initialize_vault
 from .wikilinks import normalized_link_target
 
@@ -70,19 +76,6 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     _replace_file(temporary, path)
 
 
-def _replace_file(source: Path, target: Path) -> None:
-    for attempt in range(12):
-        try:
-            os.replace(source, target)
-            return
-        except PermissionError:
-            if attempt == 11:
-                raise
-            # OneDrive and virus scanners can hold a file after close. Retry
-            # the same atomic publication without changing migration state.
-            time.sleep(min(0.05 * (2**attempt), 1.0))
-
-
 def _safe_relative_path(root: Path, value: str) -> tuple[str, Path]:
     relative = PurePosixPath(value.replace("\\", "/"))
     if relative.is_absolute() or not relative.parts:
@@ -106,6 +99,23 @@ def _safe_run_path(run_dir: Path, value: str) -> Path:
     if not target.is_relative_to(run_dir.resolve()):
         raise ValueError("The migration state path escapes the migration run.")
     return target
+
+
+def _write_file_locked(root: Path, name: str, data: bytes) -> None:
+    """Write one vault file. A note goes through the step that keeps its history."""
+    _, target = _safe_relative_path(root, name)
+    current = target.read_bytes() if target.is_file() else None
+    if target.suffix.casefold() != ".md":
+        atomic_write_bytes(target, data, current)
+        return
+    write_note_locked(
+        root,
+        relative_path=name,
+        new_bytes=data,
+        expected_sha256=note_digest(current) if current is not None else None,
+        action="migration",
+        validate=False,
+    )
 
 
 def _quality_summary(root: Path) -> dict[str, Any]:
@@ -321,7 +331,7 @@ def record_migration_move(
     if source_name == destination_name:
         raise ValueError("The migration move needs two different paths.")
     run_dir = _run_dir(root, migration_id)
-    with file_lock(run_dir / "migration.lock", 30.0):
+    with file_lock(run_dir / "migration.lock", 30.0), capture_lock(root):
         manifest_path, manifest = _manual_manifest(root, migration_id)
         _require_active(manifest)
         operation = next(
@@ -360,8 +370,7 @@ def record_migration_move(
         if source_path.is_file() and not destination_path.exists():
             if _sha256(source_path) != operation["before_sha256"]:
                 raise ValueError("The migration source changed before movement.")
-            destination_path.parent.mkdir(parents=True, exist_ok=True)
-            source_path.replace(destination_path)
+            move_file(source_path, destination_path, source_path.read_bytes())
         elif not source_path.exists() and destination_path.is_file():
             if _sha256(destination_path) != operation["before_sha256"]:
                 raise ValueError("The interrupted migration destination changed.")
@@ -681,44 +690,40 @@ def apply_migration(root: Path, *, migration_id: str) -> dict[str, Any]:
                         f"The completed migration destination changed: {destination_name}"
                     )
                 continue
-            if source.is_file() and not destination.exists():
-                if _sha256(source) != operation["before_sha256"]:
+            with capture_lock(root):
+                if source.is_file() and not destination.exists():
+                    if _sha256(source) != operation["before_sha256"]:
+                        raise ValueError(
+                            f"The migration source changed after backup: {source_name}"
+                        )
+                    move_file(source, destination, source.read_bytes())
+                elif source.exists() or not destination.is_file():
                     raise ValueError(
-                        f"The migration source changed after backup: {source_name}"
+                        f"The interrupted migration has an unexpected state: {source_name}"
                     )
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                source.replace(destination)
-            elif source.exists() or not destination.is_file():
-                raise ValueError(
-                    f"The interrupted migration has an unexpected state: {source_name}"
-                )
 
-            updates = operation.get("metadata_updates")
-            raw = destination.read_text(encoding="utf-8-sig")
-            original = _safe_run_path(
-                run_dir, str(operation["backup"])
-            ).read_text(
-                encoding="utf-8-sig"
-            )
-            expected = (
-                _update_frontmatter(original, updates)
-                if isinstance(updates, dict) and updates
-                else original
-            )
-            if raw not in {original, expected}:
-                raise ValueError(
-                    f"The interrupted migration destination changed: {destination_name}"
+                updates = operation.get("metadata_updates")
+                raw = destination.read_text(encoding="utf-8-sig")
+                original = _safe_run_path(
+                    run_dir, str(operation["backup"])
+                ).read_text(
+                    encoding="utf-8-sig"
                 )
-            if raw != expected:
-                destination.write_text(
-                    expected,
-                    encoding="utf-8",
-                    newline="\n",
+                expected = (
+                    _update_frontmatter(original, updates)
+                    if isinstance(updates, dict) and updates
+                    else original
                 )
-            operation["after_sha256"] = _sha256(destination)
-            operation["status"] = "completed"
-            operation["completed_at"] = datetime.now(timezone.utc).isoformat()
-            _write_json(manifest_path, manifest)
+                if raw not in {original, expected}:
+                    raise ValueError(
+                        f"The interrupted migration destination changed: {destination_name}"
+                    )
+                if raw != expected:
+                    _write_file_locked(root, destination_name, expected.encode("utf-8"))
+                operation["after_sha256"] = _sha256(destination)
+                operation["status"] = "completed"
+                operation["completed_at"] = datetime.now(timezone.utc).isoformat()
+                _write_json(manifest_path, manifest)
 
         manifest["vault_initialization"] = initialize_vault(root)
         for name, record_type in plan.get("collections", {}).items():
@@ -731,41 +736,42 @@ def apply_migration(root: Path, *, migration_id: str) -> dict[str, Any]:
                 if any(part.startswith(".") for part in relative.parts):
                     continue
                 name = relative.as_posix()
-                raw = path.read_text(encoding="utf-8-sig")
-                changed = _rewrite_links(raw, mapping)
-                item = links_by_path.get(name)
-                if item is not None and item.get("status") == "completed":
-                    if _sha256(path) != item.get("after_sha256"):
+                with capture_lock(root):
+                    raw = path.read_text(encoding="utf-8-sig")
+                    changed = _rewrite_links(raw, mapping)
+                    item = links_by_path.get(name)
+                    if item is not None and item.get("status") == "completed":
+                        if _sha256(path) != item.get("after_sha256"):
+                            raise ValueError(
+                                f"A completed migrated link file changed: {name}"
+                            )
+                        continue
+                    if changed == raw and item is None:
+                        continue
+                    if item is None:
+                        item = {
+                            "path": name,
+                            "status": "prepared",
+                            "backup": _backup_file(root, run_dir, name),
+                            "before_sha256": _sha256(path),
+                            "prepared_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                        manifest["modified_links"].append(item)
+                        links_by_path[name] = item
+                        _write_json(manifest_path, manifest)
+                    backup = _safe_run_path(run_dir, str(item["backup"]))
+                    original = backup.read_text(encoding="utf-8-sig")
+                    expected = _rewrite_links(original, mapping)
+                    if raw not in {original, expected}:
                         raise ValueError(
-                            f"A completed migrated link file changed: {name}"
+                            f"The interrupted migrated link file changed: {name}"
                         )
-                    continue
-                if changed == raw and item is None:
-                    continue
-                if item is None:
-                    item = {
-                        "path": name,
-                        "status": "prepared",
-                        "backup": _backup_file(root, run_dir, name),
-                        "before_sha256": _sha256(path),
-                        "prepared_at": datetime.now(timezone.utc).isoformat(),
-                    }
-                    manifest["modified_links"].append(item)
-                    links_by_path[name] = item
+                    if raw != expected:
+                        _write_file_locked(root, name, expected.encode("utf-8"))
+                    item["after_sha256"] = _sha256(path)
+                    item["status"] = "completed"
+                    item["completed_at"] = datetime.now(timezone.utc).isoformat()
                     _write_json(manifest_path, manifest)
-                backup = _safe_run_path(run_dir, str(item["backup"]))
-                original = backup.read_text(encoding="utf-8-sig")
-                expected = _rewrite_links(original, mapping)
-                if raw not in {original, expected}:
-                    raise ValueError(
-                        f"The interrupted migrated link file changed: {name}"
-                    )
-                if raw != expected:
-                    path.write_text(expected, encoding="utf-8", newline="\n")
-                item["after_sha256"] = _sha256(path)
-                item["status"] = "completed"
-                item["completed_at"] = datetime.now(timezone.utc).isoformat()
-                _write_json(manifest_path, manifest)
 
         for operation in manifest["operations"]:
             _, destination = _safe_relative_path(
@@ -850,7 +856,7 @@ def _rollback_legacy_migration(root: Path, *, migration_id: str) -> dict[str, An
     root = root.resolve()
     run_dir = _run_dir(root, migration_id)
     manifest_path = run_dir / "manifest.json"
-    with file_lock(run_dir / "migration.lock", 30.0):
+    with file_lock(run_dir / "migration.lock", 30.0), capture_lock(root):
         manifest = _read_json(manifest_path)
         if Path(str(manifest.get("root", ""))).resolve() != root:
             raise ValueError("The migration belongs to a different vault.")
@@ -932,16 +938,14 @@ def _rollback_legacy_migration(root: Path, *, migration_id: str) -> dict[str, An
         manifest["status"] = "rolling-back"
         _write_json(manifest_path, manifest)
         for item, target, backup in link_states:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(backup, target)
+            _write_file_locked(root, str(item["path"]), backup.read_bytes())
             item["rollback_status"] = "completed"
             _write_json(manifest_path, manifest)
         for operation, source, destination, backup in operation_states:
             if destination.exists():
-                source.parent.mkdir(parents=True, exist_ok=True)
-                destination.replace(source)
+                move_file(destination, source, destination.read_bytes())
             if backup is not None:
-                shutil.copy2(backup, source)
+                _write_file_locked(root, str(operation["source"]), backup.read_bytes())
             operation["rollback_status"] = "completed"
             _write_json(manifest_path, manifest)
         manifest["status"] = "rolled-back"
@@ -1038,7 +1042,7 @@ def verify_migration(root: Path, *, migration_id: str) -> dict[str, Any]:
 def _rollback_manual_migration(root: Path, *, migration_id: str) -> dict[str, Any]:
     root = root.resolve()
     run_dir = _run_dir(root, migration_id)
-    with file_lock(run_dir / "migration.lock", 30.0):
+    with file_lock(run_dir / "migration.lock", 30.0), capture_lock(root):
         manifest_path, manifest = _manual_manifest(root, migration_id)
         if manifest.get("status") == "rolled-back":
             return manifest
@@ -1075,8 +1079,7 @@ def _rollback_manual_migration(root: Path, *, migration_id: str) -> dict[str, An
                         str(operation["path"]),
                         target,
                     )
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(backup, target)
+                _write_file_locked(root, str(operation["path"]), backup.read_bytes())
             elif kind == "create":
                 _, target = _safe_relative_path(root, str(operation["path"]))
                 if target.exists():
@@ -1094,10 +1097,13 @@ def _rollback_manual_migration(root: Path, *, migration_id: str) -> dict[str, An
                         / str(operation["id"])
                         / str(operation["path"])
                     )
-                    archive.parent.mkdir(parents=True, exist_ok=True)
                     # Repository policy forbids destructive rollback. Keep a
                     # created file under the migration run instead of deleting it.
-                    target.replace(archive)
+                    data = target.read_bytes()
+                    if target.suffix.casefold() == ".md":
+                        archive_note(root, str(operation["path"]), archive, data, action="migration")
+                    else:
+                        move_file(target, archive, data)
                     operation["rollback_archive"] = archive.relative_to(
                         run_dir
                     ).as_posix()
@@ -1125,15 +1131,14 @@ def _rollback_manual_migration(root: Path, *, migration_id: str) -> dict[str, An
                             str(operation["destination"]),
                             destination,
                         )
-                    source.parent.mkdir(parents=True, exist_ok=True)
-                    destination.replace(source)
+                    move_file(destination, source, destination.read_bytes())
                 else:
                     raise ValueError(
                         f"The moved file is missing: {operation['destination']}"
                     )
                 # A destination can change after movement. Preserve that state,
                 # then restore the exact source bytes recorded before the move.
-                shutil.copy2(backup, source)
+                _write_file_locked(root, str(operation["source"]), backup.read_bytes())
             else:
                 raise ValueError(f"Unsupported operation kind: {kind}")
             operation["rollback_status"] = "completed"

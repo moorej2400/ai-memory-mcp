@@ -58,7 +58,14 @@ def _make_settings(tmp_path: Path) -> Settings:
     return settings
 
 
-def _worker_reconcile(vault_str: str, state_str: str, barrier_path_str: str, out_q: mp.Queue) -> None:
+def _worker_reconcile(
+    vault_str: str,
+    state_str: str,
+    ready_dir_str: str,
+    barrier_path_str: str,
+    worker_idx: int,
+    out_q: mp.Queue,
+) -> None:
     settings = Settings(
         memory_root=Path(vault_str),
         graph_path=Path(state_str) / "graph.json",
@@ -77,6 +84,7 @@ def _worker_reconcile(vault_str: str, state_str: str, barrier_path_str: str, out
 
     MemoryIndex.canonical_stale = counted_stale
     # Wait until the parent releases all workers together.
+    (Path(ready_dir_str) / f"ready-{worker_idx}").write_text("1", encoding="utf-8")
     barrier = Path(barrier_path_str)
     while not barrier.exists():
         time.sleep(0.01)
@@ -93,18 +101,22 @@ def test_shared_reconciliation_coalesces_across_eight_processes(tmp_path: Path) 
     for marker in settings.state_dir.glob("markdown-freshness*.json"):
         marker.unlink()
 
+    ready_dir = tmp_path / "ready"
+    ready_dir.mkdir()
     barrier = tmp_path / "go"
     q: mp.Queue = mp.Queue()
     procs = [
         mp.Process(
             target=_worker_reconcile,
-            args=(str(settings.memory_root), str(settings.state_dir), str(barrier), q),
+            args=(str(settings.memory_root), str(settings.state_dir), str(ready_dir), str(barrier), idx, q),
         )
-        for _ in range(8)
+        for idx in range(8)
     ]
     for p in procs:
         p.start()
-    time.sleep(0.15)
+    deadline = time.monotonic() + 10.0
+    while len(list(ready_dir.iterdir())) < 8 and time.monotonic() < deadline:
+        time.sleep(0.005)
     barrier.write_text("go", encoding="utf-8")
     for p in procs:
         p.join(timeout=15)
@@ -170,6 +182,7 @@ def test_marker_config_hash_invalidates_across_sources_and_hidden_paths(tmp_path
         assert res is not None and res["stale"] is True
 
 
+@pytest.mark.quiet
 def test_memory_recall_does_not_block_on_reconciliation_or_marker_errors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

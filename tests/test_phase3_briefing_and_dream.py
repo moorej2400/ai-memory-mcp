@@ -306,7 +306,9 @@ def test_run_dream_marks_empty_artifacts_without_creating_empty_notes(
 
 def test_rollback_dream_restores_modified_and_demoted_files(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
-    original_memory_md = "# Memory Index\n\nOriginal manual index content.\n"
+    original_memory_md = (
+        "---\nmemory_id: mem-briefing-global\n---\n\n# Memory Index\n\nEarlier index content.\n"
+    )
     (settings.memory_root / "MEMORY.md").write_text(
         original_memory_md, encoding="utf-8"
     )

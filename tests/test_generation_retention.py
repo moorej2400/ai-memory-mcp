@@ -104,6 +104,13 @@ def _simulate_retention(publish_times: list[float], *, latest_count: int = 2) ->
     return kept, max_kept
 
 
+def _file_contains(path: Path, text: str) -> bool:
+    try:
+        return path.is_file() and text.encode() in path.read_bytes()
+    except FileNotFoundError:  # A background step removed a lease or a temporary file.
+        return False
+
+
 # --------------------------------------------------------------------------
 # Simulated-clock tests for the tiered window retention rule.
 
@@ -356,7 +363,7 @@ def test_redaction_excludes_pre_redaction_generations_at_any_age(tmp_path: Path)
     leaks = [
         str(p.relative_to(settings.state_dir))
         for p in settings.state_dir.rglob("*")
-        if p.is_file() and secret.encode() in p.read_bytes()
+        if _file_contains(p, secret)
     ]
     assert leaks == []
 
@@ -453,7 +460,7 @@ def test_stale_compaction_segment_is_deleted_after_redaction(tmp_path: Path) -> 
     leaks = [
         str(p.relative_to(settings.state_dir))
         for p in settings.state_dir.rglob("*")
-        if p.is_file() and secret.encode() in p.read_bytes()
+        if _file_contains(p, secret)
     ]
     assert leaks == []
 

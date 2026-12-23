@@ -145,6 +145,7 @@ def test_the_structured_output_is_flat(benchmark_settings):
     assert "_execution_state" not in output
 
 
+@pytest.mark.quiet
 @pytest.mark.parametrize("cancel", [False, True])
 def test_production_pool_supervises_a_blocked_large_request_write(benchmark_settings, cancel):
     settings = replace(benchmark_settings, recall_worker_count=1)
@@ -195,6 +196,7 @@ def test_recall_does_not_queue_behind_the_default_async_executor(benchmark_setti
         _close_pools()
 
 
+@pytest.mark.quiet
 @pytest.mark.parametrize("cancel", [False, True])
 def test_production_pool_stop_releases_the_sqlite_snapshot_and_lease(benchmark_settings, cancel):
     assert MemoryService(benchmark_settings).sync().ok
@@ -288,6 +290,7 @@ def test_server_background_reconciliation_detects_edits(benchmark_settings, tmp_
     asyncio.run(run())
 
 
+@pytest.mark.quiet
 def test_audit_process_lock_obeys_the_timeout_budget(benchmark_settings):
     from ai_memory_mcp.audit import _PROCESS_LOCK, append_event
     settings = replace(benchmark_settings, audit_lock_timeout_seconds=.05)

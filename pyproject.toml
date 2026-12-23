@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3,<9", "psutil>=7,<8"]
+dev = ["pytest>=8.3,<9", "pytest-xdist>=3.6,<4", "psutil>=7,<8"]
 
 [project.urls]
 Documentation = "docs/architecture.md"
@@ -47,3 +47,6 @@ addopts = "-q"
 testpaths = ["tests"]
 # The pytest defaults and the archive, whose tests import removed code.
 norecursedirs = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "archive"]
+markers = [
+    "quiet: tests that assert wall-clock limits sensitive to parallel CPU load",
+]

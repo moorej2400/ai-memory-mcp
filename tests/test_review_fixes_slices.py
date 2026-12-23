@@ -149,24 +149,26 @@ def test_replace_archives_old_text_in_non_indexed_history(tmp_path: Path) -> Non
         expected_sha256=probe["current_slice_sha256"],
     )
     assert first["applied"] is True
-    history = settings.memory_root / ".history" / "mem-queue.md"
-    assert first["history_path"] == ".history/mem-queue.md"
-    text = history.read_text(encoding="utf-8")
-    assert "Queue depth limit is 100." in text
-    assert probe["current_slice_sha256"] in text
-    assert first["slice_id"] in text
+    assert first["history_path"].startswith(".history/mem-queue--")
+    first_snap = settings.memory_root / first["history_path"]
+    assert first_snap.is_file()
+    assert "Queue depth limit is 100." in first_snap.read_text(encoding="utf-8")
+    history_dir = first_snap.parent
+    log_before = (history_dir / "history.jsonl").read_text(encoding="utf-8")
+    assert first["slice_id"] in log_before
 
     probe2 = read_memory_note(settings, path="Notes/Queue.md", slice_id=first["slice_id"])
-    remember_slice(
+    second = remember_slice(
         settings,
         topic="Queue",
         claim="Queue depth limit is 300.",
         mode="replace",
         expected_sha256=probe2["slice_sha256"],
     )
-    text2 = history.read_text(encoding="utf-8")
-    assert text2.startswith(text)  # append-only
-    assert "Queue depth limit is 200." in text2
+    log_after = (history_dir / "history.jsonl").read_text(encoding="utf-8")
+    assert log_after.startswith(log_before)  # append-only log
+    second_snap = settings.memory_root / second["history_path"]
+    assert "Queue depth limit is 200." in second_snap.read_text(encoding="utf-8")
 
     # The indexer never reads the history directory.
     build_index(settings, force=True)

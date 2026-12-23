@@ -15,9 +15,9 @@ except AttributeError:  # pragma: no cover - PyYAML built without LibYAML
     _YAML_C_LOADER = None
 
 from .constants import CHUNK_OVERLAP_CHARS
-from .frontmatter import split_frontmatter
+from .frontmatter import plain_lines, split_frontmatter, split_lines
 from .masking import mask_secrets_in_text as mask_secrets_in_text
-from .models import MemoryChunk, MemoryDocument
+from .models import MemoryChunk, MemoryDocument, SearchHit
 from .wikilinks import related_values
 
 TOKEN_RE = re.compile(r"[^\W_](?:[^\W_]|[_.:/#@+-])*", re.UNICODE)
@@ -52,6 +52,66 @@ def tokenize(value: str) -> list[str]:
         for match in TOKEN_RE.finditer(value)
         if (normalized := normalize_token(match.group(0)))
     ]
+
+
+STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "be",
+    "do",
+    "does",
+    "for",
+    "how",
+    "in",
+    "is",
+    "of",
+    "on",
+    "the",
+    "to",
+    "what",
+    "when",
+    "which",
+    "why",
+    "with",
+}
+# Contraction fragments and question words carry no topic.
+_COVERAGE_STOPWORDS = frozenset(
+    {
+        "a", "about", "after", "all", "an", "and", "any", "are", "as", "at",
+        "be", "been", "but", "by", "can", "could", "d", "did", "didn", "do",
+        "does", "doesn", "don", "for", "from", "get", "had", "has", "have",
+        "how", "i", "if", "in", "into", "is", "isn", "it", "its", "ll", "m",
+        "me", "my", "no", "not", "of", "on", "or", "our", "out", "re", "s",
+        "should", "so", "t", "that", "the", "their", "them", "then", "there",
+        "these", "they", "this", "to", "up", "us", "ve", "was", "wasn", "we",
+        "were", "what", "when", "where", "which", "who", "whom", "whose", "why",
+        "will", "with", "would", "you", "your",
+    }
+)
+
+
+def _coverage_terms(query: str) -> set[str]:
+    """Return the topic terms of a query for raw and distilled coverage."""
+    tokens = set(tokenize(query))
+    terms = tokens - _COVERAGE_STOPWORDS - STOPWORDS
+    return terms or (tokens - STOPWORDS) or tokens
+
+
+def _query_coverage(query_terms: set[str], hit: SearchHit) -> float:
+    """Share of query terms in a hit. Raw and distilled hits use the same fields."""
+    if not query_terms:
+        return 0.0
+    # Path and memory_id are one token each, so their parts count as words.
+    identity = re.sub(r"[/\\._:-]+", " ", f"{hit.memory_id} {hit.path}")
+    text_terms = set(
+        tokenize(
+            f"{hit.memory_id} {hit.path} {identity} {hit.title} {hit.heading} "
+            f"{hit.text} {hit.author_name or ''}"
+        )
+    )
+    return len(query_terms & text_terms) / len(query_terms)
 
 
 def _quoted_term(term: str) -> str:
@@ -317,19 +377,42 @@ _ACTIVE_STATUSES = frozenset(
         "wip",
     }
 )
+ALLOWED_STATUS_LIST = ", ".join(sorted(CANONICAL_STATUSES))
+
+
+def normalize_status_checked(value: Any) -> tuple[str, bool]:
+    """Normalize a status value and report whether it was recognized.
+
+    Recognizes canonical statuses and known synonyms regardless of letter case
+    or ``-`` vs ``_`` separators. An unknown non-empty status maps to
+    ``needs-review`` with ``known=False`` so external typos are never silently
+    treated as active.
+    """
+    raw = str(value or "").strip().casefold()
+    if not raw:
+        return "active", True
+    dashed = re.sub(r"[\s_]+", "-", raw)
+    underscored = dashed.replace("-", "_")
+    for candidate in (raw, dashed, underscored):
+        if candidate in _ARCHIVED_STATUSES:
+            return "archived", True
+        if candidate in _SUPERSEDED_STATUSES:
+            return "superseded", True
+        if candidate in _NEEDS_REVIEW_STATUSES:
+            return "needs-review", True
+        if candidate in _ACTIVE_STATUSES:
+            return "active", True
+    return "needs-review", False
+
+
+def is_allowed_write_status(value: Any) -> bool:
+    """Return True when ``value`` is valid on a tool write."""
+    raw = str(value or "").strip()
+    return bool(raw) and normalize_status_checked(raw)[1]
 
 
 def _normalize_status(value: Any) -> str:
-    raw = str(value or "").strip().casefold()
-    if raw in _ARCHIVED_STATUSES:
-        return "archived"
-    if raw in _SUPERSEDED_STATUSES:
-        return "superseded"
-    if raw in _NEEDS_REVIEW_STATUSES:
-        return "needs-review"
-    if raw in _ACTIVE_STATUSES:
-        return "active"
-    return "active"
+    return normalize_status_checked(value)[0]
 
 
 def _as_strings(value: Any) -> list[str]:
@@ -371,19 +454,38 @@ def _frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     return metadata, body
 
 
+def note_title(metadata: dict[str, Any], body: str, path: Path) -> str:
+    h1 = re.search(r"^#\s+(.+?)\s*$", body, re.MULTILINE)
+    return str(metadata.get("title") or (h1.group(1) if h1 else path.stem)).strip()
+
+
+def read_note_header(path: Path) -> tuple[str, str, list[str], str] | None:
+    """Read ``(memory_id, title, aliases, status)`` from a Markdown file."""
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+        metadata, body = _frontmatter(raw)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return (
+        str(metadata.get("memory_id") or ""),
+        note_title(metadata, body, path),
+        [a.strip() for a in _as_strings(metadata.get("aliases")) if a.strip()],
+        _normalize_status(metadata.get("status")),
+    )
+
+
 def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDocument:
     raw = path.read_text(encoding="utf-8-sig")
     metadata, body = _frontmatter(raw)
     # `body` is a suffix of `raw`. Count the file lines before it so slice
     # spans can report real 1-based file line numbers.
     body_prefix = raw[: len(raw) - len(body)]
-    body_line_offset = len(body_prefix.splitlines())
+    body_line_offset = len(split_lines(body_prefix))
     if body_prefix and not body_prefix.endswith(("\n", "\r")):
         body_line_offset -= 1
     relative = path.relative_to(root).as_posix()
     source_path = f"{source_id}/{relative}"
-    h1 = re.search(r"^#\s+(.+?)\s*$", body, re.MULTILINE)
-    title = str(metadata.get("title") or (h1.group(1) if h1 else path.stem))
+    title = note_title(metadata, body, path)
     primary = metadata.get("primary_scope") or {}
     if not isinstance(primary, dict):
         primary = {}
@@ -402,7 +504,13 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
         for value in (item.strip(), *query_identifiers(item))
         if value
     ]
-    status = _normalize_status(metadata.get("status"))
+    raw_status = metadata.get("status")
+    status, status_known = normalize_status_checked(raw_status)
+    status_warnings: list[str] = []
+    if not status_known:
+        status_warnings.append(
+            f"Unknown status {str(raw_status).strip()!r} in frontmatter; indexed as 'needs-review'."
+        )
     if status in {"archived", "superseded"}:
         eligible_body = body
     else:
@@ -462,6 +570,7 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
         collection=str(metadata.get("collection") or ""),
         scope_kind=scope_kind,
         scope_id=scope_id,
+        created=str(metadata.get("created") or ""),
         updated=str(metadata.get("updated") or ""),
         review_after=str(metadata.get("review_after") or ""),
         related=related,
@@ -476,10 +585,101 @@ def parse_document(path: Path, root: Path, source_id: str = "core") -> MemoryDoc
         superseded_by=superseded_by,
         body_line_offset=body_line_offset,
         declared_identifiers=list(dict.fromkeys(declared_identifiers)),
+        status_warnings=status_warnings,
     )
 
 
-FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+# Matches fences at top level (0-3 leading spaces) or nested inside list items.
+_LIST_FENCE_RE = re.compile(r"^[ \t]{0,3}(?:(?:[-+*]|\d+[.)])[ \t]+)+(?:[ \t]*)(`{3,}|~{3,})(.*)$")
+_INDENT_IN_LIST_FENCE_RE = re.compile(r"^[ \t]+(`{3,}|~{3,})(.*)$")
+_LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-+*]|\d+[.)])[ \t]+")
+_CLOSE_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+_H2_HEADING_RE = re.compile(r"^##\s+")
+
+
+def iter_fence_lines(
+    lines: list[str],
+    *,
+    state: list[str | None] | None = None,
+):
+    """Yield ``(line, in_fence)`` for each line, tracking fenced code blocks.
+
+    Top-level fences allow 0-3 leading spaces. Inside a list item, indented
+    fences are recognized and end on any non-blank line dedented past the item.
+    When ``state`` is given, ``state[:] = [unclosed_marker]`` is set on exit.
+    """
+    in_fence_char: str | None = None
+    in_fence_len = 0
+    list_content_col: int | None = None
+    fence_list_col: int | None = None
+    next_close: list[tuple[int, int]] = []
+    next_tildes = next_ticks = 0
+    for line in reversed(lines):
+        if _H2_HEADING_RE.match(line):
+            next_ticks = next_tildes = 0
+        elif (cm := _CLOSE_FENCE_RE.match(line)) is not None:
+            marker = cm.group(1)
+            if marker[0] == "`":
+                next_ticks = max(next_ticks, len(marker))
+            else:
+                next_tildes = max(next_tildes, len(marker))
+        next_close.append((next_ticks, next_tildes))
+    next_close.reverse()
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip(" \t")
+        indent = len(line[: len(line) - len(stripped)].expandtabs(4))
+        if in_fence_char is not None and fence_list_col is not None and stripped and indent < fence_list_col:
+            # End an open list fence on dedent only when no matching closing
+            # fence follows before the next `## ` heading or end of text.
+            max_close = next_close[idx][0 if in_fence_char == "`" else 1]
+            if max_close < in_fence_len:
+                in_fence_char = fence_list_col = None
+                in_fence_len = 0
+        if in_fence_char is None:
+            if not stripped:
+                yield line, False
+                continue
+            if (list_item := _LIST_ITEM_RE.match(line)) is not None:
+                list_content_col = len(line[: list_item.end()].expandtabs(4))
+            elif list_content_col is not None and indent < list_content_col:
+                list_content_col = None
+            in_item = list_content_col is not None and indent >= list_content_col
+            match = (
+                _LIST_FENCE_RE.match(line)
+                or FENCE_RE.match(line)
+                or (_INDENT_IN_LIST_FENCE_RE.match(line) if in_item else None)
+            )
+            if match is not None:
+                marker, trailing = match.group(1), match.group(2)
+                if not (marker[0] == "`" and "`" in trailing):
+                    in_fence_char = marker[0]
+                    in_fence_len = len(marker)
+                    fence_list_col = list_content_col if (in_item or _LIST_FENCE_RE.match(line)) else None
+                    yield line, True
+                    continue
+            yield line, False
+        else:
+            match = (
+                FENCE_RE.match(line)
+                or (_INDENT_IN_LIST_FENCE_RE.match(line) if fence_list_col is not None else None)
+            )
+            if match is not None:
+                marker, trailing = match.group(1), match.group(2)
+                if marker[0] == in_fence_char and len(marker) >= in_fence_len and trailing.strip() == "":
+                    in_fence_char = fence_list_col = None
+                    in_fence_len = 0
+            yield line, True
+    if state is not None:
+        state[:] = [(in_fence_char * in_fence_len) if in_fence_char is not None else None]
+
+
+def unclosed_fence_marker(text: str) -> str | None:
+    """Return the opening fence marker if ``text`` ends inside an unclosed fence."""
+    state: list[str | None] = [None]
+    for _ in iter_fence_lines(plain_lines(text), state=state):
+        pass
+    return state[0]
 
 
 def deduplicate_leading_heading(text: str) -> str:
@@ -488,48 +688,6 @@ def deduplicate_leading_heading(text: str) -> str:
     if len(lines) >= 2 and lines[0].strip().startswith("#") and lines[0].strip() == lines[1].strip():
         return "\n".join([lines[0], *lines[2:]])
     return text
-
-
-def split_sections(body: str) -> list[tuple[str, str]]:
-    """Split Markdown into (heading, content) sections while ignoring fenced code blocks."""
-    lines = body.splitlines(keepends=True)
-    heading_spans: list[tuple[int, int, str]] = []
-    offset = 0
-    in_fence_char: str | None = None
-    in_fence_len = 0
-
-    for line in lines:
-        line_len = len(line)
-        stripped_line = line.rstrip("\r\n")
-        fence_match = FENCE_RE.match(stripped_line)
-        if fence_match is not None:
-            marker = fence_match.group(1)
-            char = marker[0]
-            length = len(marker)
-            if in_fence_char is None:
-                in_fence_char = char
-                in_fence_len = length
-            elif char == in_fence_char and length >= in_fence_len and stripped_line[fence_match.end():].strip() == "":
-                in_fence_char = None
-                in_fence_len = 0
-        elif in_fence_char is None:
-            match = HEADING_RE.match(stripped_line)
-            if match is not None:
-                heading_spans.append((offset, offset + line_len, match.group(2).strip()))
-        offset += line_len
-
-    if not heading_spans:
-        return [("", body.strip())] if body.strip() else []
-    sections: list[tuple[str, str]] = []
-    preface = body[: heading_spans[0][0]].strip()
-    if preface:
-        sections.append(("", preface))
-    for index, (start, end_of_heading, heading_text) in enumerate(heading_spans):
-        end = heading_spans[index + 1][0] if index + 1 < len(heading_spans) else len(body)
-        text = body[end_of_heading:end].strip()
-        if text or heading_text:
-            sections.append((heading_text, text))
-    return sections
 
 
 def semantic_vector(text: str, dimensions: int) -> dict[int, float]:
@@ -600,27 +758,8 @@ def _split_long_block(
 def _strip_slice_comments(text: str, comment_re: re.Pattern[str]) -> str:
     """Remove Obsidian-hidden `%% slice: ... %%` lines outside fenced code blocks."""
     kept: list[str] = []
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    for line in text.splitlines():
-        fence_match = FENCE_RE.match(line)
-        if fence_match is not None:
-            marker = fence_match.group(1)
-            char = marker[0]
-            length = len(marker)
-            if in_fence_char is None:
-                in_fence_char = char
-                in_fence_len = length
-            elif (
-                char == in_fence_char
-                and length >= in_fence_len
-                and line[fence_match.end() :].strip() == ""
-            ):
-                in_fence_char = None
-                in_fence_len = 0
-            kept.append(line)
-            continue
-        if in_fence_char is None and comment_re.match(line):
+    for line, in_fence in iter_fence_lines(plain_lines(text)):
+        if not in_fence and comment_re.match(line):
             continue
         kept.append(line)
     return "\n".join(kept).strip()
@@ -635,10 +774,9 @@ def chunk_document(document: MemoryDocument, provider) -> list[MemoryChunk]:
     comments never leak into FTS, vectors, or snippets.
     """
     from .slices import (
-        PREFACE_SLICE_ANCHOR,
         SLICE_COMMENT_RE,
-        own_preface,
         parse_markdown_slices,
+        preface_slice,
     )
 
     line_offset = document.body_line_offset
@@ -654,38 +792,32 @@ def chunk_document(document: MemoryDocument, provider) -> list[MemoryChunk]:
 
     # Preserve substantive non-H1 preface text before the first H2/H3 heading
     # so document summaries remain searchable without coalescing into section 1.
-    if doc_slices and doc_slices[0].line_start > line_offset + 1:
-        preface_clean = own_preface(document.body, doc_slices, line_offset=line_offset)
-        if preface_clean:
-            preface_sha = content_hash(preface_clean)
-            preface_slice_id = f"{document.memory_id}#{PREFACE_SLICE_ANCHOR}"
-            preface_line_end = doc_slices[0].line_start - 1
-            for piece in _split_long_block(
-                preface_clean, max_chars=TARGET_CHUNK_CHARS
-            ):
-                contextual = "\n".join(
-                    part for part in (document.title, piece) if part
+    preface = preface_slice(
+        document.body, doc_slices, status=document.status, line_offset=line_offset
+    )
+    if preface:
+        for piece in _split_long_block(preface.body, max_chars=TARGET_CHUNK_CHARS):
+            contextual = "\n".join(part for part in (document.title, piece) if part)
+            chunks.append(
+                MemoryChunk(
+                    chunk_id=f"{document.memory_id}:{ordinal}",
+                    memory_id=document.memory_id,
+                    source_id=document.source_id,
+                    path=document.path,
+                    title=document.title,
+                    heading="",
+                    ordinal=ordinal,
+                    text=piece,
+                    vector=provider.embed(contextual),
+                    slice_id=preface.slice_id,
+                    slice_kind=preface.kind,
+                    slice_status=preface.status,
+                    slice_sha256=preface.slice_sha256,
+                    line_start=preface.line_start,
+                    line_end=preface.line_end,
                 )
-                chunks.append(
-                    MemoryChunk(
-                        chunk_id=f"{document.memory_id}:{ordinal}",
-                        memory_id=document.memory_id,
-                        source_id=document.source_id,
-                        path=document.path,
-                        title=document.title,
-                        heading="",
-                        ordinal=ordinal,
-                        text=piece,
-                        vector=provider.embed(contextual),
-                        slice_id=preface_slice_id,
-                        slice_kind="fact",
-                        slice_status=document.status,
-                        slice_sha256=preface_sha,
-                        line_start=line_offset + 1,
-                        line_end=preface_line_end,
-                    )
-                )
-                ordinal += 1
+            )
+            ordinal += 1
 
     for doc_slice in doc_slices:
         clean_body = _strip_slice_comments(doc_slice.body, SLICE_COMMENT_RE)
@@ -720,6 +852,7 @@ def chunk_document(document: MemoryDocument, provider) -> list[MemoryChunk]:
                     slice_sha256=doc_slice.slice_sha256,
                     line_start=doc_slice.line_start,
                     line_end=doc_slice.line_end,
+                    slice_updated=doc_slice.updated or "",
                 )
             )
             ordinal += 1

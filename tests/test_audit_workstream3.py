@@ -131,7 +131,7 @@ def test_schema_v13_short_slices_stay_separate_strip_comments_and_filter_superse
         version = conn.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()["value"]
-        assert int(version) == SCHEMA_VERSION == 19
+        assert int(version) == SCHEMA_VERSION == 21
 
         # Composite PK (memory_id, slice_id) retains BOTH notes with id=shared-custom-id
         shared_rows = conn.execute(
@@ -435,7 +435,7 @@ def test_remember_slice_fences_duplicates_bom_yaml_kind_and_boundary(
     # 2. Punctuation-only topic falls back to safe slug (never Notes/.md)
     punct = remember_slice(settings, topic="???", claim="Fallback topic test.")
     assert punct["created"] is True
-    assert punct["path"] == "Notes/section.md"
+    assert punct["path"].startswith("Notes/section-") and punct["path"].endswith(".md")
 
     # 3. YAML special chars (`: `, quotes, `#`, newlines) and claim starting with `## `
     yaml_res = remember_slice(
@@ -733,9 +733,8 @@ def test_memory_feedback_mcp_evidence_gate_self_citation_rolling_24h_batch_and_s
     assert batch_res["results"][0]["used_episodes"] == 1
     assert batch_res["results"][1]["status"] == "contradicted"
 
-    # 6. Sticky contradicted clears back to confirmed on post-edit validated
-    # First: validating the SAME unedited content hash must NOT clear contradicted
-    still_contra = record_feedback(
+    # 6. A later validated for the same text clears contradicted for that text.
+    cleared_same = record_feedback(
         settings,
         target_id="mem-billing-svc",
         outcome="validated",
@@ -743,7 +742,7 @@ def test_memory_feedback_mcp_evidence_gate_self_citation_rolling_24h_batch_and_s
         session_id="sess-after-1",
         now=t4 + timedelta(days=2),
     )
-    assert still_contra.status == "contradicted"
+    assert cleared_same.status == "confirmed"
 
     # Now edit the note and re-index -> content hash changes -> post-edit validated clears status to confirmed!
     _write_note(

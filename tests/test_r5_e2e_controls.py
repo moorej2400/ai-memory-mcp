@@ -480,23 +480,38 @@ def test_s13_failed_sync_job_fails(
 # 4. Paired positive control: unmodified product passes S01-S13 in quick mode
 # ---------------------------------------------------------------------------
 def test_positive_control_unmodified_product_passes_s01_to_s13_quick(
-    tmp_path: Path,
+    shared_e2e_quick_full: dict[str, Any],
 ) -> None:
     """Unmodified product passes all S01-S13 scenarios cleanly in quick mode."""
-    report = e2e_benchmark.run_e2e_benchmark(
-        embedding_provider="hashed",
-        reranker="none",
-        scenarios=_s01_to_s13(),
-        workdir=tmp_path / "positive-s01-s13",
-    )
+    report = shared_e2e_quick_full["report"]
+    expected_ids = {item[0] for item in _s01_to_s13()}
+    s01_to_s13 = [
+        item for item in report["scenarios"] if item["scenario_id"] in expected_ids
+    ]
     assert report["summary"]["passed"] is True, report
-    assert report["summary"]["scenarios_total"] == 13
-    assert report["summary"]["scenarios_passed"] == 13
-    assert report["summary"]["scenarios_failed"] == 0
+    assert len(s01_to_s13) == 13
+    assert sum(1 for item in s01_to_s13 if item["passed"]) == 13
+    assert sum(1 for item in s01_to_s13 if not item["passed"]) == 0
     assert report["config"]["actual_provider"] == "hashed"
     assert report["config"]["actual_reranker"] == "none"
     assert report["execution_proof"]["errors"] == []
-    assert report["execution_proof"]["recall_events"] >= 13
+    s01_to_s13_recalls = sum(int(item.get("recall_events") or 0) for item in s01_to_s13)
+    assert s01_to_s13_recalls >= 13
+    recalls_by_id = {
+        item["scenario_id"]: int(item.get("recall_events") or 0) for item in s01_to_s13
+    }
+    for sid in (
+        "S01_contradiction_visibility",
+        "S02_whole_word_quoted_phrase",
+        "S03_chat_redaction_scrub",
+        "S04_no_relationship_hijack",
+        "S05_identifier_note_and_chat",
+        "S07_frontmatter_isolation",
+        "S08_dream_demote_rollback",
+        "S09_needs_review_recall",
+        "S12_chat_ingest_secrets",
+    ):
+        assert recalls_by_id[sid] >= 1, sid
 
 
 def test_broken_semantic_channel_fails_e2e_release_mode_execution_proof(

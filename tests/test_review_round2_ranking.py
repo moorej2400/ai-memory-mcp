@@ -19,7 +19,6 @@ from ai_memory_mcp.index import build_index, current_index_path
 from ai_memory_mcp.models import EvidencePacket, ScopeFilter, SearchHit
 from ai_memory_mcp.retrieval import (
     RetrievalEngine,
-    _lookup_feedback_rollup,
     _order_note_slices,
     _query_coverage,
     _raw_band_trigger_reason,
@@ -28,6 +27,7 @@ from ai_memory_mcp.retrieval import (
     merge_artifact_evidence,
     raw_query_identifiers,
 )
+from ai_memory_mcp.recall_gate import Section, candidate_feedback_rollups
 from ai_memory_mcp.service import MemoryService
 from ai_memory_mcp.text import compound_subtokens
 
@@ -583,4 +583,5 @@ def test_feedback_lookup_accepts_the_legacy_preface_anchor() -> None:
     )
     hit = _note("mem-a", "Preface.")
     hit.slice_id = "mem-a#_overview"
-    assert _lookup_feedback_rollup({("mem-a", "overview"): rollup}, hit) is rollup
+    found = candidate_feedback_rollups({("mem-a", "overview"): rollup}, Section.from_hit(hit))
+    assert found == [rollup]

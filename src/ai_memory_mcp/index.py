@@ -9,10 +9,12 @@ import re
 import sqlite3
 import struct
 import time
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 
 from .audit import append_event, file_lock
@@ -52,7 +54,8 @@ from .text import (
 # Version 18 records file_size and ctime_ns alongside mtime_ns on documents so
 # edits with preserved mtime_ns are detected without reading unchanged notes.
 # Version 19 indexes UPPER_SNAKE_CASE error-code identifiers alongside tickets.
-SCHEMA_VERSION = 19
+# Version 20 re-indexes unknown statuses as needs-review and uses list-aware fence rules.
+SCHEMA_VERSION = 21
 # The identity priorities of a title, and of a file name or an alias.
 NAME_PRIORITIES = (2, 3)
 # The identity priority of an identifier that the frontmatter declares or an
@@ -65,6 +68,19 @@ INELIGIBLE_IDENTIFIER_PRIORITY = 5
 _VECTOR_ITEM = struct.Struct("<He")
 _REPOSITORY_SCOPE_KINDS = frozenset({"repo", "repository"})
 INELIGIBLE_DIRS = frozenset({".trash"})
+
+
+def is_generated_briefing(document: MemoryDocument | PrimaryNote) -> bool:
+    """Return True for a briefing that this server wrote.
+
+    A briefing repeats other notes, so it is never evidence. A note that a
+    person wrote at the same path is a normal note.
+    """
+    relative = document.path.partition("/")[2].casefold()
+    return (relative == "memory.md" or relative.startswith("briefings/")) and (
+        document.memory_id == "mem-briefing-global"
+        or document.memory_id.startswith("mem-briefing-scope-")
+    )
 
 
 def _utc_now() -> str:
@@ -106,6 +122,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             collection TEXT NOT NULL,
             scope_kind TEXT NOT NULL,
             scope_id TEXT NOT NULL,
+            created TEXT NOT NULL DEFAULT '',
             updated TEXT NOT NULL,
             review_after TEXT NOT NULL,
             related_json TEXT NOT NULL,
@@ -120,7 +137,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             ctime_ns INTEGER NOT NULL,
             artifact_references_json TEXT NOT NULL,
             supersedes_json TEXT NOT NULL DEFAULT '[]',
-            superseded_by TEXT NOT NULL DEFAULT ''
+            superseded_by TEXT NOT NULL DEFAULT '',
+            status_warning TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS chunks (
             chunk_id TEXT PRIMARY KEY,
@@ -139,7 +157,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             slice_sha256 TEXT NOT NULL DEFAULT '',
             line_start INTEGER NOT NULL DEFAULT 0,
             line_end INTEGER NOT NULL DEFAULT 0,
-            identifiers TEXT NOT NULL DEFAULT ''
+            identifiers TEXT NOT NULL DEFAULT '',
+            slice_updated TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_chunks_memory ON chunks(memory_id, ordinal);
         CREATE TABLE IF NOT EXISTS slices (
@@ -154,6 +173,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             slice_sha256 TEXT NOT NULL,
             identifiers TEXT NOT NULL DEFAULT '',
             superseded_by TEXT NOT NULL DEFAULT '',
+            slice_updated TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (memory_id, slice_id)
         );
         CREATE INDEX IF NOT EXISTS idx_slices_memory ON slices(memory_id, line_start);
@@ -474,7 +494,10 @@ def _row_facts(row: sqlite3.Row) -> _FileFacts:
 
 
 def _parse_error_records(connection: sqlite3.Connection) -> list[dict[str, object]]:
-    """Read recorded parse-error entries from snapshot metadata."""
+    """Read the files that have no document from snapshot metadata.
+
+    A record without an ``error`` is a generated briefing.
+    """
     row = connection.execute(
         "SELECT value FROM metadata WHERE key = 'parse_errors_json'"
     ).fetchone()
@@ -519,22 +542,35 @@ def _insert_document(
 ) -> None:
     values = asdict(document)
     mtime_ns, file_size, ctime_ns = file_facts
+    parsed_slices = parse_markdown_slices(
+        document.memory_id,
+        document.title,
+        document.body,
+        default_status=document.status,
+        line_offset=document.body_line_offset,
+    )
+    doc_warnings = [
+        *document.status_warnings,
+        *(s.status_warning for s in parsed_slices if s.status_warning),
+    ]
     connection.execute(
         """
         INSERT INTO documents (
             memory_id, source_id, path, title, body, status, root_scope,
             memory_schema_version, record_type, collection, scope_kind,
-            scope_id, updated, review_after, related_json, aliases_json,
+            scope_id, created, updated, review_after, related_json, aliases_json,
             identifiers_json, projects_json, repos_json, tools_json,
             content_hash, mtime_ns, file_size, ctime_ns,
-            artifact_references_json, supersedes_json, superseded_by
+            artifact_references_json, supersedes_json, superseded_by,
+            status_warning
         ) VALUES (
             :memory_id, :source_id, :path, :title, :body, :status, :root_scope,
             :schema_version, :record_type, :collection, :scope_kind, :scope_id,
-            :updated, :review_after, :related_json, :aliases_json,
+            :created, :updated, :review_after, :related_json, :aliases_json,
             :identifiers_json, :projects_json, :repos_json, :tools_json,
             :content_hash, :mtime_ns, :file_size, :ctime_ns,
-            :artifact_references_json, :supersedes_json, :superseded_by
+            :artifact_references_json, :supersedes_json, :superseded_by,
+            :status_warning
         )
         """,
         {
@@ -551,6 +587,7 @@ def _insert_document(
             "artifact_references_json": json.dumps(document.artifact_references),
             "supersedes_json": json.dumps(document.supersedes),
             "superseded_by": document.superseded_by,
+            "status_warning": "; ".join(doc_warnings),
         },
     )
     # Compact aliases keep scoped misses off document bodies and JSON fields.
@@ -558,15 +595,9 @@ def _insert_document(
         "INSERT INTO document_scope_aliases VALUES (?, ?, ?)",
         _scope_alias_rows(document),
     )
-    for doc_slice in parse_markdown_slices(
-        document.memory_id,
-        document.title,
-        document.body,
-        default_status=document.status,
-        line_offset=document.body_line_offset,
-    ):
+    for doc_slice in parsed_slices:
         connection.execute(
-            "INSERT OR REPLACE INTO slices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO slices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 doc_slice.slice_id,
                 doc_slice.memory_id,
@@ -579,6 +610,7 @@ def _insert_document(
                 doc_slice.slice_sha256,
                 " ".join(sorted(set(doc_slice.identifiers))),
                 doc_slice.superseded_by or "",
+                doc_slice.updated or "",
             ),
         )
     frontmatter_identifiers = set(
@@ -643,7 +675,7 @@ def _insert_document(
         # One identifier on each line, because an identifier can have spaces.
         identifiers = "\n".join(sorted(chunk_identifiers))
         connection.execute(
-            "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 chunk.chunk_id,
                 chunk.memory_id,
@@ -662,6 +694,7 @@ def _insert_document(
                 chunk.line_start,
                 chunk.line_end,
                 identifiers,
+                chunk.slice_updated,
             ),
         )
         # The parts of compound tokens follow the text, so "batch size"
@@ -679,11 +712,24 @@ def _insert_document(
         )
 
 
+def _query_status_warnings(connection: sqlite3.Connection) -> list[dict[str, str]]:
+    """Read non-empty status warnings directly from the documents table."""
+    rows = connection.execute(
+        "SELECT source_id, path, status_warning FROM documents WHERE status_warning != '' ORDER BY path"
+    ).fetchall()
+    out: list[dict[str, str]] = []
+    for row in rows:
+        src = str(row["source_id"])
+        full = str(row["path"])
+        prefix = f"{src}/"
+        rel = full[len(prefix) :] if full.startswith(prefix) else full
+        out.append({"source_id": src, "path": rel, "warning": str(row["status_warning"])})
+    return out
+
+
 def encode_vector(vector: dict[int, float]) -> bytes:
-    return b"".join(
-        _VECTOR_ITEM.pack(index, value)
-        for index, value in sorted(vector.items())
-    )
+    items = sorted(vector.items())
+    return struct.pack("<" + "He" * len(items), *chain.from_iterable(items))
 
 
 def decode_vector(payload: bytes) -> dict[int, float]:
@@ -743,6 +789,9 @@ class PrimaryNote:
     scope_id: str
     projects: list[str]
     repos: list[str]
+    created: str = ""
+    updated: str = ""
+    content_hash: str = ""
 
 
 def primary_notes(settings: Settings) -> Iterator[tuple[Path, PrimaryNote | MemoryDocument]]:
@@ -759,12 +808,15 @@ def primary_notes(settings: Settings) -> Iterator[tuple[Path, PrimaryNote | Memo
             with _connect(index_path, read_only=True) as connection:
                 rows = {str(row["path"]): row for row in connection.execute(
                     "SELECT memory_id, path, title, body, status, scope_id, projects_json, "
-                    "repos_json, mtime_ns, file_size, ctime_ns FROM documents WHERE source_id = ?",
+                    "repos_json, created, updated, content_hash, mtime_ns, file_size, ctime_ns "
+                    "FROM documents WHERE source_id = ?",
                     (source_id,),
                 )}
         except (OSError, sqlite3.DatabaseError):
             rows = {}
-    for path, facts in _scan_markdown_source(root, strict=False):
+    for path, facts in _scan_markdown_source(
+        root, strict=False, hidden_paths=settings.hidden_paths
+    ):
         row = rows.get(f"{source_id}/{path.relative_to(root).as_posix()}")
         if row is not None and _row_facts(row) == facts:
             try:
@@ -774,14 +826,19 @@ def primary_notes(settings: Settings) -> Iterator[tuple[Path, PrimaryNote | Memo
                     yield path, PrimaryNote(
                         *(str(row[name]) for name in ("memory_id", "path", "title", "body", "status", "scope_id")),
                         [str(item) for item in projects], [str(item) for item in repos],
+                        str(row["created"]),
+                        str(row["updated"]),
+                        str(row["content_hash"]),
                     )
                     continue
             except (ValueError, TypeError):
                 pass
         try:
-            yield path, parse_document(path, root, source_id=source_id)
+            document = parse_document(path, root, source_id=source_id)
         except Exception:
             continue
+        if not is_generated_briefing(document):
+            yield path, document
 
 
 def index_schema_matches(path: Path) -> bool:
@@ -861,6 +918,7 @@ def _build_index(
             with _connect(current, read_only=True) as connection:
                 existing_facts = _indexed_file_facts(connection)
                 recorded_parse_errors = _parse_error_records(connection)
+                recorded_status_warnings = _query_status_warnings(connection)
                 counts = connection.execute(
                     """
                     SELECT
@@ -893,6 +951,9 @@ def _build_index(
                     errors_by_source[item["source_id"]] = (
                         errors_by_source.get(item["source_id"], 0) + 1
                     )
+                without_document = Counter(
+                    str(item["source_path"]).partition("/")[0] for item in recorded_parse_errors
+                )
                 source_stats = [
                     {
                         "source_id": source.source_id,
@@ -902,7 +963,7 @@ def _build_index(
                         "unchanged": len(
                             eligible_by_source[source.source_id]
                         )
-                        - errors_by_source.get(source.source_id, 0),
+                        - without_document[source.source_id],
                         "parse_errors": errors_by_source.get(source.source_id, 0),
                         "elapsed_ms": 0.0,
                     }
@@ -914,9 +975,10 @@ def _build_index(
                     "chunks": int(counts["chunks"]),
                     "added": 0,
                     "changed": 0,
-                    "unchanged": len(current_facts) - len(preserved_errors),
+                    "unchanged": int(counts["documents"]),
                     "removed": 0,
                     "parse_errors": preserved_errors,
+                    "status_warnings": recorded_status_warnings,
                     "_source_stats": source_stats,
                     "_lock_wait_ms": lock_wait_ms,
                     "_provider_load_ms": provider_load_ms,
@@ -1028,6 +1090,20 @@ def _build_index(
                         seen.add(source_path)
                         continue
                     seen.add(source_path)
+                    if is_generated_briefing(document):
+                        # Keep the file facts. Then the next sync sees no change.
+                        parse_error_records.append(
+                            {
+                                "source_path": source_path,
+                                "mtime_ns": post_facts[0],
+                                "file_size": post_facts[1],
+                                "ctime_ns": post_facts[2],
+                            }
+                        )
+                        if old:
+                            _remove_document(connection, old[0])
+                            removed += 1
+                        continue
                     if old and old[1] == document.content_hash and not force:
                         if old[2] != post_facts:
                             connection.execute(
@@ -1142,6 +1218,7 @@ def _build_index(
                 "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
                 metadata.items(),
             )
+            status_warnings = _query_status_warnings(connection)
             if removed or changed:
                 # Merge FTS5 tombstones before VACUUM so deleted notes leave no
                 # residual tokens in chunks_fts_data.
@@ -1167,6 +1244,7 @@ def _build_index(
         "unchanged": unchanged,
         "removed": removed,
         "parse_errors": parse_errors,
+        "status_warnings": status_warnings,
         "_blocking_errors": blocking_errors,
         "_source_stats": source_stats,
         "_lock_wait_ms": lock_wait_ms,
@@ -1251,9 +1329,10 @@ def build_index(
     telemetry_result = {
         key: value
         for key, value in result.items()
-        if key != "parse_errors"
+        if key not in {"parse_errors", "status_warnings"}
     }
     telemetry_result["parse_error_count"] = len(result.get("parse_errors", []))
+    telemetry_result["status_warning_count"] = len(result.get("status_warnings", []))
     append_event(
         settings,
         "index",
@@ -1296,29 +1375,32 @@ class MemoryIndex:
                 for row in connection.execute("SELECT key, value FROM metadata")
             }
 
+    def _filter_visible(self, records: list[dict[str, str]]) -> list[dict[str, str]]:
+        if not self.settings.hidden_paths:
+            return records
+        source_roots = {source.source_id: source.root for source in self.settings.memory_sources}
+        return [
+            item
+            for item in records
+            if (root := source_roots.get(item["source_id"])) is None
+            or not is_path_hidden(root / item["path"], self.settings.hidden_paths)
+        ]
+
     def parse_errors(self) -> list[dict[str, str]]:
         """Return recorded non-blocking Markdown parse errors from this snapshot."""
         with self.connection() as connection:
-            records = _parse_error_records(connection)
-        source_roots = {source.source_id: source.root for source in self.settings.memory_sources}
-        visible: list[dict[str, str]] = []
-        for item in records:
-            if not ("source_id" in item and "path" in item and "error" in item):
-                continue
-            source_id = str(item["source_id"])
-            rel_path = str(item["path"])
-            if self.settings.hidden_paths:
-                root = source_roots.get(source_id)
-                if root is not None and is_path_hidden(root / rel_path, self.settings.hidden_paths):
-                    continue
-            visible.append(
-                {
-                    "source_id": source_id,
-                    "path": rel_path,
-                    "error": str(item["error"]),
-                }
-            )
-        return visible
+            records = [
+                {"source_id": str(i["source_id"]), "path": str(i["path"]), "error": str(i["error"])}
+                for i in _parse_error_records(connection)
+                if "source_id" in i and "path" in i and "error" in i
+            ]
+        return self._filter_visible(records)
+
+    def status_warnings(self) -> list[dict[str, str]]:
+        """Return recorded unknown-status warnings from this snapshot."""
+        with self.connection() as connection:
+            records = _query_status_warnings(connection)
+        return self._filter_visible(records)
 
     def canonical_stale(self) -> bool:
         """Return true when canonical Markdown differs from this snapshot."""
@@ -1379,33 +1461,15 @@ class MemoryIndex:
         identifier counts only when no other note in the scope has it at the
         same level. An identifier that several notes hold names none of them.
         """
-        where, parameters = scope_sql(
+        rows = self._identity_rows(
+            identity,
             scope or ScopeFilter(status=""),
-            excluded_source_ids=excluded_source_ids,
-            primary_source_id=self.settings.primary_source_id,
-            source_ids=tuple(
-                source.source_id for source in self.settings.memory_sources
-            ),
+            excluded_source_ids,
+            IDENTIFIER_ALIAS_PRIORITY
+            if eligible_identifiers_only
+            else INELIGIBLE_IDENTIFIER_PRIORITY,
+            limit=2,
         )
-        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
-        with self.connection() as connection:
-            rows = connection.execute(
-                f"""
-                SELECT i.priority, d.* FROM document_identity_aliases i
-                JOIN documents d USING(memory_id)
-                WHERE i.identity = ? COLLATE NOCASE AND i.priority <= ?
-                {scope_clause}
-                ORDER BY i.priority, length(d.path)
-                LIMIT 2
-                """,
-                (
-                    identity,
-                    IDENTIFIER_ALIAS_PRIORITY
-                    if eligible_identifiers_only
-                    else INELIGIBLE_IDENTIFIER_PRIORITY,
-                    *parameters,
-                ),
-            ).fetchall()
         if not rows or (
             unique_name_only
             and len(rows) == 2
@@ -1416,6 +1480,49 @@ class MemoryIndex:
         ):
             return None
         return decode_document(rows[0])
+
+    def documents_with_identity(
+        self,
+        identity: str,
+        scope: ScopeFilter,
+        *,
+        excluded_source_ids: tuple[str, ...] = (),
+    ) -> list[sqlite3.Row]:
+        """Return all notes that have an identity, each with its ``priority``, best first."""
+        return self._identity_rows(
+            identity, scope, excluded_source_ids, INELIGIBLE_IDENTIFIER_PRIORITY, limit=-1
+        )
+
+    def _identity_rows(
+        self,
+        identity: str,
+        scope: ScopeFilter,
+        excluded_source_ids: tuple[str, ...],
+        max_priority: int,
+        *,
+        limit: int,
+    ) -> list[sqlite3.Row]:
+        where, parameters = scope_sql(
+            scope,
+            excluded_source_ids=excluded_source_ids,
+            primary_source_id=self.settings.primary_source_id,
+            source_ids=tuple(
+                source.source_id for source in self.settings.memory_sources
+            ),
+        )
+        scope_clause = where.replace("WHERE", "AND", 1) if where else ""
+        with self.connection() as connection:
+            return connection.execute(
+                f"""
+                SELECT i.priority, d.* FROM document_identity_aliases i
+                JOIN documents d USING(memory_id)
+                WHERE i.identity = ? COLLATE NOCASE AND i.priority <= ?
+                {scope_clause}
+                ORDER BY i.priority, length(d.path)
+                LIMIT ?
+                """,
+                (identity, max_priority, *parameters, limit),
+            ).fetchall()
 
     def mentioned_documents(
         self,
@@ -1886,6 +1993,17 @@ def scope_sql(
             clauses.append("d.status IN ('active', 'needs-review')")
             if filter_chunk_status:
                 clauses.append("c.slice_status NOT IN ('superseded', 'archived')")
+        elif scope.status == "needs-review":
+            # A section that needs review can be in an active note.
+            clauses.append("d.status IN ('active', 'needs-review')")
+            if filter_chunk_status:
+                clauses.append("'needs-review' IN (d.status, c.slice_status)")
+                clauses.append("c.slice_status NOT IN ('superseded', 'archived')")
+            else:
+                clauses.append(
+                    "(d.status = 'needs-review' OR EXISTS (SELECT 1 FROM chunks c WHERE "
+                    "c.memory_id = d.memory_id AND c.slice_status = 'needs-review'))"
+                )
         else:
             clauses.append("d.status = ?")
             parameters.append(scope.status)
