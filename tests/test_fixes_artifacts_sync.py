@@ -491,7 +491,7 @@ def test_enqueue_sync_creates_no_per_job_envelope_files_on_disk(
             current = sync_worker.sync_job_status(settings, job.job_id)
             if current is not None and current.state in ("completed", "failed"):
                 break
-            time.sleep(0.2)
+            time.sleep(0.02)
         else:
             pytest.fail("Sync worker did not finish in time")
         assert current.state == "completed", current.error

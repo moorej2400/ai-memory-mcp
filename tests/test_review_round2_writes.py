@@ -235,13 +235,12 @@ def test_failed_replace_leaves_no_history_entry(
     remember_slice(settings, topic="Cache", heading="TTL", kind="state", claim="300 seconds")
     probe = remember_slice(settings, topic="Cache", heading="TTL", kind="state", claim="60 seconds")
 
-    import ai_memory_mcp.capture as capture
+    import ai_memory_mcp.note_store as note_store
 
     def boom(*args, **kwargs):
         raise ValueError("The existing memory record changed before this update.")
 
-    monkeypatch.setattr(capture, "upsert_memory_locked", boom, raising=False)
-    monkeypatch.setattr(slices_module, "upsert_memory", boom, raising=False)
+    monkeypatch.setattr(slices_module, "write_note_locked", boom)
     with pytest.raises(ValueError):
         remember_slice(
             settings,
@@ -251,8 +250,8 @@ def test_failed_replace_leaves_no_history_entry(
             claim="60 seconds",
             expected_sha256=probe["current_slice_sha256"],
         )
-    history = settings.memory_root / ".history" / "mem-cache.md"
-    assert not history.exists()
+    history_dir = note_store.note_history_dir(settings.memory_root, "mem-cache")
+    assert not history_dir.exists()
 
 
 def test_replace_holds_capture_lock_while_reading(

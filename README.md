@@ -176,7 +176,7 @@ The vault stays clean for these reasons:
 - Obsidian Bases views list open actions, notes that need review, and schema health.
 - An agent adds missing aliases, exact strings, and links to a note that was hard to find.
 - Raw meetings and chats become notes with `artifact://` citations. Manual text outside the managed region stays unchanged.
-- The `ai-memory-migrate` command moves a legacy vault to this layout. It makes snapshots and supports rollback.
+- The `ai-memory-migrate` command records each move of a legacy note to this layout. It makes snapshots and supports rollback.
 
 ## Quick start
 
@@ -243,8 +243,9 @@ For more detail, read the [installation guide](docs/installation.md) and the [AI
 | Tool | Function |
 |---|---|
 | `memory_recall` | Returns cited Markdown and artifact evidence with default secret masking. |
-| `memory_read` | Reads one full canonical note or one slice by identifier or path. |
+| `memory_read` | Reads one canonical note, one slice, or the saved version history of a note. |
 | `memory_remember` | Saves one concise durable claim to canonical Markdown and queues a sync. |
+| `memory_restore` | Restores a complete note or one section from a saved history version and queues a sync. |
 | `memory_feedback` | Records validation, correction, contradiction, or superseded feedback. Users pin with `ai-memory-pin`. |
 | `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
 | `memory_artifact_read` | Returns ordered raw context for one `artifact://` citation. |
@@ -263,7 +264,7 @@ For more detail, read the [installation guide](docs/installation.md) and the [AI
 | `ai-memory-artifact` | Manages the canonical artifact database. It supplies `ingest`, `search`, `read`, `pending`, `backup`, `check`, and `restore`. |
 | `ai-memory-vault` | Creates the starter vault layout. |
 | `ai-memory-collection` | Creates a typed collection with an Obsidian Base. |
-| `ai-memory-migrate` | Moves a legacy vault to the current layout with snapshots and rollback. |
+| `ai-memory-migrate` | Records moves of legacy notes to the current layout with snapshots and rollback. |
 | `ai-memory-dream` | Runs offline maintenance, briefing refresh, and rollback. |
 | `ai-memory-pin` | Pins or unpins a memory as the user. The `--unpin` option removes a pin. |
 | `ai-memory-eval` | Runs the retrieval and lifecycle evaluation suite. |

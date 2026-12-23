@@ -129,12 +129,18 @@ def _extract_body(report: dict[str, Any], benchmark: str) -> tuple[dict[str, str
 def build_history_row(report: dict[str, Any], *, device: str = "cpu", note: str = "", date: str | None = None) -> dict[str, Any]:
     if not isinstance(report, dict):
         raise ValueError("Report payload must be a JSON object.")
+    if report.get("quick") is True or report.get("mode") == "quick":
+        raise ValueError("Quick development reports cannot be recorded in benchmark history.")
+    if report.get("partial") is True:
+        raise ValueError("Partial check reports cannot be recorded in benchmark history.")
     benchmark, version = report.get("benchmark"), report.get("benchmark_version")
     if not isinstance(benchmark, str) or benchmark not in BENCHMARK_NAMES:
         raise ValueError(f"Report must contain 'benchmark' in {BENCHMARK_NAMES}.")
     if not isinstance(version, str) or not version.strip():
         raise ValueError("Report must contain a non-empty string 'benchmark_version'.")
     config, metrics, latency_ms = _extract_body(report, benchmark)
+    if report.get("latency_valid") is False:
+        latency_ms = {}
     row = {"date": _extract_date(report, date), "benchmark": benchmark, "version": version.strip(), "config": config, "metrics": metrics, "latency_ms": latency_ms, "device": device, "note": " ".join(note.splitlines()).strip()}
     validate_row(row)
     return row
@@ -154,7 +160,11 @@ def validate_row(row: dict[str, Any]) -> None:
         raise ValueError("Field 'config' must map strings to allow-list tokens and include embedding_provider and reranker.")
     for section in ("metrics", "latency_ms"):
         mapping = row[section]
-        if not isinstance(mapping, dict) or not mapping or any(not isinstance(k, str) or not (isinstance(v, (bool, int)) or (isinstance(v, float) and math.isfinite(v))) for k, v in mapping.items()):
+        if (
+            not isinstance(mapping, dict)
+            or (section == "metrics" and not mapping)
+            or any(not isinstance(k, str) or not (isinstance(v, (bool, int)) or (isinstance(v, float) and math.isfinite(v))) for k, v in mapping.items())
+        ):
             raise ValueError(f"Field '{section}' must be a non-empty mapping of bool, int, or finite float values.")
     if "passed" in row["metrics"] and not isinstance(row["metrics"]["passed"], bool):
         raise ValueError("Metric 'passed' must be a boolean.")

@@ -67,21 +67,17 @@ def _run_s14_subset(
 
 
 def test_s14_positive_control_full_60_passes_with_distinct_restart_pids(
-    tmp_path: Path,
+    shared_e2e_quick_full: dict[str, Any],
 ) -> None:
     """Paired positive control: unmodified product passes full S14 in quick mode."""
-    s14 = tuple(
+    report = shared_e2e_quick_full["report"]
+    s14_record = next(
         item
-        for item in e2e_benchmark.SCENARIOS
-        if item[0] == "S14_usage_lifecycle_60"
+        for item in report["scenarios"]
+        if item["scenario_id"] == "S14_usage_lifecycle_60"
     )
-    report = e2e_benchmark.run_e2e_benchmark(
-        embedding_provider="hashed",
-        reranker="none",
-        scenarios=s14,
-        workdir=tmp_path / "s14-pos",
-    )
-    assert report["summary"]["passed"] is True, report["scenarios"][0]["detail"]
+    assert report["summary"]["passed"] is True, s14_record["detail"]
+    assert s14_record["passed"] is True, s14_record["detail"]
     usage = report["usage_metrics"]
     assert usage["facts_total"] == 60
     assert usage["privacy_leak_count"] == 0
@@ -214,11 +210,10 @@ def test_s14_positive_control_twins_old_must_pass_with_zero_false_stale(
     assert metrics["note_stale_unmarked_rate"] == 0.0
 
 
-def test_s14_negative_control_nosync_and_unpersisted_feedback_must_fail(
+def test_s14_negative_control_unpersisted_feedback_must_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """cx3 nosync: blocking enqueue_sync AND dropping feedback persistence MUST fail."""
-    # Sub-control A: feedback acknowledged without writing feedback.jsonl fails Session 2.
+    """cx3 nosync sub-control A: feedback acknowledged without writing feedback.jsonl fails Session 2."""
     orig_call = e2e_usage._call_tool_timed
 
     def _drop_feedback(srv: Any, name: str, arguments: dict[str, Any], samples: list[float]) -> dict[str, Any]:
@@ -236,9 +231,11 @@ def test_s14_negative_control_nosync_and_unpersisted_feedback_must_fail(
     assert "current_top5_rate" in metrics_fb
     assert any("feedback.jsonl" in item for item in metrics_fb["collected_failures"])
 
-    # Sub-control B: blocking automatic enqueue_sync fails automatic publication (auto_publish timeouts).
-    monkeypatch.setattr(e2e_usage, "_call_tool_timed", orig_call)
 
+def test_s14_negative_control_nosync_must_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cx3 nosync sub-control B: blocking automatic enqueue_sync fails automatic publication (auto_publish timeouts)."""
     def _block_enqueue(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("queue unavailable")
 

@@ -19,7 +19,9 @@ from typing import Any, Literal
 from .artifacts.schema import ClosingSQLiteConnection
 from .audit import file_lock
 from .config import Settings
+from .frontmatter import plain_lines, split_frontmatter
 from .recall_masking import reject_masked_references
+from .text import iter_fence_lines
 
 FeedbackOutcome = Literal[
     "used",
@@ -53,6 +55,8 @@ class FeedbackRollup:
     last_content_hash: str | None
     last_contradicted_hash: str | None
     last_updated: str
+    # Text hash -> [status, validated episodes], in the order of the last mark.
+    hash_states: dict[str, list[Any]] | None = None
 
 
 def feedback_db_path(settings: Settings) -> Path:
@@ -121,6 +125,7 @@ def init_feedback_db(settings: Settings) -> Path:
                 last_content_hash TEXT,
                 last_contradicted_hash TEXT,
                 last_updated TEXT NOT NULL,
+                hash_states TEXT,
                 PRIMARY KEY (target_id, slice_id)
             );
             """
@@ -131,8 +136,40 @@ def init_feedback_db(settings: Settings) -> Path:
         }
         if "reason" not in columns:
             conn.execute("ALTER TABLE feedback_events ADD COLUMN reason TEXT")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(feedback_rollups)")}
+        if "hash_states" not in columns:
+            conn.execute("ALTER TABLE feedback_rollups ADD COLUMN hash_states TEXT")
         conn.commit()
+        if _stale_rollups(conn):
+            conn.execute("BEGIN IMMEDIATE")
+            # Read again: another process can write a row before this transaction starts.
+            for row in _stale_rollups(conn):
+                _recompute_rollup(conn, *row)
+            conn.commit()
     return path
+
+
+def _stale_rollups(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    """Return the rows without states. A process of an earlier release does not write them."""
+    return [
+        (row["target_id"], row["slice_id"], row["last_updated"])
+        for row in conn.execute(
+            "SELECT * FROM feedback_rollups r WHERE EXISTS (SELECT 1 FROM feedback_events e "
+            "WHERE e.target_id = r.target_id AND e.slice_id = r.slice_id)"
+        )
+        if _saved_hash_states(row["hash_states"], row["last_updated"]) is None
+    ]
+
+
+def _saved_hash_states(saved: Any, last_updated: str) -> dict[str, list[Any]] | None:
+    """Return the states of a rollup row, or None for old or damaged states."""
+    try:
+        value = json.loads(saved or "{}")
+        if value["at"] != last_updated:
+            return None
+        return {key: [str(status), int(count)] for key, (status, count) in value["states"].items()}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
 
 
 EVIDENCE_REQUIRED_OUTCOMES = frozenset({"validated", "contradicted"})
@@ -216,8 +253,21 @@ class _EpisodeCounter:
         return True
 
 
-def _hash_kind(value: str | None) -> str:
-    return "body" if (value or "").startswith(BODY_HASH_PREFIX) else "raw"
+def _hash_kind(value: str) -> int:
+    """Rank a stored hash: 0 no hash, 1 a file or section digest, 2 a note body hash."""
+    return 2 if value.startswith(BODY_HASH_PREFIX) else 1 if value else 0
+
+
+def _state_for_text(states: dict[str, list[Any]], content_hash: str) -> list[Any]:
+    """Return `[status, validated episodes]` of one text.
+
+    Earlier releases stored marks without a hash, or with a file digest. Such a
+    mark applies only while no mark with the current kind of hash exists.
+    """
+    kind = _hash_kind(content_hash)
+    if content_hash not in states and all(_hash_kind(key) < kind for key in states):
+        return next(reversed(states.values()), ["unconfirmed", 0])
+    return states.get(content_hash, ["unconfirmed", 0])
 
 
 def _recompute_rollup(
@@ -225,6 +275,8 @@ def _recompute_rollup(
     target_id: str,
     slice_id: str,
     now_iso: str,
+    *,
+    current_hash: str | None = None,
 ) -> FeedbackRollup:
     rows = conn.execute(
         """
@@ -236,94 +288,50 @@ def _recompute_rollup(
         (target_id, slice_id),
     ).fetchall()
 
-    validated_counter = _EpisodeCounter()
+    states: dict[str, list[Any]] = {}
+    validated: dict[str, _EpisodeCounter] = {}
     used_counter = _EpisodeCounter()
     contradicted_count = 0
-    contradicted_active = False
     pinned = False
     last_content_hash: str | None = None
     last_contradicted_hash: str | None = None
-    validated_hash: str | None = None
-
     for row in rows:
         outcome = str(row["outcome"])
-        ch = str(row["content_hash"]) if row["content_hash"] else None
-        if (
-            ch
-            and contradicted_active
-            and last_contradicted_hash
-            and _hash_kind(ch) != _hash_kind(last_contradicted_hash)
-        ):
-            # A pre-v2 contradiction stores a raw file digest. The first
-            # normalized body hash after the upgrade cannot prove an edit, so
-            # it becomes the new baseline instead of clearing the contradiction.
-            last_contradicted_hash = ch
-        if ch:
-            if (
-                last_content_hash
-                and ch != last_content_hash
-                and _hash_kind(ch) == _hash_kind(last_content_hash)
-            ):
-                validated_counter = _EpisodeCounter()
-                validated_hash = ch
-                if (
-                    contradicted_active
-                    and last_contradicted_hash
-                    and ch != last_contradicted_hash
-                ):
-                    contradicted_active = False
-            elif validated_hash is None:
-                validated_hash = ch
-            last_content_hash = ch
-        if outcome == "validated":
-            if (
-                ch
-                and validated_hash
-                and ch != validated_hash
-                and _hash_kind(ch) == _hash_kind(validated_hash)
-            ):
-                validated_counter = _EpisodeCounter()
-                validated_hash = ch
-            validated_counter.add(row["session_id"], row["timestamp"])
-            if contradicted_active and ch and ch != last_contradicted_hash:
-                contradicted_active = False
-        elif outcome == "used":
+        content_hash = str(row["content_hash"] or "")
+        last_content_hash = content_hash or last_content_hash
+        key = last_content_hash or ""
+        state = states.pop(key, None)
+        if state is None:
+            state = ["unconfirmed", 0]
+            if _state_for_text(states, key)[0] == "contradicted":
+                # The first hash of a newer kind cannot prove an edit, so it
+                # takes over the older contradiction.
+                state[0] = "contradicted"
+                last_contradicted_hash = key
+        states[key] = state
+        if outcome == "used":
             used_counter.add(row["session_id"], row["timestamp"])
+        elif outcome == "validated":
+            counter = validated.setdefault(key, _EpisodeCounter())
+            counter.add(row["session_id"], row["timestamp"])
+            state[:] = ["confirmed", counter.count]
         elif outcome == "contradicted":
             contradicted_count += 1
-            last_contradicted_hash = ch if ch else last_content_hash
-            contradicted_active = True
-        elif outcome == "pin":
-            pinned = True
-        elif outcome == "unpin":
-            pinned = False
-
-    validated_episodes = validated_counter.count
+            last_contradicted_hash = key or None
+            state[0] = "contradicted"
+        else:
+            pinned = outcome == "pin"
     used_episodes = used_counter.count
-
-    if (
-        contradicted_active
-        and last_content_hash
-        and last_contradicted_hash
-        and _hash_kind(last_content_hash) == _hash_kind(last_contradicted_hash)
-        and last_content_hash != last_contradicted_hash
-    ):
-        contradicted_active = False
-
-    if contradicted_active:
-        status = "contradicted"
-    elif validated_episodes > 0:
-        status = "confirmed"
-    else:
-        status = "unconfirmed"
+    active_hash = current_hash or last_content_hash or ""
+    status, validated_episodes = _state_for_text(states, active_hash)
 
     conn.execute(
         """
         INSERT INTO feedback_rollups (
             target_id, slice_id, status, validated_episodes, used_episodes,
             contradicted_count, pinned, superseded_by, last_content_hash,
-            last_contradicted_hash, last_updated
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            last_contradicted_hash, last_updated, hash_states
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(target_id, slice_id) DO UPDATE SET
             status = excluded.status,
             validated_episodes = excluded.validated_episodes,
@@ -333,7 +341,8 @@ def _recompute_rollup(
             superseded_by = excluded.superseded_by,
             last_content_hash = excluded.last_content_hash,
             last_contradicted_hash = excluded.last_contradicted_hash,
-            last_updated = excluded.last_updated
+            last_updated = excluded.last_updated,
+            hash_states = excluded.hash_states
         """,
         (
             target_id,
@@ -347,6 +356,7 @@ def _recompute_rollup(
             last_content_hash,
             last_contradicted_hash,
             now_iso,
+            json.dumps({"at": now_iso, "states": states}),
         ),
     )
     return FeedbackRollup(
@@ -361,6 +371,7 @@ def _recompute_rollup(
         last_content_hash=last_content_hash,
         last_contradicted_hash=last_contradicted_hash,
         last_updated=now_iso,
+        hash_states=states,
     )
 
 
@@ -370,9 +381,14 @@ BODY_HASH_PREFIX = "body-sha256:"
 def note_body_hash(body: str) -> str:
     """Hash a note body without frontmatter and insignificant whitespace.
 
-    A frontmatter `updated:` bump or a whitespace-only edit keeps this hash.
-    Only a change to the note text clears a document-level contradiction.
+    A changed `updated` date or a whitespace-only edit keeps this hash. Only a
+    change to the note text clears a document-level contradiction.
     """
+    if "updated=" in body:
+        from .slices import undated_comment
+
+        lines = iter_fence_lines(plain_lines(body))
+        body = "\n".join(line if fenced else undated_comment(line) for line, fenced in lines)
     normalized = " ".join(body.split())
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
     return f"{BODY_HASH_PREFIX}{digest}"
@@ -545,6 +561,14 @@ def _resolve_note_document(settings: Settings, identity: str) -> Any | None:
     return _find_note_on_disk(settings, identity)
 
 
+def _feedback_sections(document: Any) -> list[Any]:
+    from .slices import parse_note_parts
+
+    return parse_note_parts(
+        document.memory_id, document.title, document.body, default_status=document.status
+    )
+
+
 def _canonicalize_slice_id_with_document(
     target_id: str,
     slice_id: str | None,
@@ -555,15 +579,9 @@ def _canonicalize_slice_id_with_document(
         return ""
     norm_target = target_id.strip()
     if document is not None:
-        from .slices import _find_matching_slice, parse_markdown_slices
+        from .slices import _find_matching_slice
 
-        slices = parse_markdown_slices(
-            document.memory_id,
-            document.title,
-            document.body,
-            default_status=document.status,
-        )
-        matched = _find_matching_slice(slices, clean_slice)
+        matched = _find_matching_slice(_feedback_sections(document), clean_slice)
         if matched is not None:
             return matched.slice_id
     if clean_slice.startswith("#"):
@@ -587,6 +605,16 @@ def canonicalize_slice_id(
     return _canonicalize_slice_id_with_document(norm_target, clean_slice, document)
 
 
+def current_content_hash(document: Any, slice_id: str | None = None) -> str | None:
+    """Return the hash of the current text of a note or of one of its parts."""
+    from .slices import _find_matching_slice
+
+    if not (slice_id or "").strip():
+        return note_body_hash(document.body)
+    matched = _find_matching_slice(_feedback_sections(document), slice_id)
+    return matched.slice_sha256 if matched is not None else None
+
+
 def _lookup_current_content_hash_with_document(
     settings: Settings,
     target_id: str,
@@ -594,24 +622,9 @@ def _lookup_current_content_hash_with_document(
     *,
     document: Any | None = None,
 ) -> str | None:
-    clean_slice = (slice_id or "").strip()
     if document is not None:
-        if clean_slice:
-            from .slices import _find_matching_slice, parse_markdown_slices
-
-            slices = parse_markdown_slices(
-                document.memory_id,
-                document.title,
-                document.body,
-                default_status=document.status,
-            )
-            matched = _find_matching_slice(slices, clean_slice)
-            if matched is None:
-                bare = clean_slice.lstrip("#")
-                selector = bare if "#" in bare else f"{document.memory_id}#{bare}"
-                matched = _find_matching_slice(slices, selector)
-            return matched.slice_sha256 if matched is not None else None
-        return note_body_hash(document.body)
+        return current_content_hash(document, slice_id)
+    clean_slice = (slice_id or "").strip()
     conn = _open_current_index(settings)
     if conn is not None:
         try:
@@ -693,19 +706,22 @@ def record_feedback(
     now_iso = ts.isoformat()
     utc_day = ts.strftime("%Y-%m-%d")
     norm_target = target_id.strip()
-    clean_slice = (slice_id or "").strip()
-    resolved_doc = (
-        _resolve_note_document(settings, norm_target)
-        if (clean_slice or content_hash is None)
-        else None
-    )
+    resolved_doc = _resolve_note_document(settings, norm_target)
+    # A given hash can name an old text of a section that does not exist now. Then a full
+    # section ID stays as it is, because its heading can belong to another section today.
+    keep_id = content_hash is not None and "#" in (slice_id or "")
     norm_slice = _canonicalize_slice_id_with_document(
-        norm_target, slice_id, resolved_doc
+        norm_target, slice_id, None if keep_id else resolved_doc
     )
-    if content_hash is None:
-        content_hash = _lookup_current_content_hash_with_document(
+    current_hash = (
+        _lookup_current_content_hash_with_document(
             settings, norm_target, slice_id=norm_slice, document=resolved_doc
         )
+        if resolved_doc is not None or content_hash is None
+        else None
+    )
+    if content_hash is None:
+        content_hash = current_hash
     # 24-hour distinct-episode deduplication key
     episode_key = f"{utc_day}:{(session_id or '').strip() or 'default'}"
 
@@ -736,7 +752,13 @@ def record_feedback(
                     episode_key,
                 ),
             )
-            rollup = _recompute_rollup(conn, norm_target, norm_slice, now_iso)
+            rollup = _recompute_rollup(
+                conn,
+                norm_target,
+                norm_slice,
+                now_iso,
+                current_hash=current_hash if current_hash is not None else content_hash,
+            )
             conn.commit()
         journal = feedback_jsonl_path(settings)
         entry = {
@@ -755,33 +777,44 @@ def record_feedback(
     return rollup
 
 
-def load_feedback_rollups(settings: Settings) -> dict[tuple[str, str], FeedbackRollup]:
-    """Load all materialized feedback rollups in a single fast read."""
+def load_feedback_rollups(
+    settings: Settings, *, errors: list[str] | None = None
+) -> dict[tuple[str, str], FeedbackRollup]:
+    """Load all feedback rollups in one read. A read error goes to ``errors``."""
     path = feedback_db_path(settings)
-    if not path.is_file():
+    if not path.exists():
         return {}
-    try:
+
+    def read() -> tuple[dict[tuple[str, str], FeedbackRollup], bool]:
+        rollups: dict[tuple[str, str], FeedbackRollup] = {}
+        complete = True
         with _connect_feedback(path, read_only=True) as conn:
-            rows = conn.execute("SELECT * FROM feedback_rollups").fetchall()
-    except sqlite3.Error:
+            # An earlier release has no `hash_states`. A later one can add a column.
+            table = conn.execute("PRAGMA table_info(feedback_rollups)")
+            names = [row["name"] for row in table if row["name"] in FeedbackRollup.__slots__]
+            for row in conn.execute(f"SELECT {', '.join(names)} FROM feedback_rollups"):
+                values = dict(zip(names, row))
+                states = _saved_hash_states(values.get("hash_states"), values["last_updated"])
+                complete = complete and states is not None
+                values["hash_states"] = states
+                values["pinned"] = bool(values["pinned"])
+                rollups[values["target_id"], values["slice_id"]] = FeedbackRollup(**values)
+        return rollups, complete
+
+    try:
+        rollups, complete = read()
+        if not complete:
+            try:
+                # The states of a row are old or damaged. Compute them one time.
+                init_feedback_db(settings)
+                rollups, _ = read()
+            except (OSError, sqlite3.Error):
+                pass  # Without write access, the stored status of the row applies.
+        return rollups
+    except (OSError, sqlite3.Error) as exc:
+        if errors is not None:
+            errors.append(str(exc))
         return {}
-    result: dict[tuple[str, str], FeedbackRollup] = {}
-    for row in rows:
-        rollup = FeedbackRollup(
-            target_id=str(row["target_id"]),
-            slice_id=str(row["slice_id"]),
-            status=str(row["status"]),
-            validated_episodes=int(row["validated_episodes"]),
-            used_episodes=int(row["used_episodes"]),
-            contradicted_count=int(row["contradicted_count"]),
-            pinned=bool(row["pinned"]),
-            superseded_by=row["superseded_by"],
-            last_content_hash=row["last_content_hash"],
-            last_contradicted_hash=row["last_contradicted_hash"],
-            last_updated=str(row["last_updated"]),
-        )
-        result[(rollup.target_id, rollup.slice_id)] = rollup
-    return result
 
 
 def is_contradiction_active(
@@ -789,7 +822,11 @@ def is_contradiction_active(
     current_content_hash: str | None,
 ) -> bool:
     """Return True when a contradiction rollup is still active for the current content."""
-    if rollup is None or rollup.status != "contradicted":
+    if rollup is None:
+        return False
+    if rollup.hash_states is not None and current_content_hash:
+        return _state_for_text(rollup.hash_states, current_content_hash)[0] == "contradicted"
+    if rollup.status != "contradicted":
         return False
     if (
         current_content_hash
@@ -874,3 +911,71 @@ def offline_exposure_counts_from_audit(
     except OSError:
         pass
     return counts
+
+
+def _parse_version(data: bytes, memory_id: str = "") -> tuple[set[str], str, list[Any]]:
+    """Return the digests of a complete note text, its body hash, and its parts."""
+    from .slices import parse_note_parts
+
+    text = data.decode("utf-8-sig", errors="replace")
+    body = split_frontmatter(text)[1]
+    body_hash = note_body_hash(body)
+    whole = {hashlib.sha256(data).hexdigest(), hashlib.sha256(text.encode()).hexdigest(), body_hash}
+    return whole, body_hash, parse_note_parts(memory_id, "", body)
+
+
+def text_digests(data: bytes) -> list[str]:
+    """Return every digest that can name this note text or one of its sections."""
+    whole, _, sections = _parse_version(data)
+    names = (*whole, *(section.slice_sha256 for section in sections))
+    return sorted({name.removeprefix(BODY_HASH_PREFIX) for name in names})
+
+
+def resolve_digest_for_feedback(
+    settings: Settings,
+    *,
+    target_id: str,
+    slice_id: str | None,
+    digest: str,
+) -> tuple[str, bool, str | None]:
+    """Find the text that a `slice_sha256` or `doc_sha256` names.
+
+    Return `(content_hash to store, is the current text, slice ID in that text)`.
+    Raise ValueError when no current or saved text of the note has this digest.
+    """
+    from .note_store import note_versions, version_bytes
+    from .slices import _find_matching_slice
+
+    document = _resolve_note_document(settings, target_id.strip())
+    if document is None:
+        raise ValueError(f"Memory note {target_id!r} was not found.")
+    wanted = digest.strip()
+    prefix = wanted.removeprefix(BODY_HASH_PREFIX)[:12]
+
+    def match(data: bytes, current: bool) -> tuple[str, bool, str | None] | None:
+        whole, body_hash, sections = _parse_version(data, document.memory_id)
+        if not slice_id:
+            return (body_hash, current, None) if wanted in whole else None
+        section = _find_matching_slice(sections, slice_id)
+        if section is None or wanted not in {*whole, section.slice_sha256}:
+            # An old text can have the section with a different slice ID.
+            old = () if current else sections
+            section = next((s for s in old if s.slice_sha256 == wanted), None)
+        return (section.slice_sha256, current, section.slice_id) if section else None
+
+    root = next(s.root for s in settings.memory_sources if s.source_id == document.source_id)
+    path = root / document.path.removeprefix(f"{document.source_id}/")
+    if found := match(path.read_bytes(), True):
+        return found
+    for version in note_versions(root.resolve(), document.memory_id):
+        # The log keeps the short digests, so most versions need no file read.
+        known = version["digests"]
+        if (known is None or prefix in known) and (slice_id or not version["legacy"]):
+            if found := match(version_bytes(version), False):
+                return found
+    raise ValueError(
+        f"Unknown digest {wanted!r} for {document.memory_id!r}"
+        + (f" slice {slice_id!r}" if slice_id else "")
+        + ". Nothing was stored. Call memory_read or memory_recall to get a valid digest."
+        + ("" if slice_id else " For the digest of a section, also give its slice_id.")
+    )

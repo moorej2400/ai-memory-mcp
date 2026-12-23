@@ -202,6 +202,7 @@ def test_rotation_preserves_complete_records(artifact_settings):
     assert len({event["request_id"] for event in events}) == 6
 
 
+@pytest.mark.quiet
 @pytest.mark.parametrize("transport", ["library", "worker"])
 def test_slow_writer_is_bounded_and_reports_rejected_records(artifact_settings, monkeypatch, transport):
     assert query_log.flush_query_logs(3)
@@ -243,6 +244,7 @@ def test_log_failure_does_not_replace_a_result(artifact_settings):
     assert query_log.query_logging_status(settings)["failed_events"] == before + 2
 
 
+@pytest.mark.quiet
 def test_brief_cross_process_lock_contention_does_not_drop_records(artifact_settings):
     from ai_memory_mcp.audit import file_lock
     settings = replace(artifact_settings, query_log_content=True, audit_lock_timeout_seconds=1)
@@ -277,7 +279,7 @@ def test_serialized_mcp_response_matches_the_private_log(benchmark_settings, tmp
     settings = replace(benchmark_settings, query_log_content=True, log_dir=tmp_path / "logs")
     assert MemoryService(settings).sync().ok
     async def run():
-        parameters = _mcp_server_parameters(settings)
+        parameters = _mcp_server_parameters(settings, settings_path=tmp_path / "server-settings.json")
         responses = []
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:
@@ -368,6 +370,7 @@ def test_stuck_worker_leaves_correlated_progress_and_terminal_log(benchmark_sett
         _close_pools()
 
 
+@pytest.mark.quiet
 @pytest.mark.parametrize("cancel", [False, True])
 def test_expiry_before_executor_start_records_queue_time(artifact_settings, cancel):
     settings = replace(artifact_settings, query_log_content=True, recall_worker_count=1,

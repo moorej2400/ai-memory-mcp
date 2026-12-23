@@ -64,10 +64,10 @@ def test_index_refresh_is_incremental_and_read_only(
 
 def test_changed_note_rebuilds_only_one_document(
     project_root: Path,
+    tmp_path: Path,
 ) -> None:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     source = project_root / "benchmarks" / "fixtures" / "vault"
-    run_root = project_root / "benchmarks" / "runs" / f"delta-{stamp}"
+    run_root = tmp_path / "delta"
     vault = run_root / "vault"
     shutil.copytree(source, vault)
     settings = Settings(

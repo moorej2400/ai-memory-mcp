@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from .note_store import atomic_write_bytes
+
 
 COLLECTION_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,79}$")
 RECORD_TYPE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -51,7 +53,7 @@ def create_collection(root: Path, *, name: str, record_type: str) -> dict[str, A
         if base.read_text(encoding="utf-8-sig") != expected:
             raise ValueError(f"The existing collection view differs: {base}")
     else:
-        base.write_text(expected, encoding="utf-8", newline="\n")
+        atomic_write_bytes(base, expected.encode("utf-8"), None)
         created = True
     return {
         "name": name,

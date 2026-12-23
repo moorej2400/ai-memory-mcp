@@ -25,7 +25,7 @@ from .models import RecallResponse
 # name. They never come from note text.
 _FIXED_FIELDS = frozenset(
     {"evidence_class", "slice_kind", "slice_status", "slice_sha256", "occurred_at",
-     "source_id"}
+     "source_id", "updated", "date_scope"}
 )
 _SLICE_COMMENT_LINE_RE = re.compile(r"(?m)^[ \t]*%%[ \t]*slice:.*$")
 # The title, the path, and the complete text of each note or artifact.

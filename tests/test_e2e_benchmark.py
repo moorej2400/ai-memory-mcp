@@ -27,15 +27,15 @@ EXPECTED_SCENARIO_IDS = {
 
 
 def test_e2e_benchmark_quick_mode_passes_and_records_latency(
-    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    shared_e2e_quick_full: dict[str, object],
 ) -> None:
-    output_path = tmp_path / "e2e-report.json"
-    exit_code = e2e_benchmark.main(["--quick", "--output", str(output_path)])
-    stdout = capfd.readouterr().out
+    exit_code = shared_e2e_quick_full["exit_code"]
+    output_path = shared_e2e_quick_full["output_path"]
+    stdout = shared_e2e_quick_full["stdout"]
+    report = shared_e2e_quick_full["report"]
 
     assert exit_code == 0, stdout
-    assert output_path.is_file()
-    report = json.loads(output_path.read_text(encoding="utf-8"))
+    assert shared_e2e_quick_full["output_exists"] is True
 
     assert report["schema_version"] == 1
     assert report["config"]["embedding_provider"] == "hashed"
@@ -116,19 +116,16 @@ def test_e2e_benchmark_quick_mode_passes_and_records_latency(
     assert "P95_MS" in stdout
 
 
-def test_e2e_usage_lifecycle_scenario_gating_and_metrics(tmp_path: Path) -> None:
+def test_e2e_usage_lifecycle_scenario_gating_and_metrics(
+    shared_e2e_quick_full: dict[str, object],
+) -> None:
     s14 = tuple(
         item
         for item in e2e_benchmark.SCENARIOS
         if item[0] == "S14_usage_lifecycle_60"
     )
     assert len(s14) == 1
-    report = e2e_benchmark.run_e2e_benchmark(
-        embedding_provider="hashed",
-        reranker="none",
-        scenarios=s14,
-        workdir=tmp_path / "usage-work",
-    )
+    report = shared_e2e_quick_full["report"]
     assert report["summary"]["passed"] is True
     usage = report["usage_metrics"]
     assert usage["facts_total"] == 60
@@ -142,7 +139,11 @@ def test_e2e_usage_lifecycle_scenario_gating_and_metrics(tmp_path: Path) -> None
         "feedback",
         "sync",
     }
-    scenario_record = report["scenarios"][0]
+    scenario_record = next(
+        item
+        for item in report["scenarios"]
+        if item["scenario_id"] == "S14_usage_lifecycle_60"
+    )
     assert scenario_record["metrics"] == usage
     table = e2e_benchmark.render_summary_table(report)
     assert "Usage Lifecycle Metrics" in table

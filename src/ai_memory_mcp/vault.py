@@ -7,6 +7,9 @@ from typing import Any
 
 import yaml
 
+from .capture import capture_lock
+from .note_store import atomic_write_bytes
+
 
 HOME = """---
 schema_version: 2
@@ -69,16 +72,16 @@ BASES = {
 def _create_if_absent(path: Path, content: str) -> bool:
     if path.exists():
         return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8", newline="\n")
+    atomic_write_bytes(path, content.encode("utf-8"), None)
     return True
 
 
 def initialize_vault(root: Path) -> dict[str, Any]:
     root.mkdir(parents=True, exist_ok=True)
     created: list[str] = []
-    if _create_if_absent(root / "Home.md", HOME.format(today=date.today().isoformat())):
-        created.append("Home.md")
+    with capture_lock(root):
+        if _create_if_absent(root / "Home.md", HOME.format(today=date.today().isoformat())):
+            created.append("Home.md")
     (root / "Notes").mkdir(exist_ok=True)
     for name, content in BASES.items():
         relative = Path("Views") / name

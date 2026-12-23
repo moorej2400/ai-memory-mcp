@@ -198,6 +198,7 @@ def test_a_raw_message_excerpt_is_masked_as_the_complete_message(settings: Setti
     assert "samplev" not in response.model_dump_json()
 
 
+@pytest.mark.quiet
 def test_the_removal_of_many_values_is_linear() -> None:
     from ai_memory_mcp.recall_masking import mask_text
 

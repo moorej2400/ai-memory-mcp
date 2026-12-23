@@ -455,6 +455,70 @@ def validate_tolerance(tolerance: float) -> float:
     return value
 
 
+def _group_index_buckets(
+    n: int,
+    groups: Sequence[str] | None = None,
+) -> list[list[int]]:
+    """Map item indexes into group buckets in first-seen group order."""
+    if groups is not None and len(groups) == n:
+        buckets: dict[str, list[int]] = {}
+        for idx, group in enumerate(groups):
+            buckets.setdefault(str(group), []).append(idx)
+        return list(buckets.values())
+    return [[idx] for idx in range(n)]
+
+
+def paired_grouped_bootstrap_many(
+    metric_deltas: Mapping[str, Sequence[float]],
+    groups: Sequence[str] | None = None,
+    *,
+    resamples: int = 1000,
+    seed: int = 20260417,
+) -> dict[str, dict[str, float]]:
+    """Compute 95% cluster-bootstrap CIs for multiple metrics sharing groups and seed.
+
+    Pre-sums each group once and draws each resample's group indexes once,
+    producing the exact same numeric results as calling
+    ``paired_grouped_bootstrap`` independently per metric with the same seed.
+    """
+    if not metric_deltas:
+        return {}
+    first = next(iter(metric_deltas.values()))
+    n = len(first)
+    if n == 0:
+        return {}
+    buckets = _group_index_buckets(n, groups)
+    g = len(buckets)
+    counts = [len(bucket) for bucket in buckets]
+    group_sums = {
+        name: [sum(float(values[idx]) for idx in bucket) for bucket in buckets]
+        for name, values in metric_deltas.items()
+    }
+    rng = random.Random(seed)
+    sampled: dict[str, list[float]] = {name: [] for name in metric_deltas}
+    for _ in range(resamples):
+        chosen = [rng.randrange(g) for _ in range(g)]
+        total_count = sum(counts[i] for i in chosen)
+        for name, sums in group_sums.items():
+            total = sum(sums[i] for i in chosen)
+            sampled[name].append(total / total_count if total_count else 0.0)
+    low_idx = int(math.floor(0.025 * resamples))
+    high_idx = max(low_idx, int(math.ceil(0.975 * resamples)) - 1)
+    results: dict[str, dict[str, float]] = {}
+    for name, values in metric_deltas.items():
+        series = sampled[name]
+        series.sort()
+        mean_delta = sum(values) / len(values)
+        results[name] = {
+            "n": len(values),
+            "n_groups": g,
+            "delta": round(mean_delta, 4),
+            "ci_low": round(series[low_idx], 4),
+            "ci_high": round(series[high_idx], 4),
+        }
+    return results
+
+
 def paired_grouped_bootstrap(
     deltas: Sequence[float],
     groups: Sequence[str] | None = None,
@@ -470,36 +534,12 @@ def paired_grouped_bootstrap(
     """
     if not deltas:
         return None
-    grouped: list[list[float]] = []
-    if groups is not None and len(groups) == len(deltas):
-        buckets: dict[str, list[float]] = {}
-        for value, group in zip(deltas, groups):
-            buckets.setdefault(str(group), []).append(float(value))
-        grouped = list(buckets.values())
-    else:
-        grouped = [[float(value)] for value in deltas]
-    g = len(grouped)
-    mean_delta = sum(deltas) / len(deltas)
-    rng = random.Random(seed)
-    sampled: list[float] = []
-    for _ in range(resamples):
-        total = 0.0
-        count = 0
-        for _ in range(g):
-            bucket = grouped[rng.randrange(g)]
-            total += sum(bucket)
-            count += len(bucket)
-        sampled.append(total / count if count else 0.0)
-    sampled.sort()
-    low_idx = int(math.floor(0.025 * resamples))
-    high_idx = max(low_idx, int(math.ceil(0.975 * resamples)) - 1)
-    return {
-        "n": len(deltas),
-        "n_groups": g,
-        "delta": round(mean_delta, 4),
-        "ci_low": round(sampled[low_idx], 4),
-        "ci_high": round(sampled[high_idx], 4),
-    }
+    return paired_grouped_bootstrap_many(
+        {"metric": deltas},
+        groups=groups,
+        resamples=resamples,
+        seed=seed,
+    )["metric"]
 
 
 def non_inferiority_verdict(

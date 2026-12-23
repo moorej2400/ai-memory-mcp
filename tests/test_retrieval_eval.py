@@ -545,8 +545,11 @@ def _current_baseline(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def test_fixture_run_has_no_regression_against_the_baseline() -> None:
-    report = _fixture_report()
+@pytest.mark.quiet
+def test_fixture_run_has_no_regression_against_the_baseline(
+    fixture_report: dict[str, Any],
+) -> None:
+    report = fixture_report
     assert len(report["cases"]) == len(E.load_cases(ROOT / "cases.json")["cases"])
     for system in ("production", "bm25"):
         for split in E.SPLITS:
@@ -570,8 +573,10 @@ def test_gate_fails_when_the_lexical_channel_is_disabled(
 
 
 @pytest.fixture(scope="module")
-def fixture_report() -> dict[str, Any]:
-    return _fixture_report()
+def fixture_report(
+    shared_retrieval_eval_fixture_report: dict[str, Any],
+) -> dict[str, Any]:
+    return shared_retrieval_eval_fixture_report
 
 
 def _mutated(report: dict[str, Any], mutate) -> dict[str, Any]:

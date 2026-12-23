@@ -107,6 +107,7 @@ Earlier releases accepted individual path variables and tuning variables.
 - To migrate `AI_MEMORY_PERSONAL_DIR`, move that path into `AI_MEMORY_RETRIEVAL_SOURCES` and remove `AI_MEMORY_PERSONAL_DIR`.
 - If a removed path variable already matches the standard layout, startup continues.
 - For any other unknown or removed `AI_MEMORY_*` variable (including legacy graph paths `AI_MEMORY_GRAPHIFY_STATE_DIR` and `AI_MEMORY_GRAPH_PATH`, removed tuning variables, or spelling errors), startup prints one warning line saying the names have no effect and can be removed, then continues.
+- If you go back to an older release, feedback marks on sections with a date are not visible until the next upgrade.
 
 ## Developer-only variables
 

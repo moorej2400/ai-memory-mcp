@@ -49,7 +49,13 @@ Each scoped `Briefings/<scope>.md` file stays at or below 120 lines and 12 KB.
 Briefing generation and `ai-memory-dream` reuse fresh index rows for unchanged notes through `primary_notes`.
 Any note that changed after the last sync parses from disk so output stays current.
 `memory_status` uses the shared `load_yaml_frontmatter` loader to inspect vault quality.
-Agents read these briefings through `memory_briefing`.
+`memory_briefing` always builds the briefing in memory from the current notes and feedback.
+It does not read or write the stored files.
+The `ai-memory-dream` command writes the stored files.
+It never writes over a file that is not a generated briefing, and reports a warning instead.
+Recall ignores a file at these paths only when its `memory_id` identifies a generated briefing.
+A generated briefing has the ID `mem-briefing-global` or an ID that starts with `mem-briefing-scope-`.
+A hand-written note at one of these paths is a normal note.
 
 ## Internal data layout
 
@@ -269,10 +275,11 @@ An MCP parent also needs a restart before it can expose new tool arguments.
 | Tool | Function |
 |---|---|
 | `memory_recall` | Returns cited Markdown and artifact evidence with default secret masking. |
-| `memory_read` | Reads one full canonical note or one slice by identifier or path. |
+| `memory_read` | Reads one canonical note, one slice, or the saved version history of a note. |
 | `memory_remember` | Saves one concise durable claim to canonical Markdown and queues a sync. |
+| `memory_restore` | Restores a complete note or one section from a saved history version and queues a sync. |
 | `memory_feedback` | Records use, validation, contradiction, or supersession feedback for a memory. It cannot pin a memory. |
-| `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
+| `memory_briefing` | Builds the bounded global memory index or a scoped briefing from the current notes. |
 | `memory_artifact_read` | Returns ordered raw context for one artifact reference. |
 | `memory_upsert` | Creates or updates one validated schema-version-2 record or slice. |
 | `memory_sync` | Publishes one coordinated derived generation. |
@@ -314,20 +321,61 @@ When the call has no `mode`, the server selects the mode in this sequence:
 
 A replace with a missing or stale digest writes nothing.
 The result then has `applied: false`, `current_slice_content`, and `current_slice_sha256`.
-The agent reads the current text and calls again with that digest.
+The agent reads the current text first, then decides whether to keep it or update it.
 A replace never rewrites a heading-less note or its preface.
 When no section matches, the server appends a new section and reports `mode: append`.
-Before a replace, the server appends the old section text to `.history/<memory_id>.md` in the vault.
-The indexer skips directories that start with a dot, so recall never returns this history.
+When a tool writes a section, the section comment records the local date as `updated=YYYY-MM-DD`.
+The `slice_sha256` value does not include this date.
 A slice ID, as in `mem-cache#size`, selects the note that has the memory ID before the `#`.
 The topic does not change this selection.
 If no note has this memory ID, the server writes nothing and returns an error.
 A supersede writes the `%% slice: ... status=superseded superseded_by=... %%` comment under the old heading.
 
 If a note has sections, the slice ID `#_overview` opens the complete note in `memory_read`.
+The `preface` value of the result then has the digest of the text above the first section.
 `memory_read` finds a note by `memory_id` before the next sync.
 The server first checks the recent capture record.
 Then it scans the vault with the same folder rules as the indexer, up to a fixed file limit.
+
+### Note history and restore
+
+Each tool that changes a note uses one locked write step.
+The step first saves the exact old bytes in `.history/<safe-memory-id>/` in the vault.
+Then it replaces the note in one operation.
+If the server cannot save the history, it refuses the write and does not change the note.
+Recall never returns this history, because the indexer skips folders that start with a dot.
+
+Each version is one file.
+The file name contains the UTC time and the start of the SHA-256 digest.
+The file `history.jsonl` adds details to the versions, for example the action and a summary.
+The server writes these details after it replaces the note.
+A missing or damaged line in `history.jsonl` does not hide a version.
+The generated files `MEMORY.md` and `Briefings/*.md` have no history.
+
+To list the versions of a note, call `memory_read` with `history=true`.
+To read one version, call `memory_read` with its `version` value.
+To undo a change, call `memory_restore` with that `version` value.
+A restore is also a write, so you can undo it.
+
+A section restore uses only the exact slice ID.
+If the note does not contain that slice, the server adds the section at the end of the note.
+A full restore cannot change the memory ID of the note.
+
+The history has these limits:
+
+- An editor does not use the lock of the server. The server compares the note again immediately before it replaces the note. If an editor saves the note between these two operations, the server can overwrite that save. This interval is usually less than one millisecond.
+- The history of a note without a `memory_id` uses the path of the note. If a person renames such a note, the new path starts with an empty history. The old versions stay in `.history/`.
+- When a tool adds or changes the `memory_id`, the new history refers to the old history. `memory_read` then lists the versions of the two IDs. If the server stops before it writes this reference, the old versions stay in `.history/`, but `memory_read` does not list them.
+- The history keeps the exact old text, and this text can include secrets. If the vault is a Git repository, a commit includes `.history/`. To prevent this, add `.history/` to the `.gitignore` file of the vault.
+
+### Feedback for an exact text
+
+A feedback mark applies to the exact text that it names.
+If a person or a tool changes the text, the mark does not apply to the new text.
+If the old text comes back, its mark also comes back.
+An agent can send the `slice_sha256` or `doc_sha256` of the text that it read as `content_sha256`.
+For a `slice_sha256`, the call must also include the `slice_id`.
+If no current or saved text has this digest, the server stores nothing and returns an error.
 
 ### Secret masking and bounded reinforcement
 
@@ -453,6 +501,7 @@ Graph traversal is not the only retrieval method.
 
 Fusion adds a bounded freshness bonus from the `updated` date.
 An expired `review_after` date applies a bounded penalty and adds a `review overdue` reason.
+A date without a time starts at local midnight.
 Raw artifacts do not receive an age penalty.
 The service does not infer ticket, person, date, decision, or exclusion filters from a sentence.
 
@@ -534,10 +583,11 @@ Only the independent Graphify Codebase skill uses that runtime.
 | Tool | Function |
 |---|---|
 | `memory_recall` | Returns cited evidence, applicable relationships, and default secret masking. |
-| `memory_read` | Reads one canonical note or slice by identifier or path. |
+| `memory_read` | Reads one canonical note, slice, or version history by identifier or path. |
 | `memory_remember` | Saves one durable claim to canonical Markdown and queues a sync. |
+| `memory_restore` | Restores one canonical note or section from a saved history version and queues a sync. |
 | `memory_feedback` | Records bounded validation, correction, contradiction, or superseded feedback. |
-| `memory_briefing` | Reads the bounded global `MEMORY.md` index or a scoped briefing. |
+| `memory_briefing` | Builds the bounded global memory index or a scoped briefing from the current notes. |
 | `memory_artifact_read` | Returns ordered raw context for one artifact reference. |
 | `memory_upsert` | Creates or updates one validated canonical Markdown record or slice. |
 | `memory_sync` | Publishes one coordinated generation after canonical data changes. |
@@ -691,11 +741,25 @@ Recall adds the `newer message` reason to a returned note when a newer returned 
 This check runs after ranking and before context expansion, so the `none` and `gte` reranker paths apply the same rule.
 Recall keeps result order and scores unchanged for recency alone.
 Recall cannot determine whether a newer message corrects the note or only mentions the subject.
-A returned note includes `updated` only when that note has the `newer message` reason.
+A returned note includes `updated` when a valid date is available.
+Recall uses the date of the section first, then the `updated` date of the note, then its `created` date.
+The value `date_scope: note` shows that the date belongs to the full note and not to the section.
+Recall ignores a value that is not an ISO date, and a date more than 26 hours in the future.
+Ranked recall and exact recall use the same dates for `review overdue` and `newer message`.
 The caller then reads each returned message whose `occurred_at` is later than `updated`.
 
 When `updated` has only a date, any message on that local date counts as newer.
 The caller compares the text to decide whether the message corrects the note.
+
+### Replaced notes
+
+Recall follows `superseded_by` and `supersedes` to the last active note.
+A known memory ID always identifies the replacement.
+When `superseded_by` contains a shared title, recall prefers the note whose `supersedes` names the old note.
+Otherwise, recall uses the only active note with that title.
+If the target stays unclear, recall keeps the old note and adds a warning.
+If a later replacement has the status `needs-review`, recall adds it after the active note with a warning.
+The warning states whether the result contains both notes.
 
 ## Second-stage reranker
 

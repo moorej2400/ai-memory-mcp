@@ -453,10 +453,18 @@ def test_raw_recall_survives_artifact_semantic_provider_failure(
 
 def test_markdown_recall_survives_raw_artifact_search_failure(
     benchmark_settings: Settings,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ArtifactStore(benchmark_settings).apply_batch(_raw_batch())
-    service = MemoryService(benchmark_settings)
+    settings = replace(
+        benchmark_settings,
+        state_dir=tmp_path / "state",
+        artifact_db=tmp_path / "artifacts.sqlite3",
+        artifact_objects_dir=tmp_path / "objects",
+        artifact_backup_dir=tmp_path / "backups",
+    )
+    ArtifactStore(settings).apply_batch(_raw_batch())
+    service = MemoryService(settings)
     assert service.sync().ok is True
 
     def fail_raw_search(*_: object, **__: object) -> None:

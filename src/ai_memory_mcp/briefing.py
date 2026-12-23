@@ -9,22 +9,28 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
-from datetime import datetime, timezone
-from pathlib import PurePosixPath
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Any
 
+from .capture import capture_lock
 from .config import Settings
 from .feedback import (
     count_distinct_episodes,
     feedback_db_path,
-    is_contradiction_active,
-    load_feedback_rollups,
     note_body_hash,
 )
-from .index import primary_notes
-from .slices import active_sections, parse_markdown_slices, slugify_heading
+from .index import PrimaryNote, is_generated_briefing, primary_notes
+from .models import MemoryDocument
+from .note_store import atomic_write_bytes
+from .recall_gate import GateContext, NoteFacts, Section, build_gate_context, check_item
 from .recall_masking import mask_text, note_masker
+from .slices import parse_note_parts, slugify_heading
+from .text import parse_document
 
 MAX_GLOBAL_LINES = 200
 MAX_GLOBAL_BYTES = 20 * 1024
@@ -38,13 +44,7 @@ PROMOTION_MIN_VALIDATED_EPISODES = 2
 
 def is_briefing_excluded_path(rel: str) -> bool:
     """Return True for vault paths that must never feed generated briefings."""
-    return (
-        rel.startswith(".")
-        or "/." in rel
-        or rel == "MEMORY.md"
-        or rel.startswith("Archive/")
-        or rel.startswith("Briefings/")
-    )
+    return rel.startswith((".", "Archive/")) or "/." in rel
 
 
 def _distinct_validated_episode_counts(
@@ -165,14 +165,133 @@ def _bound_sections(
     return content, retained_entries
 
 
-def _bound_markdown(lines: list[str], *, max_lines: int, max_bytes: int) -> str:
-    content, _ = _bound_sections(
-        lines,
-        [],
-        max_lines=max_lines,
-        max_bytes=max_bytes,
+@dataclass(slots=True)
+class BriefingEntry:
+    """One note in a briefing. The text comes from one of its sections."""
+
+    title: str
+    text: str
+    pinned: bool
+    validated: int
+
+
+def _briefing_notes(settings: Settings) -> Iterator[tuple[str, PrimaryNote | MemoryDocument]]:
+    root = settings.memory_root
+    if root.is_dir():
+        for path, doc in primary_notes(settings):
+            rel = path.relative_to(root).as_posix()
+            if not is_briefing_excluded_path(rel):
+                yield rel, doc
+
+
+def briefing_entry(
+    doc: PrimaryNote | MemoryDocument,
+    rel: str,
+    context: GateContext,
+    episode_counts: dict[tuple[str, str, str], int] | None = None,
+) -> BriefingEntry | None:
+    """Return the entry of a note, or None when no text of it can be shown.
+
+    The text is the first section that has text. With ``episode_counts``, a
+    pinned section replaces it, or else the section with the most validations.
+    """
+    memory_id = doc.memory_id
+    body_hash = note_body_hash(doc.body)
+    context.notes[memory_id] = NoteFacts(
+        status=doc.status,
+        created=doc.created,
+        updated=doc.updated,
+        file_hash=doc.content_hash,
+        body_hash=body_hash,
     )
-    return content
+    sections = [
+        Section(
+            memory_id=memory_id,
+            slice_id=item.slice_id,
+            status=item.status,
+            sha256=item.slice_sha256,
+            updated=item.updated or "",
+            heading=item.heading,
+            text=item.body,
+            kind="briefing",
+        )
+        for item in parse_note_parts(memory_id, doc.title, doc.body, default_status=doc.status)
+    ]
+    checked = [(section, check_item(section, context)) for section in sections]
+    shown = [(section, decision) for section, decision in checked if decision.show]
+    if not shown:
+        return None
+    mask = note_masker(doc.title, doc.body)
+    title = mask(doc.title)
+    lead = next((pair for pair in shown if _first_nonempty_line(pair[0].text, "")), shown[0])
+    note_feedback = context.rollups.get((memory_id, ""))
+    pinned = note_feedback is not None and note_feedback.pinned
+    counts = episode_counts or {}
+    validated = counts.get((memory_id, "", body_hash), 0)
+    best = (False, validated)
+    for section, decision in shown if episode_counts is not None else ():
+        slug = section.slice_id.partition("#")[2]
+        # Feedback can name a section as `mem#slug`, `slug`, or `#slug`.
+        names = (section.slice_id, slug, f"#{slug}")
+        rollups = [context.rollups.get((memory_id, name)) for name in names]
+        rank = (
+            any(rollup is not None and rollup.pinned for rollup in rollups),
+            max(counts.get((memory_id, name, section.sha256), 0) for name in names),
+        )
+        pinned, validated = pinned or rank[0], max(validated, rank[1])
+        if rank > best:
+            best, lead = rank, (section, decision)
+    section, decision = lead
+    date = f" ({'note: ' if decision.date_scope else ''}{decision.date})" if decision.date else ""
+    summary = _first_nonempty_line(mask(section.text), mask(section.heading) or title)
+    text = f"[[{title}]] (`{mask(rel, reference=True)}`){date}: {summary}"
+    return BriefingEntry(title, text, pinned, validated)
+
+
+def read_generated_file(settings: Settings, target: Path) -> tuple[bytes | None, str]:
+    """Return the bytes of a stored briefing, or a warning when it is not generated.
+
+    Only a generated file can be written again without a loss. A file that the
+    server cannot read counts as hand-written, and so does a symbolic link.
+    """
+    if not os.path.lexists(target):
+        return None, ""
+    try:
+        data = target.read_bytes()
+        document = parse_document(target, settings.memory_root, settings.primary_source_id)
+        if is_generated_briefing(document) and not target.is_symlink():
+            return data, ""
+    except (OSError, ValueError, TypeError):
+        pass
+    name = target.relative_to(settings.memory_root).as_posix()
+    return None, f"{name} is not a generated briefing, so the server did not write to it."
+
+
+def _write_generated_file(
+    settings: Settings, target: Path, content: str, warnings: list[str]
+) -> None:
+    with capture_lock(settings.memory_root):
+        before, warning = read_generated_file(settings, target)
+        if warning:
+            warnings.append(warning)
+        else:
+            atomic_write_bytes(target, content.encode("utf-8"), before)
+
+
+def _briefing_result(
+    scope: str, path: str, content: str, entry_count: int, context: GateContext
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "scope": scope,
+        "path": path,
+        "lines": len(content.splitlines()),
+        "bytes": len(content.encode("utf-8")),
+        "entry_count": entry_count,
+        "content": content,
+    }
+    if context.warnings:
+        result["warnings"] = list(context.warnings)
+    return result
 
 
 def generate_global_memory_index(
@@ -181,98 +300,29 @@ def generate_global_memory_index(
     write: bool = True,
 ) -> dict[str, Any]:
     """Build bounded `MEMORY.md` from pinned and repeatedly validated notes/slices."""
-    rollups = load_feedback_rollups(settings)
+    context = build_gate_context(settings, now=datetime.now(timezone.utc))
     episode_counts = _distinct_validated_episode_counts(settings)
-    candidates: list[tuple[int, int, str, str, str]] = []
+    candidate_ids = {key[0] for key in (*context.rollups, *episode_counts)}
     root = settings.memory_root
-    candidate_ids = {key[0] for key in (*rollups, *episode_counts)}
-    if root.is_dir():
-        for path, doc in primary_notes(settings):
-            rel = path.relative_to(root).as_posix()
-            if is_briefing_excluded_path(rel):
-                continue
-            if doc.status != "active" or doc.memory_id not in candidate_ids:
-                continue
-            current_body_hash = note_body_hash(doc.body)
-            doc_rollup = rollups.get((doc.memory_id, ""))
-            if is_contradiction_active(doc_rollup, current_body_hash):
-                continue
-            pinned = 1 if (doc_rollup and doc_rollup.pinned) else 0
-            validated = episode_counts.get((doc.memory_id, "", current_body_hash), 0)
-            slices = parse_markdown_slices(
-                doc.memory_id, doc.title, doc.body, default_status=doc.status
-            )
-            mask = note_masker(doc.title, doc.body)
-            safe_title = mask(doc.title)
-            best_summary = _first_nonempty_line(mask(active_sections(doc.body)[0]), safe_title)
-            pinned_slice_best: tuple[int, str] | None = None
-            for s in slices:
-                if s.status != "active":
-                    continue
-                # Feedback can name a slice as `mem#slug`, `slug`, or `#slug`.
-                slice_keys: list[str] = [s.slice_id]
-                if "#" in s.slice_id:
-                    short_slug = s.slice_id.split("#", 1)[1]
-                    if short_slug:
-                        slice_keys.extend((short_slug, f"#{short_slug}"))
-                matching_rollups = [
-                    (key, rollups[(doc.memory_id, key)])
-                    for key in slice_keys
-                    if (doc.memory_id, key) in rollups
-                ]
-                if not matching_rollups:
-                    continue
-                if any(
-                    is_contradiction_active(sr, s.slice_sha256)
-                    for _, sr in matching_rollups
-                ):
-                    continue
-                slice_validated = max(
-                    (
-                        episode_counts.get((doc.memory_id, key, s.slice_sha256), 0)
-                        for key, _ in matching_rollups
-                    ),
-                    default=0,
-                )
-                slice_pinned = any(sr.pinned for _, sr in matching_rollups)
-                if slice_pinned:
-                    pinned = 1
-                    slice_summary = _first_nonempty_line(mask(s.body), mask(s.heading))
-                    if (
-                        pinned_slice_best is None
-                        or slice_validated > pinned_slice_best[0]
-                    ):
-                        pinned_slice_best = (slice_validated, slice_summary)
-                    if slice_validated > validated:
-                        validated = slice_validated
-                elif slice_validated > validated:
-                    validated = slice_validated
-                    best_summary = _first_nonempty_line(mask(s.body), mask(s.heading))
-            if pinned_slice_best is not None:
-                best_summary = pinned_slice_best[1]
-            if pinned or validated >= PROMOTION_MIN_VALIDATED_EPISODES:
-                candidates.append(
-                    (
-                        pinned,
-                        validated,
-                        safe_title,
-                        mask(rel, reference=True),
-                        best_summary,
-                    )
-                )
-
-    candidates.sort(key=lambda item: (-item[0], -item[1], item[2].casefold()))
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    candidates: list[BriefingEntry] = []
+    for rel, doc in _briefing_notes(settings):
+        if doc.memory_id not in candidate_ids:
+            continue
+        entry = briefing_entry(doc, rel, context, episode_counts)
+        if entry and (entry.pinned or entry.validated >= PROMOTION_MIN_VALIDATED_EPISODES):
+            candidates.append(entry)
+    candidates.sort(key=lambda item: (not item.pinned, -item.validated, item.title.casefold()))
+    today = date.today().isoformat()
     header_lines = [
         *_frontmatter_lines(
             memory_id="mem-briefing-global",
             title="Memory Index",
             reference="briefing:global",
-            today=now,
+            today=today,
         ),
         "# Memory Index",
         "",
-        f"Generated: {now}. Bounded Layer 4 pointer map (maximum {MAX_GLOBAL_LINES} lines and 20 KB).",
+        f"Generated: {today}. Bounded Layer 4 pointer map (maximum {MAX_GLOBAL_LINES} lines and 20 KB).",
         "",
         "## Verified Core Entries",
         "",
@@ -283,9 +333,9 @@ def generate_global_memory_index(
             "- No pinned or validated entries yet. Use `memory_feedback` as agents verify notes."
         )
     else:
-        for pinned, validated, title, rel, summary in candidates:
-            badge = "[pinned]" if pinned else f"[validated:{validated}]"
-            entry_lines.append(f"- {badge} [[{title}]] (`{rel}`): {summary}")
+        for entry in candidates:
+            badge = "[pinned]" if entry.pinned else f"[validated:{entry.validated}]"
+            entry_lines.append(f"- {badge} {entry.text}")
 
     content, retained_count = _bound_sections(
         header_lines,
@@ -295,16 +345,8 @@ def generate_global_memory_index(
     )
     target = root / "MEMORY.md"
     if write:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-    return {
-        "scope": "global",
-        "path": str(target),
-        "lines": len(content.splitlines()),
-        "bytes": len(content.encode("utf-8")),
-        "entry_count": retained_count,
-        "content": content,
-    }
+        _write_generated_file(settings, target, content, context.warnings)
+    return _briefing_result("global", str(target), content, retained_count, context)
 
 
 def generate_scoped_briefing(
@@ -314,18 +356,19 @@ def generate_scoped_briefing(
     write: bool = True,
 ) -> dict[str, Any]:
     """Build bounded `Briefings/<scope>.md` (<=120 lines / <=12 KB)."""
-    rollups = load_feedback_rollups(settings)
+    context = build_gate_context(settings, now=datetime.now(timezone.utc))
     slug = scope_slug(scope)
     safe_scope = " ".join(mask_text(scope).split()) or slug
     title_text = f"Briefing: {safe_scope}"
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = date.today().isoformat()
     root = settings.memory_root
+    needle = scope.strip().casefold()
     header_lines: list[str] = [
         *_frontmatter_lines(
             memory_id=f"mem-briefing-scope-{slug}",
             title=title_text,
             reference=f"briefing:{slug}",
-            today=now,
+            today=today,
         ),
         f"# {title_text}",
         "",
@@ -335,27 +378,13 @@ def generate_scoped_briefing(
         "",
     ]
     entry_lines: list[str] = []
-    needle = scope.strip().casefold()
-    if root.is_dir() and needle:
-        for path, doc in primary_notes(settings):
-            rel = path.relative_to(root).as_posix()
-            if is_briefing_excluded_path(rel):
-                continue
-            if doc.status != "active":
-                continue
-            haystack = " ".join(
-                [doc.title, doc.path, doc.scope_id or "", *doc.projects, *doc.repos]
-            ).casefold()
-            if needle not in haystack:
-                continue
-            current_body_hash = note_body_hash(doc.body)
-            doc_rollup = rollups.get((doc.memory_id, ""))
-            if is_contradiction_active(doc_rollup, current_body_hash):
-                continue
-            mask = note_masker(doc.title, doc.body)
-            safe_title = mask(doc.title)
-            summary = _first_nonempty_line(mask(active_sections(doc.body)[0]), safe_title)
-            entry_lines.append(f"- [[{safe_title}]] (`{mask(rel, reference=True)}`): {summary}")
+    for rel, doc in _briefing_notes(settings) if needle else ():
+        haystack = " ".join(
+            [doc.title, doc.path, doc.scope_id or "", *doc.projects, *doc.repos]
+        ).casefold()
+        entry = briefing_entry(doc, rel, context) if needle in haystack else None
+        if entry is not None:
+            entry_lines.append(f"- {entry.text}")
 
     if not entry_lines:
         header_lines.append(f"- No active notes matched scope `{safe_scope}`.")
@@ -368,52 +397,16 @@ def generate_scoped_briefing(
     )
     target = root / "Briefings" / f"{slug}.md"
     if write:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-    return {
-        "scope": scope,
-        "path": str(target),
-        "lines": len(content.splitlines()),
-        "bytes": len(content.encode("utf-8")),
-        "entry_count": retained_count,
-        "content": content,
-    }
+        _write_generated_file(settings, target, content, context.warnings)
+    return _briefing_result(scope, str(target), content, retained_count, context)
 
 
 def read_briefing(settings: Settings, scope: str | None = None) -> dict[str, Any]:
-    """Read or generate the global `MEMORY.md` or a scoped briefing."""
+    """Build the global index or a scoped briefing in memory. This never writes a file.
+
+    A stored file can be older than its notes and their feedback, so it is not used.
+    """
     cleaned_scope = (scope or "").strip()
     if not cleaned_scope or cleaned_scope.casefold() == "global":
-        target = settings.memory_root / "MEMORY.md"
-        if target.is_file():
-            raw = target.read_text(encoding="utf-8")
-            content = _bound_markdown(
-                note_masker(raw)(raw).splitlines(),
-                max_lines=MAX_GLOBAL_LINES,
-                max_bytes=MAX_GLOBAL_BYTES,
-            )
-            return {
-                "scope": "global",
-                "path": str(target),
-                "lines": len(content.splitlines()),
-                "bytes": len(content.encode("utf-8")),
-                "content": content,
-            }
         return generate_global_memory_index(settings, write=False)
-    slug = scope_slug(cleaned_scope)
-    target = settings.memory_root / "Briefings" / f"{slug}.md"
-    if target.is_file():
-        raw = target.read_text(encoding="utf-8")
-        content = _bound_markdown(
-            note_masker(raw)(raw).splitlines(),
-            max_lines=MAX_SCOPED_LINES,
-            max_bytes=MAX_SCOPED_BYTES,
-        )
-        return {
-            "scope": cleaned_scope,
-            "path": str(target),
-            "lines": len(content.splitlines()),
-            "bytes": len(content.encode("utf-8")),
-            "content": content,
-        }
     return generate_scoped_briefing(settings, cleaned_scope, write=False)

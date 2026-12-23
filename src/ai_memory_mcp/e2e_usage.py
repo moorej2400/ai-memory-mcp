@@ -48,6 +48,7 @@ from .evidence_check import (
     strip_headings,
     verify_raw_provenance,
 )
+from .recall_gate import parse_note_time
 from .recall_worker import _serialize_settings
 from .server import create_server
 from .service import MemoryService
@@ -1807,7 +1808,7 @@ def _ingest_chat_updates(
     """
     now_local = datetime.now().astimezone().replace(microsecond=0)
     # Ensure every occurred_at is strictly after today's local midnight 00:00:00
-    # (what _parse_note_time produces for local date-only frontmatter ``updated: YYYY-MM-DD``),
+    # (what parse_note_time produces for local date-only frontmatter ``updated: YYYY-MM-DD``),
     # strictly after 2026-10-12, and never in the future (<= now).
     local_day_floor = now_local.replace(hour=0, minute=0, second=1)
     if now_local < local_day_floor:
@@ -1946,17 +1947,6 @@ def _parse_utc_time(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
-
-
-def _parse_note_time(updated: str) -> datetime | None:
-    """Parse a note ``updated`` value. A 10-char date is a local date."""
-    raw = (updated or "").strip()
-    if len(raw) == 10:
-        try:
-            return datetime.fromisoformat(raw).astimezone()
-        except ValueError:
-            return None
-    return _parse_utc_time(raw)
 
 
 def _evidence_matches_current(
@@ -2975,7 +2965,7 @@ def run_usage_lifecycle_scenario(
                         f"{fact.fact_id}: {old_note_item}",
                     )
                     continue
-                note_updated = _parse_note_time(str(old_note_item.get("updated") or ""))
+                note_updated = parse_note_time(str(old_note_item.get("updated") or ""))
                 if note_updated is None:
                     _record_failure(
                         step_name,

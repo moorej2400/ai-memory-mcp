@@ -25,7 +25,7 @@ If the source digest changes, read the new source context and update the note.
 
 Recall adds the `newer message` reason to a returned note when a newer returned message covers the query and is not in `supporting_artifact_uris`.
 Recall keeps the result order unchanged because a newer message can mention the note and not correct it.
-Recall shows `updated` on a returned note only when that note has the `newer message` reason.
+Recall shows `updated` on a returned note when a valid date is available.
 When `updated` has only a date, any message on that local date counts as newer.
 
 1. If a note has the `newer message` reason, read each returned message whose `occurred_at` is later than `updated`.

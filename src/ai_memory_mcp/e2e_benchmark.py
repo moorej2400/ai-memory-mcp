@@ -81,6 +81,7 @@ class ScenarioResult:
     steps: list[StepRecord] = field(default_factory=list)
     metrics: dict[str, Any] | None = None
     rates_missing_from_step: str | None = None
+    recall_events: int = 0
 
 
 class _AssertionFailure(AssertionError):
@@ -2253,10 +2254,16 @@ def _scenario_13_sync_journal_resilience(
 
 
 def _scenario_14_usage_lifecycle_60(
-    settings: Settings, steps: _StepRecorder
+    settings: Settings,
+    steps: _StepRecorder,
+    *,
+    ttf_timeout_seconds: float | None = None,
 ) -> str:
     """Three-session agent lifecycle across 60 synthetic facts with updates and latency tracking."""
-    summary, usage_metrics = run_usage_lifecycle_scenario(settings, steps)
+    kwargs: dict[str, Any] = {}
+    if ttf_timeout_seconds is not None:
+        kwargs["ttf_timeout_seconds"] = ttf_timeout_seconds
+    summary, usage_metrics = run_usage_lifecycle_scenario(settings, steps, **kwargs)
     steps.metrics = usage_metrics
     return summary
 
@@ -2285,6 +2292,7 @@ def run_e2e_benchmark(
     reranker: str = SHIPPING_RERANKER,
     model_host: str = "off",
     allow_cpu: bool = False,
+    ttf_timeout_seconds: float | None = None,
     scenarios: tuple[tuple[str, str, Callable[[Settings, _StepRecorder], str]], ...] | None = None,
     workdir: Path | None = None,
 ) -> dict[str, Any]:
@@ -2331,7 +2339,17 @@ def run_e2e_benchmark(
                 recorder = _StepRecorder()
                 started = time.perf_counter()
                 try:
-                    summary = fn(settings, recorder)
+                    if (
+                        ttf_timeout_seconds is not None
+                        and fn is _scenario_14_usage_lifecycle_60
+                    ):
+                        summary = _scenario_14_usage_lifecycle_60(
+                            settings,
+                            recorder,
+                            ttf_timeout_seconds=ttf_timeout_seconds,
+                        )
+                    else:
+                        summary = fn(settings, recorder)
                     telemetry = _inspect_retrieval_telemetry(settings)
                     total_recall_events += telemetry["recall_events"]
                     total_retrieval_failed += telemetry["retrieval_failed_events"]
@@ -2370,6 +2388,7 @@ def run_e2e_benchmark(
                             steps=recorder.steps,
                             metrics=recorder.metrics,
                             rates_missing_from_step=recorder.rates_missing_from_step,
+                            recall_events=int(telemetry["recall_events"]),
                         )
                     )
                 except Exception as exc:
@@ -2395,6 +2414,7 @@ def run_e2e_benchmark(
                             steps=recorder.steps,
                             metrics=recorder.metrics,
                             rates_missing_from_step=recorder.rates_missing_from_step,
+                            recall_events=int(telemetry["recall_events"]),
                         )
                     )
             if release_mode and total_reranker_scored == 0:
@@ -2662,6 +2682,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Allow CPU execution when no GPU accelerator is available.",
     )
     parser.add_argument(
+        "--ttf-timeout-seconds",
+        type=float,
+        default=None,
+        help="Time-to-findable probe timeout in seconds. The default is 30.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -2695,6 +2721,7 @@ def main(argv: list[str] | None = None) -> int:
         reranker=reranker,
         model_host=args.model_host,
         allow_cpu=args.allow_cpu,
+        ttf_timeout_seconds=args.ttf_timeout_seconds,
     )
 
     if args.output is not None:

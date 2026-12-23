@@ -58,6 +58,12 @@
     "maximum_scope_leakage_rate": 0.0,
     "maximum_citation_failure_rate": 0.0
   },
+  "probe_cases": {
+    "chat-fact": 6,
+    "folder": 24,
+    "late-text": 24,
+    "linked-note": 24
+  },
   "performance": {
     "smoke": {
       "maximum_recall_p95_ms": 1000,

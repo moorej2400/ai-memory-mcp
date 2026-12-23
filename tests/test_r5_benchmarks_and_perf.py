@@ -359,9 +359,9 @@ def test_rwb_bounded_artifact_batches_split_and_ingest_cleanly(tmp_path: Path) -
 
 
 def test_eval_framework_catches_secret_in_citation_title_and_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    eval_world_copy: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = eval_framework.build_realistic_eval_world(tmp_path, embedding_provider="hashed")
+    settings = eval_world_copy
     orig_recall = MemoryService.recall
 
     def leaky_recall(self: MemoryService, query: str, *args: Any, **kwargs: Any):
@@ -387,9 +387,9 @@ def test_eval_framework_catches_secret_in_citation_title_and_warning(
 
 
 def test_eval_framework_catches_bogus_body_duplicate_slices_and_noop_rollback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    eval_world_copy: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = eval_framework.build_realistic_eval_world(tmp_path, embedding_provider="hashed")
+    settings = eval_world_copy
     orig_recall = MemoryService.recall
 
     def faulted_recall(self: MemoryService, query: str, *args: Any, **kwargs: Any):
@@ -616,16 +616,26 @@ def test_memory_measurement_ignores_unrelated_leftover_child_processes(
     assert rwb._process_tree_resident_bytes({2001}) == 500
 
 
-def test_broken_semantic_channel_inside_recall_fails_planted_and_eval_paired_control(
+def test_broken_semantic_channel_inside_recall_passes_planted_positive_control(
+    shared_rwb_smoke_hashed: dict[str, Any],
+) -> None:
+    """H2 positive control (unbroken): planted smoke passes with non-empty recall semantic candidates."""
+    pos_planted = shared_rwb_smoke_hashed
+    assert pos_planted["quality_failures"] == []
+    assert pos_planted["metrics"]["markdown_semantic_queries_checked"] > 0
+    assert pos_planted["metrics"]["markdown_semantic_queries_with_hits"] > 0
+    assert pos_planted["metrics"]["markdown_semantic_candidates_total"] > 0
+
+
+def test_broken_semantic_channel_inside_recall_fails_planted_negative_control(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """H2: zeroing RetrievalEngine._semantic must fail planted smoke & graded eval; unbroken pair passes."""
-    from ai_memory_mcp import retrieval_eval as E
+    """H2 negative control: zeroing RetrievalEngine._semantic must report recall_semantic_channel_empty."""
     from ai_memory_mcp.retrieval import RetrievalEngine
 
-    # 1. Positive control (unbroken): planted smoke passes with non-empty recall semantic candidates.
-    pos_planted = rwb.run_benchmark(
-        tmp_path / "planted-pos",
+    monkeypatch.setattr(RetrievalEngine, "_semantic", lambda self, *a, **k: [])
+    neg_planted = rwb.run_benchmark(
+        tmp_path / "planted-neg",
         profile_name="smoke",
         embedding_provider="hashed",
         reranker="none",
@@ -633,10 +643,36 @@ def test_broken_semantic_channel_inside_recall_fails_planted_and_eval_paired_con
         repeats=1,
         enforce_quality=False,
     )
-    assert pos_planted["quality_failures"] == []
-    assert pos_planted["metrics"]["markdown_semantic_queries_checked"] > 0
-    assert pos_planted["metrics"]["markdown_semantic_queries_with_hits"] > 0
-    assert pos_planted["metrics"]["markdown_semantic_candidates_total"] > 0
+    assert "recall_semantic_channel_empty" in neg_planted["quality_failures"]
+    assert neg_planted["metrics"]["markdown_semantic_queries_checked"] > 0
+    assert neg_planted["metrics"]["markdown_semantic_queries_with_hits"] == 0
+
+
+def test_broken_semantic_channel_inside_recall_raises_when_planted_quality_enforced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H2 negative control (enforced): zeroing RetrievalEngine._semantic raises RuntimeError."""
+    from ai_memory_mcp.retrieval import RetrievalEngine
+
+    monkeypatch.setattr(RetrievalEngine, "_semantic", lambda self, *a, **k: [])
+    with pytest.raises(RuntimeError, match="recall_semantic_channel_empty"):
+        rwb.run_benchmark(
+            tmp_path / "planted-neg-enforced",
+            profile_name="smoke",
+            embedding_provider="hashed",
+            reranker="none",
+            model_host="off",
+            repeats=1,
+            enforce_quality=True,
+        )
+
+
+def test_broken_semantic_channel_inside_recall_fails_eval_paired_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H2 paired control on graded eval: unbroken passes, zeroing RetrievalEngine._semantic fails."""
+    from ai_memory_mcp import retrieval_eval as E
+    from ai_memory_mcp.retrieval import RetrievalEngine
 
     # Small graded eval corpus for fast paired control.
     vault = tmp_path / "eval-vault"
@@ -666,32 +702,7 @@ def test_broken_semantic_channel_inside_recall_fails_planted_and_eval_paired_con
     pos_gate = E.evaluate_gate(pos_eval, None)
     assert pos_gate["passed"] is True
 
-    # 2. Negative control: RetrievalEngine._semantic returns [] (the reviewer's exact mutation).
     monkeypatch.setattr(RetrievalEngine, "_semantic", lambda self, *a, **k: [])
-
-    neg_planted = rwb.run_benchmark(
-        tmp_path / "planted-neg",
-        profile_name="smoke",
-        embedding_provider="hashed",
-        reranker="none",
-        model_host="off",
-        repeats=1,
-        enforce_quality=False,
-    )
-    assert "recall_semantic_channel_empty" in neg_planted["quality_failures"]
-    assert neg_planted["metrics"]["markdown_semantic_queries_checked"] > 0
-    assert neg_planted["metrics"]["markdown_semantic_queries_with_hits"] == 0
-    with pytest.raises(RuntimeError, match="recall_semantic_channel_empty"):
-        rwb.run_benchmark(
-            tmp_path / "planted-neg-enforced",
-            profile_name="smoke",
-            embedding_provider="hashed",
-            reranker="none",
-            model_host="off",
-            repeats=1,
-            enforce_quality=True,
-        )
-
     neg_eval = E.run_evaluation(
         cases_path=cases,
         vault=vault,

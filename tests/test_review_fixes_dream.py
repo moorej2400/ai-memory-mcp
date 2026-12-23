@@ -233,16 +233,16 @@ def test_apply_conflict_mid_apply_rolls_back_without_clobbering(
     memory_md = _seed_vault(settings)
     briefing = settings.memory_root / "Briefings" / "alpha.md"
     _ingest_empty_meeting(settings)
-    real_write = dream_module._atomic_write_bytes
+    real_write = dream_module.atomic_write_bytes
     user_briefing = "user-authored briefing text\n"
 
-    def _write_then_user_edits(target: Path, data: bytes, run_id: str) -> None:
-        real_write(target, data, run_id)
+    def _write_then_user_edits(target: Path, data: bytes, *before) -> None:
+        real_write(target, data, *before)
         if target.name == "MEMORY.md":
             briefing.parent.mkdir(parents=True, exist_ok=True)
             briefing.write_text(user_briefing, encoding="utf-8")
 
-    monkeypatch.setattr(dream_module, "_atomic_write_bytes", _write_then_user_edits)
+    monkeypatch.setattr(dream_module, "atomic_write_bytes", _write_then_user_edits)
 
     report = run_dream(settings, dry_run=False, scopes=["alpha"])
 

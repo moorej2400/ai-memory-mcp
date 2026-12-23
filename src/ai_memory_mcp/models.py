@@ -20,6 +20,7 @@ class MemoryDocument:
     collection: str = ""
     scope_kind: str = "reference"
     scope_id: str = ""
+    created: str = ""
     updated: str = ""
     review_after: str = ""
     related: list[str] = field(default_factory=list)
@@ -37,6 +38,7 @@ class MemoryDocument:
     body_line_offset: int = 0
     # Values of the frontmatter `identifiers` field and `primary_scope.id`.
     declared_identifiers: list[str] = field(default_factory=list)
+    status_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -56,6 +58,7 @@ class MemoryChunk:
     slice_sha256: str = ""
     line_start: int = 0
     line_end: int = 0
+    slice_updated: str = ""
 
 
 @dataclass(slots=True)
@@ -83,6 +86,7 @@ class SearchHit:
     text: str
     score: float
     updated: str = ""
+    slice_updated: str = ""
     review_after: str = ""
     ranks: dict[str, int] = field(default_factory=dict)
     signals: dict[str, float] = field(default_factory=dict)
@@ -107,6 +111,9 @@ class SearchHit:
     line_start: int = 0
     line_end: int = 0
     supporting_artifact_uris: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    # The old ID, the new ID, and the new path, on the hits of both notes.
+    unreviewed_replacement: tuple[str, str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -163,6 +170,7 @@ class RecallEvidence(CompactOutput):
     author_name: str = ""
     parent_artifact_uri: str | None = None
     updated: str | None = None
+    date_scope: Literal["note"] | None = None
     occurred_at: str | None = None
     segment_id: str | None = None
     segment_start: int | None = Field(default=None, ge=0)

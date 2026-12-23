@@ -1930,6 +1930,7 @@ def run_benchmark(
         "pass_rate": statistics.mean(result["passed"] for result in results),
         "recall_at_5": recall_at_5 / len(reciprocal_ranks),
         "mrr": statistics.mean(reciprocal_ranks),
+        "probe_cases": {kind: len(values) for kind, values in sorted(probe_results.items())},
         "probe_answer_rate": {
             kind: statistics.mean(values) for kind, values in sorted(probe_results.items())
         },

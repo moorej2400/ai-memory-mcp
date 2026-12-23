@@ -82,7 +82,7 @@ class Model2VecProvider:
         self.dimensions = int(len(self._model.encode("dimension probe")))
 
     def embed(self, text: str) -> dict[int, float]:
-        values = [float(value) for value in self._model.encode(text or " ")]
+        values = self._model.encode(text or " ").tolist()
         norm = math.sqrt(sum(value * value for value in values)) or 1.0
         return {
             index: value / norm

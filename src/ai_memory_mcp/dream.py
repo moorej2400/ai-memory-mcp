@@ -36,7 +36,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,21 +50,23 @@ from .artifacts.schema import connect_artifact_db
 from .briefing import (
     generate_global_memory_index,
     generate_scoped_briefing,
+    read_generated_file,
     scope_slug,
 )
+from .capture import capture_lock
 from .config import Settings
 from .feedback import (
     FeedbackRollup,
+    current_content_hash,
     is_contradiction_active,
     load_feedback_rollups,
-    note_body_hash,
     offline_exposure_counts_from_audit,
 )
 from .frontmatter import split_frontmatter
 from .index import primary_notes
 from .intake import inspect_markdown, inspect_vault
+from .note_store import atomic_write_bytes, archive_note, move_file, write_note_locked
 from .service import MemoryService
-from .slices import parse_markdown_slices
 from .text import parse_document
 
 _PLACEHOLDER_MARKERS = (
@@ -113,6 +114,7 @@ class DreamRunReport:
     stage5_conflicts: list[str] = field(default_factory=list)
     stage5_synced: bool = False
     ok: bool = True
+    warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -299,7 +301,9 @@ def _is_protected_by_feedback(
     for (target_id, _slice_id), rollup in rollups.items():
         if target_id != memory_id:
             continue
-        if rollup.pinned or rollup.validated_episodes > 0 or rollup.status == "confirmed":
+        # An edit can bring back a text that was validated before.
+        validated = any(count for _, count in (rollup.hash_states or {}).values())
+        if rollup.pinned or rollup.validated_episodes or validated or rollup.status == "confirmed":
             return True
     return False
 
@@ -483,17 +487,6 @@ def _sha256_file(path: Path) -> str | None:
         return None
 
 
-def _atomic_write_bytes(target: Path, data: bytes, run_id: str) -> None:
-    """Write a file through a hidden temporary sibling and `os.replace()`."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.{run_id}.tmp"
-    with temporary.open("wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, target)
-
-
 def _archive_destination(run_dir: Path, rel: str) -> Path:
     base = run_dir / "rolled-back" / rel
     if not base.exists():
@@ -541,41 +534,17 @@ def _active_contradicted_targets(
     rollups: dict[tuple[str, str], FeedbackRollup],
 ) -> list[str]:
     """Return sorted target labels whose contradictions are still active on disk."""
-    contradicted = {r.target_id for r in rollups.values() if r.status == "contradicted"}
-    docs_by_id: dict[str, tuple[str, dict[str, str]]] = {}
-    if contradicted and settings.memory_root.is_dir():
-        for _, doc in primary_notes(settings):
-            if doc.memory_id not in contradicted:
-                continue
-            body_hash = note_body_hash(doc.body)
-            slice_hashes: dict[str, str] = {}
-            for item in parse_markdown_slices(
-                doc.memory_id, doc.title, doc.body, default_status=doc.status
-            ):
-                slice_hashes[item.slice_id] = item.slice_sha256
-                if "#" in item.slice_id:
-                    slug = item.slice_id.split("#", 1)[1]
-                    if slug:
-                        slice_hashes.setdefault(slug, item.slice_sha256)
-                        slice_hashes.setdefault(f"#{slug}", item.slice_sha256)
-            docs_by_id[doc.memory_id] = (body_hash, slice_hashes)
-
-    active_targets: set[str] = set()
+    marked: dict[str, list[FeedbackRollup]] = {}
     for rollup in rollups.values():
-        if rollup.status != "contradicted":
-            continue
-        doc_info = docs_by_id.get(rollup.target_id)
-        if doc_info is None:
-            continue
-        body_hash, slice_hashes = doc_info
-        if rollup.slice_id:
-            current_hash = slice_hashes.get(rollup.slice_id)
-            if current_hash is None:
-                continue
-        else:
-            current_hash = body_hash
-        if is_contradiction_active(rollup, current_hash):
-            active_targets.add(_format_contradicted_target(rollup))
+        if rollup.contradicted_count or rollup.status == "contradicted":
+            marked.setdefault(rollup.target_id, []).append(rollup)
+    active_targets: set[str] = set()
+    notes = primary_notes(settings) if marked and settings.memory_root.is_dir() else ()
+    for _, doc in notes:
+        for rollup in marked.get(doc.memory_id, ()):
+            current_hash = current_content_hash(doc, rollup.slice_id)
+            if current_hash and is_contradiction_active(rollup, current_hash):
+                active_targets.add(_format_contradicted_target(rollup))
     return sorted(active_targets)
 
 
@@ -599,16 +568,17 @@ class _PlannedDemotion:
 
 
 def _rollback_file_entry(
-    root: Path,
+    settings: Settings,
     run_dir: Path,
     backup_dir: Path,
-    run_id: str,
     item: dict[str, Any],
 ) -> tuple[str, str]:
     """Undo one file entry only when the vault still holds what dream wrote.
 
     Return `(outcome, detail)` where outcome is restored, skipped, or conflict.
+    The caller holds `capture_lock(root)`.
     """
+    root, source_id = settings.memory_root, settings.primary_source_id
     action = str(item.get("action") or "")
     rel = str(item.get("original") or "")
     dream_sha = item.get("dream_sha256")
@@ -625,7 +595,7 @@ def _rollback_file_entry(
         bkp = backup_dir / str(item.get("backup") or rel)
         if _sha256_file(bkp) != before_sha:
             return "conflict", f"{rel}: backup copy is missing or damaged"
-        _atomic_write_bytes(orig, bkp.read_bytes(), run_id)
+        atomic_write_bytes(orig, bkp.read_bytes(), orig.read_bytes())
         return "restored", rel
     if action == "created":
         current = _sha256_file(orig)
@@ -633,36 +603,48 @@ def _rollback_file_entry(
             return "skipped", rel
         if current != dream_sha:
             return "conflict", f"{rel}: changed after the dream run"
-        archived = _archive_destination(run_dir, rel)
-        archived.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(orig, archived)
+        move_file(orig, _archive_destination(run_dir, rel), orig.read_bytes())
         return "restored", rel
     if action == "demoted":
         demoted_rel = str(item.get("demoted") or "")
         demoted = root / demoted_rel
         orig_sha = _sha256_file(orig)
         demoted_sha = _sha256_file(demoted)
-        if orig_sha is not None:
-            if orig_sha == before_sha and demoted_sha is None:
-                return "skipped", rel
+        if orig_sha == before_sha and demoted_sha is None:
+            return "skipped", rel
+        if orig_sha not in {None, before_sha}:
             return "conflict", f"{rel}: a file exists at the original path"
-        if demoted_sha != dream_sha:
+        # A crash can leave the original next to its complete demoted copy.
+        if demoted_sha not in {dream_sha, before_sha}:
             return "conflict", f"{rel}: demoted copy is missing or changed"
-        bkp = backup_dir / str(item.get("backup") or rel)
-        if _sha256_file(bkp) != before_sha:
-            return "conflict", f"{rel}: backup copy is missing or damaged"
-        _atomic_write_bytes(orig, bkp.read_bytes(), run_id)
+        if orig_sha is None:
+            bkp = backup_dir / str(item.get("backup") or rel)
+            if _sha256_file(bkp) != before_sha:
+                return "conflict", f"{rel}: backup copy is missing or damaged"
+            write_note_locked(
+                root,
+                relative_path=rel,
+                new_bytes=bkp.read_bytes(),
+                action="dream-rollback",
+                primary_source_id=source_id,
+                validate=False,
+            )
         archived = _archive_destination(run_dir, demoted_rel)
-        archived.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(demoted, archived)
+        archive_note(
+            root,
+            demoted_rel,
+            archived,
+            demoted.read_bytes(),
+            action="dream-rollback",
+            primary_source_id=source_id,
+        )
         return "restored", rel
     return "conflict", f"{rel}: unknown manifest action {action!r}"
 
 
-def _rollback_entries(
+def _rollback_entries_locked(
     settings: Settings,
     run_dir: Path,
-    run_id: str,
     manifest: Sequence[dict[str, Any]],
 ) -> tuple[int, list[str]]:
     restored = 0
@@ -674,7 +656,7 @@ def _rollback_entries(
                 outcome, detail = _undo_no_durable_memory_mark(settings, item)
             else:
                 outcome, detail = _rollback_file_entry(
-                    settings.memory_root, run_dir, backup_dir, run_id, item
+                    settings, run_dir, backup_dir, item
                 )
         except Exception as exc:  # report and continue with other entries
             outcome, detail = "conflict", f"{item.get('original') or item.get('artifact_id')}: {exc}"
@@ -683,6 +665,15 @@ def _rollback_entries(
         elif outcome == "conflict":
             conflicts.append(detail)
     return restored, conflicts
+
+
+def _rollback_entries(
+    settings: Settings,
+    run_dir: Path,
+    manifest: Sequence[dict[str, Any]],
+) -> tuple[int, list[str]]:
+    with capture_lock(settings.memory_root):
+        return _rollback_entries_locked(settings, run_dir, manifest)
 
 
 def _validate_staged_file(
@@ -802,24 +793,22 @@ def run_dream(
 
     # --- Stage 3 & 4: compute every output in memory (no vault writes) ---
     writes: list[_PlannedWrite] = []
+    hand_written: set[str] = set()
     demotions: list[_PlannedDemotion] = []
     try:
-        mem_md_path = root / "MEMORY.md"
-        before = mem_md_path.read_bytes() if mem_md_path.is_file() else None
-        mem_index = generate_global_memory_index(settings, write=False)
-        report.stage3_memory_index_lines = int(mem_index["lines"])
-        writes.append(
-            _PlannedWrite(
-                "MEMORY.md",
-                str(mem_index["content"]).encode("utf-8"),
-                _sha256_bytes(before) if before is not None else None,
-            )
-        )
+        outputs = {"MEMORY.md": generate_global_memory_index(settings, write=False)}
+        report.stage3_memory_index_lines = int(outputs["MEMORY.md"]["lines"])
         for scope in _deduplicate_scopes(scopes):
-            rel = f"Briefings/{scope_slug(scope)}.md"
-            target = root / rel
-            before = target.read_bytes() if target.is_file() else None
-            briefing = generate_scoped_briefing(settings, scope, write=False)
+            outputs[f"Briefings/{scope_slug(scope)}.md"] = generate_scoped_briefing(
+                settings, scope, write=False
+            )
+        for rel, briefing in outputs.items():
+            before, warning = read_generated_file(settings, root / rel)
+            if warning:
+                report.warnings.append(warning)
+                hand_written.add(rel)
+                continue
+            # The apply step writes only when the file still has this checked digest.
             writes.append(
                 _PlannedWrite(
                     rel,
@@ -827,7 +816,8 @@ def run_dream(
                     _sha256_bytes(before) if before is not None else None,
                 )
             )
-            report.stage4_briefings_written.append(str(target))
+            if rel != "MEMORY.md":
+                report.stage4_briefings_written.append(str(root / rel))
         if apply_demotions:
             demoted_root = root / "Archive" / "Demoted"
             reserved: set[str] = set()
@@ -887,12 +877,15 @@ def run_dream(
         report.stage5_staging_dir = str(staging_root)
 
     # Dream replaces or moves these paths, so their current vault copies are
-    # not part of the result. The staged copies were validated above.
-    replaced_paths = {w.rel for w in writes} | {d.rel for d in demotions}
+    # not part of the result. The staged copies were validated above. A
+    # hand-written file has a warning already and does not stop the run.
+    # A disk can ignore the case of a file name.
+    planned = {w.rel for w in writes} | {d.rel for d in demotions} | hand_written
+    skipped_paths = {rel.casefold() for rel in planned}
     if root.is_dir():
         report_check = inspect_vault(root)
         for issue in report_check.get("issues", []):
-            if issue.get("path") in replaced_paths:
+            if str(issue.get("path")).casefold() in skipped_paths:
                 continue
             if issue.get("severity") == "error":
                 report.errors.append(
@@ -907,8 +900,11 @@ def run_dream(
     if staging_errors:
         report.errors.append("Apply refused: staged files failed validation.")
         return _save_report()
+    if report.errors:
+        report.errors.append("Apply refused: dream checks found errors.")
+        return _save_report()
 
-    # --- Stage 5b: compare-and-swap apply ---
+    # --- Stage 5b: locked compare-and-swap apply ---
     backup_dir = run_dir / "backup"
     manifest_path = run_dir / "rollback-manifest.json"
     manifest: list[dict[str, Any]] = []
@@ -930,74 +926,92 @@ def run_dream(
                 conflicts.append(f"{demotion.demoted_rel}: demotion target exists")
         return conflicts
 
-    _persist_manifest()
-    conflicts = _precheck()
-    if conflicts:
-        report.ok = False
-        report.stage5_conflicts.extend(conflicts)
-        report.errors.append("Apply aborted: vault files changed after dream read them.")
-        return _save_report()
+    with capture_lock(root):
+        _persist_manifest()
+        conflicts = _precheck()
+        if conflicts:
+            report.ok = False
+            report.stage5_conflicts.extend(conflicts)
+            report.errors.append("Apply aborted: vault files changed after dream read them.")
+            return _save_report()
 
-    try:
-        for write in writes:
-            target = root / write.rel
-            if _sha256_file(target) != write.before_sha256:
-                raise _DreamConflict(f"{write.rel}: changed after dream read it")
-            entry: dict[str, Any] = {
-                "action": "modified" if write.before_sha256 else "created",
-                "original": write.rel,
-                "before_sha256": write.before_sha256,
-                "dream_sha256": _sha256_bytes(write.content),
-            }
-            if write.before_sha256:
-                bkp = backup_dir / write.rel
-                bkp.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, bkp)
-                entry["backup"] = write.rel
-                report.stage5_backup_dir = str(backup_dir)
-            manifest.append(entry)
-            _persist_manifest()
-            _atomic_write_bytes(target, write.content, run_id)
-        for demotion in demotions:
-            src = root / demotion.rel
-            dst = root / demotion.demoted_rel
-            if _sha256_file(src) != demotion.before_sha256:
-                raise _DreamConflict(f"{demotion.rel}: changed after dream read it")
-            if dst.exists():
-                raise _DreamConflict(f"{demotion.demoted_rel}: demotion target exists")
-            bkp = backup_dir / demotion.rel
-            bkp.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, bkp)
-            report.stage5_backup_dir = str(backup_dir)
-            dream_sha = _sha256_bytes(demotion.archived_content)
-            manifest.append(
-                {
-                    "action": "demoted",
-                    "original": demotion.rel,
-                    "demoted": demotion.demoted_rel,
-                    "backup": demotion.rel,
-                    "before_sha256": demotion.before_sha256,
-                    "dream_sha256": dream_sha,
-                }
-            )
-            _persist_manifest()
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(src, dst)
-            _atomic_write_bytes(dst, demotion.archived_content, run_id)
-    except Exception as exc:
-        report.ok = False
-        if isinstance(exc, _DreamConflict):
-            report.stage5_conflicts.append(str(exc))
-            report.errors.append("Apply aborted: a vault file changed during apply.")
-        else:
-            report.errors.append(f"Mid-run vault mutation failed: {exc}")
         try:
-            _, rb_conflicts = _rollback_entries(settings, run_dir, run_id, manifest)
-            for detail in rb_conflicts:
-                report.errors.append(f"Auto-rollback conflict: {detail}")
-        except Exception as rb_exc:
-            report.errors.append(f"Auto-rollback failed: {rb_exc}")
-        return _save_report()
+            for write in writes:
+                target = root / write.rel
+                before = target.read_bytes() if target.is_file() else None
+                if (_sha256_bytes(before) if before is not None else None) != write.before_sha256:
+                    raise _DreamConflict(f"{write.rel}: changed after dream read it")
+                entry: dict[str, Any] = {
+                    "action": "modified" if write.before_sha256 else "created",
+                    "original": write.rel,
+                    "before_sha256": write.before_sha256,
+                    "dream_sha256": _sha256_bytes(write.content),
+                }
+                if before is not None:
+                    bkp = backup_dir / write.rel
+                    bkp.parent.mkdir(parents=True, exist_ok=True)
+                    bkp.write_bytes(before)
+                    entry["backup"] = write.rel
+                    report.stage5_backup_dir = str(backup_dir)
+                manifest.append(entry)
+                _persist_manifest()
+                # MEMORY.md and the briefings are generated files without a history.
+                atomic_write_bytes(target, write.content, before)
+            for demotion in demotions:
+                src = root / demotion.rel
+                dst = root / demotion.demoted_rel
+                before = src.read_bytes() if src.is_file() else b""
+                if _sha256_bytes(before) != demotion.before_sha256:
+                    raise _DreamConflict(f"{demotion.rel}: changed after dream read it")
+                if dst.exists():
+                    raise _DreamConflict(f"{demotion.demoted_rel}: demotion target exists")
+                bkp = backup_dir / demotion.rel
+                bkp.parent.mkdir(parents=True, exist_ok=True)
+                bkp.write_bytes(before)
+                report.stage5_backup_dir = str(backup_dir)
+                dream_sha = _sha256_bytes(demotion.archived_content)
+                manifest.append(
+                    {
+                        "action": "demoted",
+                        "original": demotion.rel,
+                        "demoted": demotion.demoted_rel,
+                        "backup": demotion.rel,
+                        "before_sha256": demotion.before_sha256,
+                        "dream_sha256": dream_sha,
+                    }
+                )
+                _persist_manifest()
+                write_note_locked(
+                    root,
+                    relative_path=demotion.demoted_rel,
+                    new_bytes=demotion.archived_content,
+                    action="dream-archive",
+                    primary_source_id=settings.primary_source_id,
+                    validate=False,
+                )
+                removed = _archive_destination(run_dir, f"demoted-source/{demotion.rel}")
+                archive_note(
+                    root,
+                    demotion.rel,
+                    removed,
+                    before,
+                    action="dream-archive",
+                    primary_source_id=settings.primary_source_id,
+                )
+        except Exception as exc:
+            report.ok = False
+            if isinstance(exc, _DreamConflict):
+                report.stage5_conflicts.append(str(exc))
+                report.errors.append("Apply aborted: a vault file changed during apply.")
+            else:
+                report.errors.append(f"Mid-run vault mutation failed: {exc}")
+            try:
+                _, rb_conflicts = _rollback_entries_locked(settings, run_dir, manifest)
+                for detail in rb_conflicts:
+                    report.errors.append(f"Auto-rollback conflict: {detail}")
+            except Exception as rb_exc:
+                report.errors.append(f"Auto-rollback failed: {rb_exc}")
+            return _save_report()
     report.stage5_applied = True
 
     # --- Stage 2 commit: SQLite marks only after the vault apply succeeds ---
@@ -1061,7 +1075,7 @@ def rollback_dream(settings: Settings, run_id: str) -> dict[str, Any]:
     if not manifest_path.is_file():
         raise FileNotFoundError(f"No rollback manifest found for dream run '{run_id}'.")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    restored, conflicts = _rollback_entries(settings, run_dir, run_id, manifest)
+    restored, conflicts = _rollback_entries(settings, run_dir, manifest)
     sync_res = MemoryService(settings).sync()
     return {
         "run_id": run_id,

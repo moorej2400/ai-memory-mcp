@@ -29,6 +29,8 @@ def active_ancestor_predicate(alias: str) -> str:
 
 # A related chat can contain sibling meeting occurrences. Restrict each branch
 # by entity so one meeting cannot absorb another meeting's transcript context.
+# CROSS JOIN keeps the small context as the outer loop. With a plain JOIN, SQLite
+# reads the complete artifacts table for each meeting or conversation.
 MEETING_CONTEXT_SQL = """
 WITH RECURSIVE
 meeting_records(artifact_id) AS (
@@ -94,8 +96,9 @@ context(artifact_id) AS (
 )
 SELECT a.*
 FROM context
-JOIN artifacts AS a USING(artifact_id)
+CROSS JOIN artifacts AS a USING(artifact_id)
 WHERE a.deleted_at IS NULL AND a.redacted_at IS NULL AND a.last_event_id != ''
+ORDER BY a.rowid
 """
 
 
@@ -121,8 +124,9 @@ WITH RECURSIVE context(artifact_id) AS (
 )
 SELECT a.*
 FROM context
-JOIN artifacts AS a USING(artifact_id)
+CROSS JOIN artifacts AS a USING(artifact_id)
 WHERE a.deleted_at IS NULL AND a.redacted_at IS NULL AND a.last_event_id != ''
+ORDER BY a.rowid
 """
 
 
